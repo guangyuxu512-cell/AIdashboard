@@ -4,7 +4,7 @@ import dayjs from 'dayjs'
 import { NAlert, type DataTableColumns, type DataTableRowKey, useMessage } from 'naive-ui'
 import { computed, h, ref, watch } from 'vue'
 
-import { deviceApi, workerShopSessionStatusMeta, type SourcingAgentPresenceDto } from '@/entities/device'
+import { deviceOverviewDataSource, workerShopSessionStatusMeta, type SourcingAgentPresenceDto } from '@/entities/device'
 import { useDeviceManagement } from '@/features/device-management'
 import DataTable from '@/shared/components/DataTable.vue'
 import FilterBar from '@/shared/components/FilterBar.vue'
@@ -26,25 +26,26 @@ const management = useDeviceManagement()
 const keyword = ref(''), page = ref(1), pageSize = ref(20)
 const shopQuery = useQuery({
   queryKey: computed(() => ['devices', 'shop-overview', auth.currentUser?.userId, auth.activeTeamId]),
-  queryFn: () => deviceApi.getShopOverview(), refetchInterval: 60_000,
+  queryFn: () => deviceOverviewDataSource.getShopOverview(), refetchInterval: 60_000,
 })
 const guardQuery = useQuery({
   queryKey: computed(() => ['devices', 'watchdog-overview', auth.currentUser?.userId, auth.activeTeamId]),
-  queryFn: () => deviceApi.getWatchdogOverview(), refetchInterval: 30_000,
+  queryFn: () => deviceOverviewDataSource.getWatchdogOverview(), refetchInterval: 30_000,
 })
 const sourcingEnabled = computed(() => auth.isSuperAccount)
 const sourcingQuery = useQuery({
   queryKey: computed(() => ['devices', 'sourcing-account-overview', auth.currentUser?.userId]),
-  queryFn: () => deviceApi.getSourcingOverview(), refetchInterval: 15_000, enabled: sourcingEnabled,
+  queryFn: () => deviceOverviewDataSource.getSourcingOverview(), refetchInterval: 15_000, enabled: sourcingEnabled,
 })
 const bindingsQuery = useQuery({
   queryKey: computed(() => ['devices', 'sourcing-bindings', auth.currentUser?.userId]),
-  queryFn: () => deviceApi.getSourcingBindings(), enabled: sourcingEnabled,
+  queryFn: () => deviceOverviewDataSource.getSourcingBindings(), enabled: sourcingEnabled,
 })
 const rows = computed(() => buildOverviewTree(
   shopQuery.data.value ?? [], guardQuery.data.value ?? [],
-  auth.isSuperAccount ? (sourcingQuery.data.value ?? []) : [],
+  auth.isSuperAccount && bindingsQuery.data.value !== undefined ? (sourcingQuery.data.value ?? []) : [],
   auth.isSuperAccount ? (bindingsQuery.data.value ?? []) : [],
+  { guard: !!guardQuery.error.value, sourcing: !!sourcingQuery.error.value },
 ))
 const filtered = computed(() => filterOverviewTree(rows.value, keyword.value))
 const visible = computed(() => filtered.value.slice((page.value - 1) * pageSize.value, page.value * pageSize.value))
@@ -72,7 +73,7 @@ async function saveLink() {
   if (!linkAgent.value || !selectedDevice.value) return
   saving.value = true
   try {
-    await deviceApi.bindSourcingInstallation(linkAgent.value.installationId, selectedDevice.value, linkAgent.value.deviceName)
+    await deviceOverviewDataSource.bindSourcingInstallation(linkAgent.value.installationId, selectedDevice.value, linkAgent.value.deviceName)
     await bindingsQuery.refetch()
     linkAgent.value = null
     message.success('设备已关联')

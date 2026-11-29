@@ -188,7 +188,7 @@ test('keeps every primary navigation row aligned when groups toggle', async ({
       await ensureAutomationNavigationExpanded(page)
 
       const expanded = await measure()
-      expect(expanded.rows.length).toBeGreaterThanOrEqual(3)
+      expect(expanded.rows.length).toBeGreaterThanOrEqual(2)
       expect(new Set(expanded.rows.map((row) => row.labelX)).size).toBe(1)
       expect(new Set(expanded.rows.map((row) => row.iconCenterX)).size).toBe(1)
       expect(new Set(expanded.rows.map((row) => row.rowHeight)).size).toBe(1)

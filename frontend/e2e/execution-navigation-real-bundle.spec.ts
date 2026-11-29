@@ -6,6 +6,10 @@ test('the Real bundle keeps execution navigation and removes retired pages', asy
   page,
 }) => {
   const dist = resolve('dist')
+  let holdBindings = false
+  let bindingsRequested = false
+  let releaseBindings: () => void = () => {}
+  const bindingGate = new Promise<void>((resolveGate) => { releaseBindings = resolveGate })
   await page.route('**/*', async (route) => {
     const url = new URL(route.request().url())
     if (url.origin !== 'https://execution-navigation.test') {
@@ -13,6 +17,10 @@ test('the Real bundle keeps execution navigation and removes retired pages', asy
       return
     }
     if (url.pathname.startsWith('/api/')) {
+      if (url.pathname === '/api/v1/devices/sourcing-bindings' && holdBindings) {
+        bindingsRequested = true
+        await bindingGate
+      }
       const data: Record<string, unknown> = {
         '/api/v1/auth/me': {
           user_id: '00000000-0000-4000-8000-000000000001',
@@ -55,11 +63,11 @@ test('the Real bundle keeps execution navigation and removes retired pages', asy
         },
         '/api/v1/devices/watchdog-overview': [{
           device_id: '00000000-0000-4000-8000-000000000091', device_name: '设备一',
-          device_enabled: true, connection_status: 'online', version: '0.1.2', last_seen_at: '2026-11-29T00:00:00Z',
+          device_enabled: true, connection_status: 'online', version: '0.1.2', last_seen_at: new Date().toISOString(),
           items: [{ id: 'rpa', name: '店群执行端', kind: 'rpa', state: 'running' }],
         }, {
           device_id: '00000000-0000-4000-8000-000000000092', device_name: 'SY0005',
-          device_enabled:true, connection_status:'online', version:'0.1.3', last_seen_at:'2026-11-29T00:00:00Z',
+          device_enabled:true, connection_status:'online', version:'0.1.3', last_seen_at:new Date().toISOString(),
           items:[{ id:'source', name:'1688 采集', kind:'sourcing', state:'network_error' }],
         }],
         '/api/v1/devices/local-shop-overview': [{
@@ -125,9 +133,15 @@ test('the Real bundle keeps execution navigation and removes retired pages', asy
     await expect(nav.getByText('自动化中心', { exact: true })).toBeVisible()
   }
 
+  holdBindings = true
   await page.goto('/#/worker-shops')
+  await page.reload()
   await expect(page).toHaveURL(/#\/devices$/)
   await expect(page.getByText('共 2 条', { exact: true })).toBeVisible()
+  await expect.poll(() => bindingsRequested).toBe(true)
+  await expect(page.getByText('待关联', { exact:true })).toHaveCount(0)
+  await expect(page.getByText('PC-SY', { exact:true })).toHaveCount(0)
+  releaseBindings()
   const body = page.locator('.n-data-table-base-table-body')
   const firstRow = page.getByRole('row', { name: /示例店铺1/ })
   const lastRow = page.getByRole('row', { name: /示例店铺5/ })

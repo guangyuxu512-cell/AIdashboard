@@ -9,14 +9,21 @@ const states: Record<WatchdogItemDto['state'], { label: string; tone: 'success' 
   paused:{ label:'已暂停', tone:'neutral' }, unconfigured:{ label:'未配置', tone:'neutral' },
 }
 
-export function overviewStatus(row: OverviewRow) {
+export function overviewStatus(row: OverviewRow, now = Date.now()) {
+  const seen = row.guard?.last_seen_at ? Date.parse(row.guard.last_seen_at) : NaN
+  const guardUnknown = !row.guard || row.guardUncertain || (row.guard.connection_status === 'online' &&
+    (!Number.isFinite(seen) || now - seen > 90_000 || now - seen < -300_000))
   if (row.kind === 'device' || row.kind === 'guard') {
+    if (guardUnknown) return { label:'守护待确认', tone:'neutral' as const }
     const state = row.guard?.connection_status
     return { label: state === 'online' ? '守护在线' : state === 'offline' ? '守护未连接' : '守护未接入', tone: state === 'online' ? 'success' as const : 'neutral' as const }
   }
-  if (row.kind === 'software') return row.guard?.connection_status === 'online' && row.item ? states[row.item.state] : { label:'未确认', tone:'neutral' as const }
+  if (row.kind === 'software') return !guardUnknown && row.guard?.connection_status === 'online' && row.item ? states[row.item.state] : { label:'未确认', tone:'neutral' as const }
   if (row.kind === 'unlinked') return { label:row.ambiguous ? '身份冲突' : '待关联', tone:'warning' as const }
-  if (row.kind === 'sourcing' && row.agent) return !row.agent.online ? { label:'程序离线', tone:'neutral' as const }
+  if (row.kind === 'sourcing' && row.agent) return row.sourcingUncertain || (row.agent.online &&
+    (now / 1000 - row.agent.lastSeenAt > 90 || now / 1000 - row.agent.lastSeenAt < -300))
+    ? { label:'程序待确认', tone:'neutral' as const }
+    : !row.agent.online ? { label:'程序离线', tone:'neutral' as const }
     : !row.account ? { label:'程序在线', tone:'success' as const }
       : { label:row.account.workStatus === 'working' ? '工作中' : '空闲', tone:'success' as const }
   return null

@@ -14,6 +14,8 @@ export interface OverviewRow {
   agent?: SourcingAgentPresenceDto
   account?: SourcingAccountPresenceDto
   ambiguous?: boolean
+  guardUncertain?: boolean
+  sourcingUncertain?: boolean
   children?: OverviewRow[]
 }
 
@@ -21,6 +23,7 @@ export interface OverviewRow {
 export function buildOverviewTree(
   devices: DeviceShopOverviewDto[], guards: WatchdogOverviewDto[], agents: SourcingAgentPresenceDto[],
   bindings: SourcingInstallationBindingDto[],
+  uncertainty: { guard?: boolean; sourcing?: boolean } = {},
 ): OverviewRow[] {
   const guardsByDevice = new Map(guards.map((guard) => [guard.device_id, guard]))
   const bindingByInstallation = new Map(bindings.map((item) => [item.installation_id, item]))
@@ -50,15 +53,16 @@ export function buildOverviewTree(
   const agentRows = (agent: SourcingAgentPresenceDto): OverviewRow[] => agent.accounts.length
     ? agent.accounts.map((account) => ({
       key: `account:${agent.reporterId}:${account.accountId}`, kind: 'sourcing', name: account.name, agent, account,
+      sourcingUncertain: uncertainty.sourcing,
     }))
-    : [{ key: `account:${agent.reporterId}:empty`, kind: 'sourcing', name: '暂无账号', agent }]
+    : [{ key: `account:${agent.reporterId}:empty`, kind: 'sourcing', name: '暂无账号', agent, sourcingUncertain: uncertainty.sourcing }]
   const result: OverviewRow[] = devices.map((device) => {
     const id = device.device_id
     const guard = guardsByDevice.get(id)
     const software: OverviewRow[] = [
-      { key: `guard:${id}`, kind: 'guard', name: '看门狗', guard, device },
+      { key: `guard:${id}`, kind: 'guard', name: '看门狗', guard, device, guardUncertain: uncertainty.guard },
       ...(guard?.items ?? []).map((item): OverviewRow => ({
-        key: `software:${id}:${item.id}`, kind: 'software', name: item.name, guard, item, device,
+        key: `software:${id}:${item.id}`, kind: 'software', name: item.name, guard, item, device, guardUncertain: uncertainty.guard,
       })),
     ]
     const shops = device.shops.map((shop): OverviewRow => ({
@@ -68,7 +72,7 @@ export function buildOverviewTree(
     const children: OverviewRow[] = [{ key: `group:${id}:software`, kind: 'group', name: '软件', children: software }]
     if (shops.length) children.push({ key: `group:${id}:shops`, kind: 'group', name: '抖店', children: shops })
     if (accounts.length) children.push({ key: `group:${id}:sourcing`, kind: 'group', name: '1688 账号', children: accounts })
-    return { key: `device:${id}`, kind: 'device', name: device.device_name, device, guard, children }
+    return { key: `device:${id}`, kind: 'device', name: device.device_name, device, guard, guardUncertain: uncertainty.guard, children }
   })
   for (const agent of unlinked) {
     result.push({
