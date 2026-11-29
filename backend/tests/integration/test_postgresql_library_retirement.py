@@ -14,7 +14,7 @@ def test_retired_library_tables_and_permissions_are_gone(postgresql_engine):
         "product_library_products", "product_library_groups",
     }
     with postgresql_engine.connect() as connection:
-        assert connection.scalar(text("select version_num from alembic_version")) == "20261124_0059"
+        assert connection.scalar(text("select version_num from alembic_version")) == "20261129_0060"
         tables = set(inspect(connection).get_table_names())
         assert not retired.intersection(tables)
         assert not {"product_selection_candidates", "product_selection_runs", "product_selection_strategies"}.intersection(tables)

@@ -1,0 +1,119 @@
+from datetime import UTC, datetime
+from uuid import uuid4
+from pathlib import Path
+import sys
+import time
+
+import httpx
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from sqlalchemy import delete
+from sqlalchemy.orm import Session
+
+from app.modules.access.contracts import ActorContext
+from app.modules.access.enums import DataScope
+from app.modules.access.models import Team, TeamDeviceAccess
+from app.modules.devices.models import Device
+from app.modules.devices.repository import DeviceRepository
+from app.modules.workers.exceptions import WorkerAuthenticationError
+from app.modules.workers.models import DeviceRuntime, WorkerDeviceCredential
+from app.modules.workers.schemas import WorkerHeartbeat
+from app.modules.workers.service import WorkerService
+from app.modules.workers.watchdog_contract import WatchdogReport
+from app.modules.workers.watchdog_models import DeviceWatchdogStatus
+from app.modules.workers.watchdog_service import save_watchdog_report, watchdog_overview
+from app.core.database import get_database_session
+from app.modules.workers.api import router as worker_router
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "watchdog"))
+from siyu_guard.reporting import report_once
+from siyu_guard.storage import write_json
+
+
+pytestmark = pytest.mark.integration
+
+
+def test_watchdog_report_is_authenticated_team_scoped_and_does_not_touch_worker_heartbeat(postgresql_engine):
+    team_a, team_b, device_a, device_b = uuid4(), uuid4(), uuid4(), uuid4()
+    now = datetime.now(UTC)
+    try:
+        with Session(postgresql_engine, expire_on_commit=False) as session:
+            session.add_all([Team(team_id=team_a, name=f"watchdog-a-{team_a.hex}"),
+                             Team(team_id=team_b, name=f"watchdog-b-{team_b.hex}")])
+            session.flush()
+            session.add_all([Device(device_id=device_a, team_id=team_a, display_name="设备 A"),
+                             Device(device_id=device_b, team_id=team_b, display_name="设备 B")])
+            session.flush()
+            session.add_all([TeamDeviceAccess(team_id=team_a, device_id=device_a),
+                             TeamDeviceAccess(team_id=team_b, device_id=device_b)])
+            session.commit()
+            worker = WorkerService(session)
+            token = worker.issue_token(device_a)
+            principal = worker.authenticate(device_a, token)
+            with pytest.raises(WorkerAuthenticationError):
+                worker.authenticate(device_b, token)
+            worker.heartbeat(principal, WorkerHeartbeat(worker_version="0.5.26", started_at=now), now=now)
+            report = WatchdogReport.model_validate({"version":"0.1.2", "items":[
+                {"id":"rpa", "name":"店群", "kind":"rpa", "state":"running"}]})
+            save_watchdog_report(session, principal.device_id, report)
+            report.items[0].state = "network_error"
+            save_watchdog_report(session, principal.device_id, report)
+            actor = ActorContext(user_id=uuid4(), user_display_name="test", team_id=team_a,
+                membership_id=uuid4(), role_code="member", data_scope=DataScope.TEAM)
+            visible = DeviceRepository(session).list_all_for_actor(actor=actor)
+            assert {device.device_id for device in visible} == {device_a}
+            result = watchdog_overview(session, visible)
+            assert len(result) == 1 and result[0].items[0].state == "network_error"
+            assert session.get(DeviceRuntime, device_a).last_seen_at == now
+            assert session.get(DeviceWatchdogStatus, device_b) is None
+    finally:
+        with Session(postgresql_engine) as session:
+            session.execute(delete(DeviceWatchdogStatus).where(DeviceWatchdogStatus.device_id.in_([device_a, device_b])))
+            session.execute(delete(DeviceRuntime).where(DeviceRuntime.device_id.in_([device_a, device_b])))
+            session.execute(delete(WorkerDeviceCredential).where(WorkerDeviceCredential.device_id.in_([device_a, device_b])))
+            session.execute(delete(TeamDeviceAccess).where(TeamDeviceAccess.device_id.in_([device_a, device_b])))
+            session.execute(delete(Device).where(Device.device_id.in_([device_a, device_b])))
+            session.execute(delete(Team).where(Team.team_id.in_([team_a, team_b])))
+            session.commit()
+
+
+def test_actual_reporter_to_device_api_and_database(postgresql_engine, tmp_path):
+    team_id, device_id = uuid4(), uuid4()
+    try:
+        with Session(postgresql_engine) as session:
+            session.add(Team(team_id=team_id, name=f"reporter-{team_id.hex}"))
+            session.flush()
+            session.add(Device(device_id=device_id, team_id=team_id, display_name="验收设备"))
+            session.commit()
+            token = WorkerService(session).issue_token(device_id)
+        app = FastAPI()
+        app.include_router(worker_router)
+        def database():
+            with Session(postgresql_engine) as session:
+                yield session
+        app.dependency_overrides[get_database_session] = database
+        api = TestClient(app)
+        def send(request):
+            response = api.request(request.method, str(request.url.path), headers=dict(request.headers), content=request.content)
+            return httpx.Response(response.status_code, content=response.content, headers=dict(response.headers))
+        def client_factory(**options):
+            return httpx.Client(transport=httpx.MockTransport(send), **options)
+        root, runtime = tmp_path / "guard", tmp_path / "runtime"
+        write_json(runtime / "config.json", {"server_url":"https://center.example", "device_id":str(device_id),
+                   "device_token_protected":"synthetic-encrypted"})
+        write_json(root / "status.json", {"updated_at":time.time(), "items":[
+            {"id":"rpa", "name":"店群", "kind":"rpa", "state":"运行中", "private_path":"must-not-be-sent"}]})
+        assert report_once(root, runtime, lambda _: token, client_factory=client_factory)
+        with Session(postgresql_engine) as session:
+            row = session.get(DeviceWatchdogStatus, device_id)
+            assert row is not None
+            assert row.items == [{"id":"rpa", "name":"店群", "kind":"rpa", "state":"running"}]
+            assert session.get(DeviceRuntime, device_id) is None
+    finally:
+        with Session(postgresql_engine) as session:
+            session.execute(delete(DeviceWatchdogStatus).where(DeviceWatchdogStatus.device_id == device_id))
+            session.execute(delete(WorkerDeviceCredential).where(WorkerDeviceCredential.device_id == device_id))
+            session.execute(delete(Device).where(Device.device_id == device_id))
+            session.execute(delete(Team).where(Team.team_id == team_id))
+            session.commit()

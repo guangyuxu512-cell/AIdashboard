@@ -7,6 +7,23 @@ export interface DeviceRuntimeReadDto {
   updated_at: string
 }
 
+export interface WatchdogItemDto {
+  id: string
+  name: string
+  kind: 'process' | 'task_app' | 'rpa' | 'worker' | 'sourcing' | 'bit' | 'service' | 'plugin'
+  state: 'running' | 'busy' | 'offline' | 'network_error' | 'starting' | 'disabled' | 'uncertain' | 'error' | 'paused' | 'unconfigured'
+}
+
+export interface WatchdogOverviewDto {
+  device_id: string
+  device_name: string
+  device_enabled: boolean
+  connection_status: 'online' | 'offline' | 'not_configured'
+  version: string | null
+  last_seen_at: string | null
+  items: WatchdogItemDto[]
+}
+
 export interface DeviceReadDto {
   device_id: string
   display_name: string

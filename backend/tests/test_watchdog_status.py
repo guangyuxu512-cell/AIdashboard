@@ -1,0 +1,74 @@
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from uuid import uuid4
+
+import pytest
+from fastapi import FastAPI, Header, HTTPException
+from fastapi.testclient import TestClient
+from pydantic import ValidationError
+
+from app.core.database import get_database_session
+from app.modules.devices.api import router as device_router, get_device_authorized_actor, get_device_service
+from app.modules.workers.api import router as worker_router
+from app.modules.workers.auth import get_worker_principal
+from app.modules.workers.service import WorkerPrincipal
+from app.modules.workers.watchdog_contract import WatchdogReport
+from app.modules.workers.watchdog_service import watchdog_overview
+
+
+def test_report_contract_rejects_credentials_unknown_fields_and_duplicate_items():
+    item = {"id": "a", "name": "浏览器", "kind": "bit", "state": "network_error"}
+    assert WatchdogReport.model_validate({"version": "0.1.2", "items": [item]}).items[0].state == "network_error"
+    for payload in (
+        {"version": "0.1.2", "items": [{**item, "cookie": "synthetic"}]},
+        {"version": "0.1.2", "items": [item, item]},
+        {"version": "0.1.2", "items": [{**item, "state": "arbitrary"}]},
+    ):
+        with pytest.raises(ValidationError):
+            WatchdogReport.model_validate(payload)
+
+
+def test_report_endpoint_requires_device_credential_and_uses_device_identity(monkeypatch):
+    device_id = uuid4()
+    saved = []
+    app = FastAPI()
+    app.include_router(worker_router)
+    app.dependency_overrides[get_database_session] = lambda: object()
+    def auth(authorization: str | None = Header(default=None)):
+        if authorization != "Bearer synthetic-device":
+            raise HTTPException(status_code=401)
+        return WorkerPrincipal(device_id=device_id)
+    app.dependency_overrides[get_worker_principal] = auth
+    monkeypatch.setattr("app.modules.workers.api.save_watchdog_report", lambda _, identity, data: saved.append((identity, data)))
+    api = TestClient(app)
+    payload = {"version": "0.1.2", "items": [{"id": "a", "name": "店群", "kind": "rpa", "state": "running"}]}
+    assert api.put("/api/v1/worker/watchdog-status", json=payload).status_code == 401
+    assert api.put("/api/v1/worker/watchdog-status", json={**payload, "device_id": str(uuid4())},
+                   headers={"Authorization": "Bearer synthetic-device"}).status_code == 422
+    assert api.put("/api/v1/worker/watchdog-status", json=payload,
+                   headers={"Authorization": "Bearer synthetic-device"}).status_code == 204
+    assert saved[0][0] == device_id
+
+
+def test_report_freshness_is_independent_of_worker_and_stale_details_are_dated():
+    now, device_id = datetime.now(UTC), uuid4()
+    device = SimpleNamespace(device_id=device_id, display_name="测试设备", enabled=True)
+    row = SimpleNamespace(device_id=device_id, version="0.1.2", items=[], last_seen_at=now - timedelta(seconds=91))
+    session = SimpleNamespace(scalars=lambda _: [row])
+    result = watchdog_overview(session, [device], now=now)
+    assert result[0].connection_status == "offline"
+    assert result[0].last_seen_at == row.last_seen_at
+    row.last_seen_at = now - timedelta(seconds=20)
+    assert watchdog_overview(session, [device], now=now)[0].connection_status == "online"
+    assert watchdog_overview(SimpleNamespace(scalars=lambda _: []), [device], now=now)[0].connection_status == "not_configured"
+
+
+def test_overview_requires_device_access():
+    app = FastAPI()
+    app.include_router(device_router)
+    def denied():
+        raise HTTPException(status_code=403)
+    app.dependency_overrides[get_device_authorized_actor] = denied
+    app.dependency_overrides[get_database_session] = lambda: object()
+    app.dependency_overrides[get_device_service] = lambda: object()
+    assert TestClient(app).get("/api/v1/devices/watchdog-overview").status_code == 403

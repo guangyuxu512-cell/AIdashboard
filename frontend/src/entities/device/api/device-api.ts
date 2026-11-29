@@ -10,9 +10,14 @@ import type {
   WorkerCredentialReadDto,
   WorkerTokenIssuedReadDto,
   SourcingAgentPresenceDto,
+  WatchdogOverviewDto,
 } from './contracts'
 
 export const deviceApi = {
+  async getWatchdogOverview(): Promise<WatchdogOverviewDto[]> {
+    const response = await httpClient.get<WatchdogOverviewDto[]>('/api/v1/devices/watchdog-overview')
+    return response.data
+  },
   async getSourcingOverview(): Promise<SourcingAgentPresenceDto[]> {
     const response = await httpClient.get<{ items: SourcingAgentPresenceDto[] }>('/api/v1/devices/sourcing-account-overview')
     return response.data.items

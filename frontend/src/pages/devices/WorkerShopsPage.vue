@@ -15,13 +15,14 @@ import AppInput from '@/shared/ui/AppInput.vue'
 import AppTabs from '@/shared/ui/AppTabs.vue'
 import { useAuthStore } from '@/stores/auth'
 import SourcingAccountsSection from './SourcingAccountsSection.vue'
+import WatchdogStatusSection from './WatchdogStatusSection.vue'
 
 type SessionStatus = DeviceLocalShopDto['session_status']
 type ShopRow = DeviceLocalShopDto & { device: DeviceShopOverviewDto; rowKey: string }
 
 const auth = useAuthStore()
 const tab = ref('shops')
-watch(() => auth.isSuperAccount, (allowed) => { if (!allowed) tab.value = 'shops' })
+watch(() => auth.isSuperAccount, (allowed) => { if (!allowed && tab.value === 'sourcing') tab.value = 'shops' })
 const keyword = ref('')
 const page = ref(1)
 const pageSize = ref(20)
@@ -50,7 +51,7 @@ const columns: DataTableColumns<ShopRow> = [
   { title: '店铺', key: 'shop_name', minWidth: 160 },
   { title: '平台店铺 ID', key: 'platform_shop_id', minWidth: 160,
     render: (row) => row.platform_shop_id || '—' },
-  { title: 'Worker 设备', key: 'device', minWidth: 160, render: (row) => row.device.device_name },
+  { title: '设备', key: 'device', minWidth: 160, render: (row) => row.device.device_name },
   { title: '设备状态', key: 'online', width: 120, render: (row) => {
     const online = row.device.device_enabled && row.device.worker_runtime?.connection_status === 'online' && row.device.available
     return h(StatusTag, { label: online ? '在线' : '不可用', tone: online ? 'success' : 'neutral' })
@@ -69,8 +70,8 @@ const columns: DataTableColumns<ShopRow> = [
 
 <template>
   <div class="page-container worker-shops-page">
-    <AppTabs v-if="auth.isSuperAccount" v-model="tab">
-      <NTab name="shops">抖店</NTab><NTab name="sourcing">1688 账号</NTab>
+    <AppTabs v-model="tab">
+      <NTab name="shops">抖店</NTab><NTab v-if="auth.isSuperAccount" name="sourcing">1688 账号</NTab><NTab name="software">软件状态</NTab>
     </AppTabs>
     <template v-if="tab === 'shops'">
     <FilterBar>
@@ -87,7 +88,8 @@ const columns: DataTableColumns<ShopRow> = [
       <PaginationBar v-model:page="page" v-model:page-size="pageSize" :item-count="filtered.length" />
     </ManagementListSection>
     </template>
-    <SourcingAccountsSection v-else-if="auth.isSuperAccount" />
+    <SourcingAccountsSection v-else-if="tab === 'sourcing' && auth.isSuperAccount" />
+    <WatchdogStatusSection v-else-if="tab === 'software'" />
   </div>
 </template>
 
