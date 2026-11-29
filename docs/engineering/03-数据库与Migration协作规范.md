@@ -1,5 +1,11 @@
 # 数据库与 Migration 协作规范
 
+## 2026-11-29 看门狗状态（0060 active）
+
+- Integration 协调：生产与 Green `dev` 均已到 `20261124_0059`，该槽位释放；本候选 `feat/watchdog-recovery-overview-20261129` 使用唯一槽位 `20261129_0060`，down 为 `20261124_0059`。
+- 仅新增按设备保存的软件守护状态快照；不保存路径、凭据或店铺 Session，不变更任务、设备、店铺和商品库数据。Feature 使用本机 PostgreSQL `55496` 上独立的 `control_center_feat_watchdog_reporting`，应用角色 `cc_feature_watchdog`；Integration 和生产须先完成验收与备份。
+- 生产回滚关闭新接口并保留快照表；仅空的独立 Feature 库允许降级删除该表。
+
 ## 2026-11-24 中控旧商品数据退役（0059 active）
 
 - `20261121_0058` 已进入 Green dev `74ca03e3c4faf6a5ce0e4b290bfbc027ade1ee09`（GitHub CI `45184007563` 成功），前述 active 为历史。为 `feat/retire-central-product-data-v1` 分配 `20261124_0059`，down 为 `20261121_0058`，仅删除中控 `shop_product_data_*` 五张表及旧 API Token 对应权限。

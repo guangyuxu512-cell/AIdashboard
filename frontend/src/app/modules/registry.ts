@@ -126,6 +126,7 @@ export const MODULE_REGISTRY = [
     routePath: '/operating-dashboard',
     icon: ChartLine,
     enabled: true,
+    navigationVisible: false,
     permissionCode: null,
     order: 28,
   },
@@ -145,7 +146,7 @@ export const MODULE_REGISTRY = [
   {
     moduleCode: 'worker-shops',
     accessModuleCode: 'device',
-    moduleName: '店铺状态',
+    moduleName: '账号与软件',
     navigationGroup: 'management',
     navigationParent: 'automation',
     routeName: 'worker-shops',

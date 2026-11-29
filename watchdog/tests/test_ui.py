@@ -18,13 +18,15 @@ class Window:
         self.destroyed = True
 
 
-def editor(**values):
+def editor(current=None, **values):
     result = object.__new__(ui.Editor)
+    result.current = current or {}
     result.values = {key: Value(values.get(key, "")) for key in
-                     ("name", "kind", "path", "data_root", "service", "url", "browser_id", "token")}
+                     ("name", "kind", "path", "data_root", "service", "url", "browser_id", "bit_browser_id", "token")}
     result.restart = Value(True)
     result.window = Window()
     result.browser_options = {}
+    result.bit_options = {}
     result.service_options = {}
     result.saved = []
     result.callback = result.saved.append
@@ -68,6 +70,21 @@ def test_plugin_token_is_protected_and_window_name_maps_to_identity(monkeypatch)
     assert chosen.saved[0]["protected_token"] == "encrypted"
     assert chosen.saved[0]["browser_id"] == "window-123"
     assert "fixture-value" not in str(chosen.saved)
+
+
+def test_editing_plugin_preserves_binding_and_encrypted_token():
+    current = {"id":"existing", "enabled":True, "kind":"plugin", "url":"https://ops.example.test",
+               "protected_token":"encrypted", "bit_browser_id":"bit-profile"}
+    chosen = editor(current=current, name="采集", kind="采集插件", url="https://ops.example.test",
+                    browser_id="collector-id", bit_browser_id="bit-profile")
+    chosen.save()
+    assert chosen.saved[0]["id"] == "existing"
+    assert chosen.saved[0]["protected_token"] == "encrypted"
+    assert chosen.saved[0]["bit_browser_id"] == "bit-profile"
+    changed = editor(current=current, name="采集", kind="采集插件", url="https://other.example.test",
+                     browser_id="collector-id", bit_browser_id="bit-profile")
+    changed.save()
+    assert not changed.saved
 
 
 def test_invalid_program_is_not_added(tmp_path):

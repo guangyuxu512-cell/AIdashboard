@@ -3,6 +3,7 @@ import base64
 import hashlib
 import os
 import subprocess
+import sqlite3
 import sys
 import sysconfig
 import time
@@ -171,6 +172,58 @@ def test_task_application_is_not_restarted_without_idle_proof(tmp_path, monkeypa
     assert not calls
 
 
+def test_rpa_readiness_requires_durable_idle_and_no_listing_executor(tmp_path, monkeypatch):
+    data, runtime = tmp_path / "data", tmp_path / "runtime"
+    data.mkdir()
+    runtime.mkdir()
+    monkeypatch.setattr(probes, "named_process_presence", lambda _: "absent")
+    assert probes.rpa_restart_readiness(data, runtime) == ("任务状态待核查", False)
+    database = data / "shop-manager.db"
+    with sqlite3.connect(database) as connection:
+        connection.execute("CREATE TABLE check_runs(state TEXT NOT NULL)")
+        connection.execute("CREATE TABLE check_run_items(state TEXT NOT NULL)")
+        connection.execute("INSERT INTO check_runs VALUES ('running')")
+    assert probes.rpa_restart_readiness(data, runtime) == ("任务状态待核查", False)
+    with sqlite3.connect(database) as connection:
+        connection.execute("UPDATE check_runs SET state='interrupted'")
+        connection.execute("INSERT INTO check_run_items VALUES ('submitting')")
+    assert probes.rpa_restart_readiness(data, runtime) == ("任务状态待核查", False)
+    with sqlite3.connect(database) as connection:
+        connection.execute("UPDATE check_run_items SET state='unknown'")
+    assert probes.rpa_restart_readiness(data, runtime) == ("已退出", True)
+    (runtime / "config.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(probes, "worker_snapshot", lambda _: ("连接异常", False))
+    assert probes.rpa_restart_readiness(data, runtime) == ("执行任务待核查", False)
+    monkeypatch.setattr(probes, "worker_snapshot", lambda _: ("连接异常", True))
+    assert probes.rpa_restart_readiness(data, runtime) == ("已退出", True)
+    monkeypatch.setattr(probes, "named_process_presence", lambda _: "running")
+    assert probes.rpa_restart_readiness(data, runtime) == ("执行器状态待核查", False)
+
+
+def test_rpa_restarts_only_after_idle_and_a_fresh_absence_check(tmp_path, monkeypatch):
+    now, calls, presence = [0], [], ["absent"]
+    monkeypatch.setattr(guard, "rpa_presence", lambda *_: presence[0])
+    monkeypatch.setattr(guard, "rpa_restart_readiness", lambda *_: ("已退出", True))
+    w = guard.Guard(tmp_path, clock=lambda: now[0], launcher=lambda *a, **kw: calls.append((a, kw)))
+    item = {"id": "rpa", "kind": "task_app", "path": "店群自动化软件.exe", "restart": True}
+    assert w.check(item) == "等待恢复"
+    now[0] = 30
+    assert w.check(item) == "启动中"
+    assert calls == [(("店群自动化软件.exe",), {"rpa": True})]
+    presence[0] = "running"
+    assert w.check(item) == "运行中"
+    assert len(calls) == 1
+
+
+def test_rpa_never_restarts_an_ambiguous_or_active_task(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(guard, "rpa_presence", lambda *_: "absent")
+    monkeypatch.setattr(guard, "rpa_restart_readiness", lambda *_: ("任务状态待核查", False))
+    w = guard.Guard(tmp_path, clock=lambda: 1000, launcher=lambda *a, **kw: calls.append(a))
+    assert w.check({"id": "rpa", "kind": "task_app", "path": "店群自动化软件.exe", "restart": True}) == "已退出 · 任务状态待核查"
+    assert not calls
+
+
 def test_rpa_guard_recognizes_only_the_signed_active_update(tmp_path, monkeypatch):
     install = tmp_path / "installed"
     install.mkdir()
@@ -187,13 +240,27 @@ def test_rpa_guard_recognizes_only_the_signed_active_update(tmp_path, monkeypatc
     data = tmp_path / "data"
     write_json(data / "update-state.json", state)
     calls = []
-    monkeypatch.setattr(probes, "process_presence", lambda path: calls.append(path) or "running")
+    monkeypatch.setattr(probes, "electron_main_presence", lambda path: calls.append(path) or "running")
     assert probes.rpa_presence(str(executable), data) == "running"
     assert probes._norm(calls[-1]) == probes._norm(str(update_root / "releases" / ("4-" + "a" * 16) / "app" / executable.name))
     state["active"]["signature"] = base64.b64encode(bytes(64)).decode()
     write_json(data / "update-state.json", state)
     assert probes.rpa_presence(str(executable), data) == "running"
     assert probes._norm(calls[-1]) == probes._norm(str(executable))
+
+
+def test_electron_child_without_main_is_unknown(monkeypatch, tmp_path):
+    executable = tmp_path / "店群自动化软件.exe"
+    class Process:
+        info = {"name": executable.name}
+        def exe(self): return str(executable)
+        def cmdline(self): return [str(executable), "--type=renderer"]
+    monkeypatch.setattr(probes.psutil, "process_iter", lambda *_: [Process()])
+    assert probes.electron_main_presence(str(executable)) == "unknown"
+    monkeypatch.setattr(Process, "cmdline", lambda _: [str(executable), "--start-integrated-execution"])
+    assert probes.electron_main_presence(str(executable)) == "running"
+    monkeypatch.setattr(probes.psutil, "process_iter", lambda *_: [])
+    assert probes.electron_main_presence(str(executable)) == "absent"
 
 
 def signed_sourcing_fixture(tmp_path, monkeypatch):
@@ -318,6 +385,90 @@ def test_collector_offline_and_network_failures_never_touch_browser(tmp_path, mo
     assert not calls
 
 
+def test_plugin_opens_only_its_closed_bit_profile_when_server_confirms_idle(tmp_path, monkeypatch):
+    now, calls = [0], []
+    item = {"id": "p", "kind": "plugin", "protected_token": "encrypted", "restart": True,
+            "url": "https://example.invalid", "browser_id": "collector-id", "bit_browser_id": "bit-profile"}
+    monkeypatch.setattr(guard, "collector_recovery_status", lambda *args: ("心跳中断", True))
+    monkeypatch.setattr(guard, "bit_window_presence", lambda _: "absent")
+    monkeypatch.setattr(guard, "open_bit_window", lambda profile: calls.append(profile) or "started")
+    w = guard.Guard(tmp_path, clock=lambda: now[0], unprotect=lambda _: "token")
+    assert w.check(item) == "等待恢复"
+    now[0] = 30
+    assert w.check(item) == "启动中"
+    assert calls == ["bit-profile"]
+    assert w.check(item) == "窗口启动待核查"
+    monkeypatch.setattr(guard, "bit_window_presence", lambda _: "running")
+    assert w.check(item) == "心跳中断 · 窗口运行中"
+    assert calls == ["bit-profile"]
+
+
+def test_uncertain_bit_open_is_not_repeated_after_guard_restart(tmp_path, monkeypatch):
+    now, calls = [0], []
+    item = {"id": "p", "kind": "plugin", "protected_token": "encrypted", "restart": True,
+            "url": "https://example.invalid", "browser_id": "collector", "bit_browser_id": "profile"}
+    monkeypatch.setattr(guard, "collector_recovery_status", lambda *_: ("心跳中断", True))
+    monkeypatch.setattr(guard, "bit_window_presence", lambda _: "absent")
+    monkeypatch.setattr(guard, "open_bit_window", lambda _: calls.append(True) or "unknown")
+    w = guard.Guard(tmp_path, clock=lambda: now[0], unprotect=lambda _: "token")
+    assert w.check(item) == "等待恢复"
+    now[0] = 30
+    assert w.check(item) == "窗口启动待核查"
+    restarted = guard.Guard(tmp_path, clock=lambda: 1000, unprotect=lambda _: "token")
+    assert restarted.check(item) == "窗口启动待核查"
+    assert calls == [True]
+
+
+def test_bit_open_fence_clears_after_plugin_is_online_again(tmp_path, monkeypatch):
+    item = {"id": "p", "kind": "plugin", "protected_token": "encrypted", "restart": True,
+            "url": "https://example.invalid", "browser_id": "collector", "bit_browser_id": "profile"}
+    write_json(tmp_path / "bit-open-pending.json", {"p": "profile"})
+    monkeypatch.setattr(guard, "collector_recovery_status", lambda *_: ("在线", False))
+    monkeypatch.setattr(guard, "bit_window_presence", lambda _: "running")
+    w = guard.Guard(tmp_path, unprotect=lambda _: "token")
+    assert w.check(item) == "在线"
+    assert json.loads((tmp_path / "bit-open-pending.json").read_text(encoding="utf8")) == {}
+
+
+def test_plugin_does_not_open_on_network_error_active_or_unknown_task(tmp_path, monkeypatch):
+    calls = []
+    item = {"id": "p", "kind": "plugin", "protected_token": "encrypted", "restart": True,
+            "url": "https://example.invalid", "browser_id": "collector", "bit_browser_id": "profile"}
+    monkeypatch.setattr(guard, "open_bit_window", lambda _: calls.append(True))
+    monkeypatch.setattr(guard, "bit_window_presence", lambda _: "absent")
+    w = guard.Guard(tmp_path, clock=lambda: 1000, unprotect=lambda _: "token")
+    for status in ("连接异常", "权限异常", "工作中", "心跳中断 · 任务待核查"):
+        monkeypatch.setattr(guard, "collector_recovery_status", lambda *_, s=status: (s, False))
+        assert w.check(item) == status
+    assert not calls
+
+
+def test_plugin_rechecks_server_before_opening(tmp_path, monkeypatch):
+    now, calls = [0], []
+    item = {"id": "p", "kind": "plugin", "protected_token": "encrypted", "restart": True,
+            "url": "https://example.invalid", "browser_id": "collector", "bit_browser_id": "profile"}
+    replies = iter([("心跳中断", True), ("心跳中断", True), ("连接异常", False)])
+    monkeypatch.setattr(guard, "collector_recovery_status", lambda *_: next(replies))
+    monkeypatch.setattr(guard, "bit_window_presence", lambda _: "absent")
+    monkeypatch.setattr(guard, "open_bit_window", lambda _: calls.append(True))
+    w = guard.Guard(tmp_path, clock=lambda: now[0], unprotect=lambda _: "token")
+    assert w.check(item) == "等待恢复"
+    now[0] = 30
+    assert w.check(item) == "状态未确认"
+    assert not calls
+
+
+@pytest.mark.parametrize("row,expected", [
+    ({"browserId": "a", "online": False, "hasActiveTask": False}, ("心跳中断", True)),
+    ({"browserId": "a", "online": False, "hasActiveTask": True}, ("心跳中断 · 任务待核查", False)),
+    ({"browserId": "a", "online": False}, ("心跳中断 · 任务待核查", False)),
+    ({"browserId": "a", "online": True, "state": "busy"}, ("工作中", False)),
+])
+def test_collector_requires_explicit_idle_field(monkeypatch, row, expected):
+    monkeypatch.setattr(probes, "collector_windows", lambda *_: ([row], ""))
+    assert probes.collector_recovery_status("https://example.invalid", "token", "a") == expected
+
+
 def test_daemon_does_not_expose_tokens_in_status(tmp_path, monkeypatch):
     write_json(tmp_path / "config.json", {"items": [{"id": "p", "name": "插件", "kind": "plugin", "enabled": True,
                                                      "protected_token": "encrypted", "url": "https://example.invalid", "browser_id": "b"}]})
@@ -337,6 +488,19 @@ def test_duplicate_software_is_only_checked_once(tmp_path, monkeypatch):
     result = guard.Guard(tmp_path).poll()
     assert [row["state"] for row in result] == ["重复配置", "重复配置"]
     assert calls == []
+
+
+def test_two_collectors_cannot_reopen_the_same_bit_profile(tmp_path, monkeypatch):
+    items = [{"id": "a", "name": "A", "kind": "plugin", "url": "https://example.invalid",
+              "browser_id": "a", "bit_browser_id": "same-profile", "enabled": True},
+             {"id": "b", "name": "B", "kind": "plugin", "url": "https://example.invalid",
+              "browser_id": "b", "bit_browser_id": "same-profile", "enabled": True}]
+    write_json(tmp_path / "config.json", {"items": items})
+    calls = []
+    monkeypatch.setattr(guard, "open_bit_window", lambda _: calls.append(True))
+    result = guard.Guard(tmp_path).poll()
+    assert [row["state"] for row in result] == ["重复配置", "重复配置"]
+    assert not calls
 
 
 def test_instance_lock_prevents_double_daemon(tmp_path):

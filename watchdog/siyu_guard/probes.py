@@ -8,6 +8,8 @@ import base64
 import hashlib
 import json
 import re
+import sqlite3
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -59,6 +61,32 @@ def process_presence(executable: str) -> str:
     return "unknown" if unknown else "absent"
 
 
+def electron_main_presence(executable: str) -> str:
+    """Child renderers alone are not proof that the Electron main process lives."""
+    expected = _norm(executable)
+    name = os.path.basename(expected).lower()
+    uncertain = False
+    for process in psutil.process_iter(["pid", "name"]):
+        try:
+            if (process.info.get("name") or "").lower() != name:
+                continue
+            if _norm(process.exe()) != expected:
+                uncertain = True
+                continue
+            args = process.cmdline()
+            if not args:
+                uncertain = True
+            elif any(arg.startswith("--type=") for arg in args[1:]):
+                uncertain = True
+            else:
+                return "running"
+        except psutil.NoSuchProcess:
+            continue
+        except (psutil.AccessDenied, OSError, psutil.ZombieProcess):
+            uncertain = True
+    return "unknown" if uncertain else "absent"
+
+
 def rpa_presence(executable: str, data_directory: Path) -> str:
     """Display a signed side-by-side RPA release as the selected app.
 
@@ -90,10 +118,55 @@ def rpa_presence(executable: str, data_directory: Path) -> str:
                 or not isinstance(digest, str) or not _SHA256.fullmatch(digest)):
             raise ValueError
         active = root / "releases" / f"{seq}-{digest[:16]}" / "app" / selected.name
-        return process_presence(str(active))
+        return electron_main_presence(str(active))
     except Exception:
         # An unverifiable update must not cause a restart of a different app.
-        return process_presence(executable)
+        return electron_main_presence(executable)
+
+
+def named_process_presence(name: str) -> str:
+    """Conservatively detect an executor even when its parent has exited."""
+    try:
+        for process in psutil.process_iter(["name"]):
+            try:
+                if (process.info.get("name") or "").lower() == name.lower():
+                    return "running"
+            except psutil.NoSuchProcess:
+                continue
+            except (psutil.AccessDenied, OSError, psutil.ZombieProcess):
+                return "unknown"
+    except (psutil.Error, OSError):
+        return "unknown"
+    return "absent"
+
+
+def rpa_restart_readiness(data_directory: Path, execution_root: Path) -> tuple[str, bool]:
+    """Inspect RPA's durable task records without changing or resuming them."""
+    if named_process_presence("listing-worker.exe") != "absent":
+        return "执行器状态待核查", False
+    database = data_directory / "shop-manager.db"
+    if not database.is_file() or database.is_symlink():
+        return "任务状态待核查", False
+    try:
+        uri = database.resolve().as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True, timeout=1)) as connection:
+            active = connection.execute(
+                "SELECT EXISTS(SELECT 1 FROM check_runs WHERE state IN ('queued','running','waiting'))"
+            ).fetchone()[0]
+            uncertain = connection.execute(
+                "SELECT EXISTS(SELECT 1 FROM check_run_items WHERE state='submitting')"
+            ).fetchone()[0]
+        if active or uncertain:
+            return "任务状态待核查", False
+    except (OSError, sqlite3.Error, TypeError, IndexError):
+        return "任务状态待核查", False
+    # An installation with an execution runtime must have a durable idle
+    # checkpoint. A network error alone does not invalidate that checkpoint.
+    if (execution_root / "config.json").exists() and not worker_snapshot(execution_root)[1]:
+        return "执行任务待核查", False
+    if named_process_presence("listing-worker.exe") != "absent":
+        return "执行器状态待核查", False
+    return "已退出", True
 
 
 def worker_presence(executable: str, root: Path) -> str:
@@ -290,6 +363,67 @@ def bit_api(base_url: str = "http://127.0.0.1:54345") -> str:
         return "接口未确认"
 
 
+def bit_windows(base_url: str = "http://127.0.0.1:54345") -> list[dict] | None:
+    """List local Bit profiles for explicit selection, never expose credentials."""
+    parsed = urlsplit(base_url)
+    if parsed.scheme != "http" or parsed.hostname not in ("127.0.0.1", "localhost"):
+        return None
+    result = []
+    try:
+        with httpx.Client(timeout=5, trust_env=False, follow_redirects=False) as client:
+            for page in range(100):
+                response = client.post(base_url.rstrip("/") + "/browser/list", json={"page": page, "pageSize": 100})
+                payload = response.json()
+                rows = payload.get("data", {}).get("list") if response.status_code == 200 and payload.get("success") is True else None
+                if not isinstance(rows, list):
+                    return None
+                result.extend({"id": row["id"], "name": str(row.get("name") or "")}
+                              for row in rows if isinstance(row, dict) and isinstance(row.get("id"), str))
+                if len(rows) < 100:
+                    return result
+    except (httpx.HTTPError, OSError, ValueError, AttributeError, TypeError):
+        return None
+    return None
+
+
+def bit_window_presence(profile_id: str, base_url: str = "http://127.0.0.1:54345") -> str:
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", profile_id):
+        return "unknown"
+    parsed = urlsplit(base_url)
+    if parsed.scheme != "http" or parsed.hostname not in ("127.0.0.1", "localhost"):
+        return "unknown"
+    try:
+        with httpx.Client(timeout=5, trust_env=False, follow_redirects=False) as client:
+            response = client.post(base_url.rstrip("/") + "/browser/ports", json={})
+        payload = response.json()
+        ports = payload.get("data") if response.status_code == 200 and payload.get("success") is True else None
+        if not isinstance(ports, dict):
+            return "unknown"
+        if profile_id not in ports:
+            return "absent"
+        return "running" if str(ports[profile_id]).isdigit() and 1024 <= int(ports[profile_id]) <= 65535 else "unknown"
+    except (httpx.HTTPError, OSError, ValueError, AttributeError, TypeError):
+        return "unknown"
+
+
+def open_bit_window(profile_id: str, base_url: str = "http://127.0.0.1:54345") -> str:
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", profile_id):
+        return "failed"
+    parsed = urlsplit(base_url)
+    if parsed.scheme != "http" or parsed.hostname not in ("127.0.0.1", "localhost"):
+        return "failed"
+    try:
+        with httpx.Client(timeout=10, trust_env=False, follow_redirects=False) as client:
+            response = client.post(base_url.rstrip("/") + "/browser/open",
+                json={"id": profile_id, "queue": True, "newPageUrl": "https://www.douyin.com/"})
+        if response.status_code != 200:
+            return "unknown"
+        success = response.json().get("success")
+        return "started" if success is True else "failed" if success is False else "unknown"
+    except (httpx.HTTPError, OSError, ValueError, AttributeError):
+        return "unknown"
+
+
 def collector_windows(base_url: str, token: str) -> tuple[list | None, str]:
     """Fetch existing collector heartbeats without following redirects."""
     parsed = urlsplit(base_url)
@@ -329,3 +463,21 @@ def collector_status(base_url: str, token: str, browser_id: str) -> str:
     if row.get("online") is not True:
         return "状态未确认"
     return {"busy": "工作中", "ready": "在线", "paused": "已暂停", "setup": "待配置"}.get(row.get("state"), "在线")
+
+
+def collector_recovery_status(base_url: str, token: str, browser_id: str) -> tuple[str, bool]:
+    """Only an explicit idle indication from Operations permits window opening."""
+    rows, error = collector_windows(base_url, token)
+    if rows is None:
+        return error, False
+    matches = [row for row in rows if isinstance(row, dict) and row.get("browserId") == browser_id]
+    if len(matches) != 1:
+        return ("未发现" if not matches else "标识重复"), False
+    row = matches[0]
+    if row.get("online") is True:
+        return {"busy": "工作中", "ready": "在线", "paused": "已暂停", "setup": "待配置"}.get(row.get("state"), "在线"), False
+    if row.get("online") is not False:
+        return "状态未确认", False
+    if row.get("hasActiveTask") is not False:
+        return "心跳中断 · 任务待核查", False
+    return "心跳中断", True

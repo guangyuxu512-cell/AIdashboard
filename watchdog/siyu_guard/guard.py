@@ -5,13 +5,14 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
 import psutil
 
-from siyu_guard.probes import bit_api, collector_status, process_presence, rpa_presence, sourcing_presence, worker_presence, worker_snapshot
-from siyu_guard.storage import load_config, write_json
+from siyu_guard.probes import bit_api, bit_window_presence, collector_recovery_status, collector_status, open_bit_window, process_presence, rpa_presence, rpa_restart_readiness, sourcing_presence, worker_presence, worker_snapshot
+from siyu_guard.storage import load_config, read_json, write_json
 
 
 def worker_root(item: dict | None = None) -> Path:
@@ -23,11 +24,12 @@ def no_window() -> int:
     return getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
 
 
-def start_program(path: str, *, worker: bool = False) -> None:
+def start_program(path: str, *, worker: bool = False, rpa: bool = False) -> None:
     executable = Path(path)
     if not executable.is_absolute() or not executable.is_file() or executable.suffix.lower() != ".exe":
         raise OSError("程序文件不可用")
-    subprocess.Popen([str(executable)] + (["--worker-core"] if worker else []),
+    args = ["--worker-core"] if worker else ["--start-integrated-execution"] if rpa else []
+    subprocess.Popen([str(executable)] + args,
                      cwd=str(executable.parent), stdin=subprocess.DEVNULL,
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                      close_fds=True, creationflags=no_window())
@@ -68,7 +70,7 @@ class Guard:
     @staticmethod
     def _identity(item: dict) -> tuple:
         kind = item.get("kind")
-        if kind in ("process", "task_app", "worker", "bit", "sourcing"):
+        if kind in ("process", "task_app", "rpa", "worker", "bit", "sourcing"):
             return ("path", os.path.normcase(os.path.realpath(os.path.abspath(str(item.get("path", ""))))))
         if kind == "service":
             return ("service", str(item.get("service", "")).lower())
@@ -79,13 +81,17 @@ class Guard:
         config = load_config(self.root)
         items = [item for item in config.get("items", []) if isinstance(item, dict)]
         identities = [self._identity(item) for item in items if item.get("enabled") is True]
+        bit_profiles = [item.get("bit_browser_id") for item in items
+                        if item.get("enabled") is True and item.get("kind") == "plugin" and item.get("bit_browser_id")]
         for item in items:
             if not isinstance(item, dict) or not isinstance(item.get("id"), str):
                 continue
-            row = {"id": item["id"], "name": str(item.get("name", "")), "state": "未启用"}
+            row = {"id": item["id"], "name": str(item.get("name", "")), "kind": item.get("kind"), "state": "未启用"}
             if item.get("enabled") is True:
                 try:
-                    if identities.count(self._identity(item)) > 1:
+                    if (identities.count(self._identity(item)) > 1
+                            or (item.get("kind") == "plugin" and item.get("bit_browser_id")
+                                and bit_profiles.count(item["bit_browser_id"]) > 1)):
                         row["state"] = "重复配置"
                     else:
                         row["state"] = self.check(item)
@@ -105,7 +111,57 @@ class Guard:
                 token = self.unprotect(item["protected_token"])
             except Exception:
                 return "凭据不可用"
-            return collector_status(item.get("url", ""), token, item.get("browser_id", ""))
+            profile = item.get("bit_browser_id")
+            if not profile or item.get("restart") is not True:
+                return collector_status(item.get("url", ""), token, item.get("browser_id", ""))
+            status, idle = collector_recovery_status(item.get("url", ""), token, item.get("browser_id", ""))
+            key = item["id"]
+            if not idle:
+                if status in {"在线", "工作中", "已暂停", "待配置"} and bit_window_presence(str(profile)) == "running":
+                    fence_file = self.root / "bit-open-pending.json"
+                    pending = read_json(fence_file, None) if fence_file.exists() else {}
+                    if isinstance(pending, dict) and pending.get(key) == profile:
+                        pending.pop(key)
+                        write_json(fence_file, pending)
+                self.missing_since.pop(key, None)
+                return status
+            presence = bit_window_presence(str(profile))
+            fence_file = self.root / "bit-open-pending.json"
+            pending = read_json(fence_file, None) if fence_file.exists() else {}
+            if not isinstance(pending, dict):
+                return "窗口启动待核查"
+            if presence == "running" and pending.get(key) == profile:
+                pending.pop(key)
+                write_json(fence_file, pending)
+            if presence != "absent":
+                self.missing_since.pop(key, None)
+                return "心跳中断 · 窗口运行中" if presence == "running" else "比特窗口未确认"
+            if key in pending:
+                return "窗口启动待核查"
+            now = self.clock()
+            since = self.missing_since.setdefault(key, now)
+            if now - since < 30:
+                return "等待恢复"
+            if now < self.next_attempt.get(key, 0):
+                return "等待重试"
+            # Both checks must still be true immediately before opening. Never
+            # close or refresh a live window shared with another application.
+            _, idle = collector_recovery_status(item.get("url", ""), token, item.get("browser_id", ""))
+            if not idle or bit_window_presence(str(profile)) != "absent":
+                self.missing_since.pop(key, None)
+                return "状态未确认"
+            # Fence the operation before contacting Bit. A timeout is not proof
+            # that Bit rejected the queued open, including across daemon restarts.
+            pending[key] = profile
+            write_json(fence_file, pending)
+            opened = open_bit_window(str(profile))
+            if opened == "failed":
+                pending.pop(key, None)
+                write_json(fence_file, pending)
+            count = min(self.failures.get(key, 0) + 1, 5)
+            self.failures[key] = count
+            self.next_attempt[key] = now + min(30 * 2 ** (count - 1), 300)
+            return "启动中" if opened == "started" else "启动失败" if opened == "failed" else "窗口启动待核查"
         if kind == "service":
             presence = service_presence(str(item.get("service", "")))
         elif kind == "worker":
@@ -113,7 +169,7 @@ class Guard:
         elif kind == "sourcing":
             roaming = Path(os.environ.get("APPDATA", "."))
             presence, detail, sourcing_idle = sourcing_presence(str(item.get("path", "")), roaming / "1688采集")
-        elif kind == "task_app" and Path(str(item.get("path", ""))).name.lower() == "店群自动化软件.exe":
+        elif kind in ("task_app", "rpa") and Path(str(item.get("path", ""))).name.lower() == "店群自动化软件.exe":
             presence = rpa_presence(str(item.get("path", "")), Path(os.environ.get("APPDATA", ".")) / "店群自动化软件" / "data")
         elif kind in ("process", "bit", "task_app"):
             presence = process_presence(str(item.get("path", "")))
@@ -137,9 +193,13 @@ class Guard:
             return "已退出 · 任务状态待核查"
         if kind == "sourcing" and not sourcing_idle:
             return "已退出 · " + detail
-        if kind == "task_app":
-            # For example, current 1688 bridge re-claims its existing lease on
-            # startup. Without a durable idle proof a restart can repeat work.
+        is_rpa = kind in ("task_app", "rpa") and Path(str(item.get("path", ""))).name.lower() == "店群自动化软件.exe"
+        if is_rpa:
+            data = Path(os.environ.get("APPDATA", ".")) / "店群自动化软件" / "data"
+            detail, safe = rpa_restart_readiness(data, worker_root())
+            if not safe:
+                return "已退出 · " + detail
+        elif kind in ("task_app", "rpa"):
             return "已退出 · 任务状态待核查"
         if item.get("restart") is not True:
             return "未运行"
@@ -153,6 +213,12 @@ class Guard:
         try:
             if kind == "service":
                 self.service_launcher(str(item.get("service", "")))
+            elif is_rpa:
+                # Recheck immediately before launching: an update handoff or
+                # another user action may have started the app meanwhile.
+                if rpa_presence(str(item.get("path", "")), data) != "absent":
+                    return "状态未确认"
+                self.launcher(str(item.get("path", "")), rpa=True)
             else:
                 self.launcher(str(item.get("path", "")), worker=kind == "worker")
             result = "启动中"
@@ -226,6 +292,8 @@ def daemon(root: Path) -> int:
             return 0
         from app.local_config import WindowsDpapiTokenProtector
         guard = Guard(root, unprotect=WindowsDpapiTokenProtector().unprotect)
+        from siyu_guard.reporting import report_loop
+        threading.Thread(target=report_loop, args=(root, worker_root()), daemon=True).start()
         while not (root / "stopped").exists():
             try:
                 ensure_peer(root, "sentinel")

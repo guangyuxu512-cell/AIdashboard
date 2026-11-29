@@ -20,6 +20,7 @@ def test_scoped_catalog_requires_existing_team_actor_and_excludes_worker_protoco
     scoped = {item["id"] for item in catalog if item["team_scoped"]}
     assert scoped == TEAM_SCOPED_OPERATIONS
     assert {"GET /api/v1/devices", "GET /api/v1/tasks", "POST /api/v1/tasks", "GET /api/v1/schedules"} <= permissions
+    assert "GET /api/v1/devices/watchdog-overview" in scoped
     assert all("/api/v1/worker/" not in item for item in permissions)
     assert all("/api/v1/api-tokens" not in item for item in permissions)
     schema = app.openapi()
