@@ -25,6 +25,7 @@ from app.runtime_events import (
 )
 from app.result_outbox import OutboxError, ResultOutbox, TerminalDelivery
 from app.rpa_session_bridge import LocalShop
+from app.rpa_update_drain import RpaUpdateDrain
 from app.shop_session_health import ShopSessionHealth
 from app.skills import SkillRegistry, registry
 from app.skills.registry import SkillClassification
@@ -110,6 +111,8 @@ class Worker:
         self._next_base_check = 0.0
         self._base_update_pending = False
         self._base_handoff_in_progress = False
+        self._rpa_update_drain = RpaUpdateDrain(settings.runtime_root)
+        self._rpa_update_draining = False
         self.shop_session_health = ShopSessionHealth(rpa_bridge) if rpa_bridge is not None else None
         self._shop_health_probe: asyncio.Task[None] | None = None
         self._shop_health_probe_shop: str | None = None
@@ -196,6 +199,14 @@ class Worker:
                                 pass
                             except Exception as error:
                                 logger.warning("Worker parallel task failed: %s", error)
+                    # Observe the request in the same loop that claims tasks.
+                    # An in-flight claim is therefore counted before we ever
+                    # acknowledge a drained worker.
+                    drain_nonce = self._rpa_update_drain.requested()
+                    was_draining = self._rpa_update_draining
+                    self._rpa_update_draining = drain_nonce is not None
+                    if was_draining and not self._rpa_update_draining:
+                        self._rpa_inventory_wakeup.set()
                     if not await self._deliver_pending_terminals():
                         # Keep retrying Operations results, but don't let one
                         # unrouteable result block unrelated queued work. The
@@ -211,6 +222,16 @@ class Worker:
                             else:
                                 await self._wait_or_stop(stop_event, self.settings.poll_interval_seconds)
                             continue
+                    if self._rpa_update_draining:
+                        if (not self._active_task_ids and not self._refresh_done
+                                and (self._shop_refresh_task is None or self._shop_refresh_task.done())
+                                and not self._base_handoff_in_progress):
+                            self._rpa_update_drain.acknowledge(drain_nonce)
+                        if prechecks or selections:
+                            await self._wait_for_prechecks_or_stop(prechecks | selections, stop_event)
+                        else:
+                            await self._wait_or_stop(stop_event, self.settings.poll_interval_seconds)
+                        continue
                     if not prechecks and not selections:
                         # Capability files must not change under active tasks.
                         await self._refresh_capabilities_if_due()
@@ -573,7 +594,7 @@ class Worker:
                     eligible = [shop for shop in inventory.shops if shop.platform_shop_id
                                 and self._refresh_shop_available(shop.platform_shop_id)
                                 and self._refresh_budget_available(shop)]
-                    if (not self._base_handoff_in_progress and not self._refresh_done and
+                    if (not self._base_handoff_in_progress and not self._rpa_update_draining and not self._refresh_done and
                             (self._shop_refresh_task is None or self._shop_refresh_task.done())):
                         missing = self._take_pending_shop_refresh(
                             inventory.shops, excluded=frozenset(shop.platform_shop_id for shop in inventory.shops
@@ -815,7 +836,7 @@ class Worker:
                     (item.local_shop_id, item.platform_shop_id, item.session_revision, item.rpa_helper_digest)
                     == (shop.local_shop_id, shop.platform_shop_id, shop.session_revision, shop.rpa_helper_digest)), None) if latest and latest.installation_id == inventory.installation_id else None
                 if needs_refresh and current is not None:
-                    if (self._base_handoff_in_progress or self._refresh_done
+                    if (self._base_handoff_in_progress or self._rpa_update_draining or self._refresh_done
                             or (self._shop_refresh_task is not None and not self._shop_refresh_task.done())
                             or not self._refresh_shop_available(current.platform_shop_id)
                             or not self._refresh_budget_available(current)):
@@ -941,7 +962,7 @@ class Worker:
             self._rpa_inventory_wakeup.set()
             return
         expected_installation_id = str(inventory.installation_id)
-        if self._base_handoff_in_progress or not self._refresh_shop_available(shop_id):
+        if self._base_handoff_in_progress or self._rpa_update_draining or not self._refresh_shop_available(shop_id):
             self._pending_shop_refresh[(shop.local_shop_id, shop_id)] = shop
             return
         if not self._refresh_budget_available(shop):
