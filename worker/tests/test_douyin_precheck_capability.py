@@ -143,6 +143,39 @@ def test_sku_options_are_not_truncated_when_category_has_hundreds():
     assert len(projected["items"][0]["additions"]["property_values"]) == 1001
 
 
+@pytest.mark.parametrize("delivery", ["product", "product_direct"])
+def test_sku_rules_never_make_the_complete_wire_envelope_too_large(monkeypatch, delivery):
+    monkeypatch.setattr(capability, "MAX_RESULT", 4096)
+    monkeypatch.setattr(capability, "MAX_ITEMS", 4096)
+    host, request = Host(0), task().model_copy(update={"result_delivery": delivery,
+        "direct_attempt": 1 if delivery == "product_direct" else None})
+    rule = {"additions": {}, "items": [{"required": True, "additions": {
+        "cp_id": 4704, "name": "尺码大小", "ui_type": "cascader_multi_select", "property_values": [
+            {"cp_id": 4704, "cpv_id": 38314, "value": "均码", "is_leaf": True}]}}]}
+    identity = {"kind": capability.SKILL_ID, "category_id": request.input["category_id"],
+                "device_id": str(host.device_id), "local_shop_id": request.input["local_shop_id"],
+                "platform_shop_id": request.input["platform_shop_id"]}
+    result = {**identity, "http_status": 200, "platform_code": 0,
+              "items": [{"id": "field", "label": ""}], "sku_rules": rule}
+    encoded = lambda value: json.dumps(value, ensure_ascii=False, sort_keys=True,
+                                        separators=(",", ":"), allow_nan=False).encode("utf-8")
+    result["items"][0]["label"] = "x" * (capability.MAX_RESULT - 10 - len(encoded(result)))
+    assert len(encoded(result)) <= capability.MAX_RESULT
+    assert len(encoded({"status": "success", "result": result, "error_code": None,
+                        "error_message": None})) > capability.MAX_RESULT
+
+    class LargeHost(Host):
+        device_id = host.device_id
+        async def post_schema(self, signed, cookie, user_agent, params):
+            return 200, {"code": 0, "data": {"model": {
+                "category_properties": {"items": result["items"]}, "spec_detail": rule}}}
+
+    actual = asyncio.run(capability.execute(LargeHost(0), request))
+    assert actual.status is ExecutionStatus.SUCCESS and actual.result["sku_rules"] is None
+    assert len(encoded({"status": "success", "result": actual.result, "error_code": None,
+                        "error_message": None})) <= capability.MAX_RESULT
+
+
 def test_schema_field_hints_survive_without_product_values_or_unknown_shapes():
     class HintHost(Host):
         async def post_schema(self, signed, cookie, user_agent, params):

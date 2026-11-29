@@ -460,10 +460,15 @@ async def execute(host, task):
         result["sku_rules"] = _sku_rules(model)
     try:
         items_size = len(json.dumps(result["items"], ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8"))
-        result_size = len(json.dumps(result, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8"))
+        def terminal_size(value):
+            # Both product transports serialize this exact outer envelope.
+            # Count the wire bytes, not only the nested result object.
+            return len(json.dumps({"status": "success", "result": value, "error_code": None, "error_message": None},
+                                  ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8"))
+        result_size = terminal_size(result)
         if result_size > MAX_RESULT and "sku_rules" in result:
             result["sku_rules"] = None
-            result_size = len(json.dumps(result, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8"))
+            result_size = terminal_size(result)
         if items_size > MAX_ITEMS or result_size > MAX_RESULT:
             return _failure(identity, "result", "PRECHECK_RESULT_TOO_LARGE", status, code)
     except (ValueError, TypeError):
