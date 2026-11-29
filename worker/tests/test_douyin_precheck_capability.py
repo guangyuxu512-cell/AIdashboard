@@ -61,6 +61,121 @@ def test_success_normalizes_numeric_code_and_keeps_only_safe_fields(platform_cod
     assert host.platform_calls == 1
 
 
+@pytest.mark.parametrize("delivery", ["product", "product_direct"])
+def test_product_precheck_returns_real_douyin_sku_metadata_without_product_values(delivery):
+    # Structure and IDs observed from HuanYu getSchema for category 1000008509;
+    # the sample intentionally contains only two of the platform's 791 sizes.
+    class SkuHost(Host):
+        async def post_schema(self, signed, cookie, user_agent, params):
+            return 200, {"code": 0, "data": {"model": {
+                "category_properties": {"items": [{"id": "1687", "label": "品牌"}]},
+                "spec_detail": {"required": True, "available": True, "hidden": False,
+                    "value": [{"name": "synthetic-private-product-value"}],
+                    "additions": {"disable_add": True, "spec_limit": 3, "spec_single_limit": 200,
+                                  "origin_value": [{"name": "synthetic-private-product-value"}]},
+                    "items": [
+                        {"id": "private-product-axis", "required": True, "available": True, "hidden": False,
+                         "additions": {"cp_id": 2752, "name": "颜色分类", "support_diy": True,
+                                       "ui_type": "cascader_multi_select", "property_values": [
+                                           {"cp_id": 4471, "cpv_id": 7054, "value": "白色系", "is_leaf": False,
+                                            "children": [{"cp_id": 2752, "cpv_id": 35497,
+                                                          "value": "白色", "is_leaf": True}]}]}},
+                        {"id": "private-product-axis2", "required": True, "available": True, "hidden": False, "disabled": False,
+                         "additions": {"cp_id": 4704, "name": "尺码大小", "ui_type": "cascader_multi_select",
+                                       "property_values": [{"cp_id": 4705, "cpv_id": 231118,
+                                           "value": "中国码", "is_leaf": False, "children": [
+                                               {"cp_id": 4704, "cpv_id": 12924, "value": "M", "is_leaf": True},
+                                               {"cp_id": 4704, "cpv_id": 38314, "value": "均码", "is_leaf": True}]}]}}
+                    ]}}}}
+
+    product_task = task().model_copy(update={"result_delivery": delivery,
+                                            "direct_attempt": 1 if delivery == "product_direct" else None})
+    result = asyncio.run(capability.execute(SkuHost(0), product_task))
+    assert result.status is ExecutionStatus.SUCCESS
+    sku = result.result["sku_rules"]
+    assert sku["additions"]["spec_limit"] == 3
+    assert sku["items"][0]["additions"]["support_diy"] is True
+    assert "support_diy" not in sku["items"][1]["additions"]
+    assert sku["items"][1]["disabled"] is False
+    assert sku["items"][1]["additions"]["property_values"][0]["children"][1]["cpv_id"] == 38314
+    assert "private-product" not in repr(result) and "synthetic-cookie" not in repr(result)
+    # Existing central consumers keep their original outer envelope exactly.
+    old = asyncio.run(capability.execute(SkuHost(0), task()))
+    assert "sku_rules" not in old.result
+
+
+def test_missing_or_malformed_sku_rules_do_not_break_attribute_precheck():
+    class InvalidSkuHost(Host):
+        async def post_schema(self, signed, cookie, user_agent, params):
+            return 200, {"code": 0, "data": {"model": {
+                "category_properties": {"items": [{"id": "1687", "label": "品牌"}]},
+                "spec_detail": {"items": [{"additions": {"name": "尺码", "property_values": "invalid"}}],
+                                "additions": {}}}}}
+
+    result = asyncio.run(capability.execute(InvalidSkuHost(0), task().model_copy(update={"result_delivery": "product"})))
+    assert result.status is ExecutionStatus.SUCCESS
+    assert result.result["items"][0]["label"] == "品牌"
+    assert result.result["sku_rules"] is None
+
+
+def test_real_generic_type_shape_omits_items_but_exposes_custom_candidates():
+    # getSchema category 1000010090 genuinely omitted items; this is an
+    # excerpt of category metadata, not a copy of a product or its SKUs.
+    model = {"spec_detail": {"required": True, "available": True, "hidden": False,
+        "additions": {"support_diy": True, "spec_limit": 3, "spec_candidate_rules": [
+            {"id": "20000", "required": False, "available": True, "hidden": False,
+             "additions": {"name": "颜色", "support_diy": True, "ui_type": "text", "is_default": False}},
+            {"id": "30000", "required": False, "available": True, "hidden": False,
+             "additions": {"name": "款式", "support_diy": True, "ui_type": "text", "is_default": False}}]}}}
+    result = capability._sku_rules(model)
+    assert result["items"] == []
+    assert [row["additions"]["name"] for row in result["additions"]["spec_candidate_rules"]] == ["颜色", "款式"]
+    model["spec_detail"]["items"] = None
+    assert capability._sku_rules(model) is None
+
+
+def test_sku_options_are_not_truncated_when_category_has_hundreds():
+    options = [{"cp_id": 4704, "cpv_id": index + 1, "value": str(index), "is_leaf": True}
+               for index in range(1001)]
+    projected = capability._sku_rules({"spec_detail": {"additions": {}, "items": [
+        {"required": True, "additions": {"cp_id": 4704, "name": "尺码大小",
+            "ui_type": "cascader_multi_select", "property_values": options}}]}})
+    assert len(projected["items"][0]["additions"]["property_values"]) == 1001
+
+
+@pytest.mark.parametrize("delivery", ["product", "product_direct"])
+def test_sku_rules_never_make_the_complete_wire_envelope_too_large(monkeypatch, delivery):
+    monkeypatch.setattr(capability, "MAX_RESULT", 4096)
+    monkeypatch.setattr(capability, "MAX_ITEMS", 4096)
+    host, request = Host(0), task().model_copy(update={"result_delivery": delivery,
+        "direct_attempt": 1 if delivery == "product_direct" else None})
+    rule = {"additions": {}, "items": [{"required": True, "additions": {
+        "cp_id": 4704, "name": "尺码大小", "ui_type": "cascader_multi_select", "property_values": [
+            {"cp_id": 4704, "cpv_id": 38314, "value": "均码", "is_leaf": True}]}}]}
+    identity = {"kind": capability.SKILL_ID, "category_id": request.input["category_id"],
+                "device_id": str(host.device_id), "local_shop_id": request.input["local_shop_id"],
+                "platform_shop_id": request.input["platform_shop_id"]}
+    result = {**identity, "http_status": 200, "platform_code": 0,
+              "items": [{"id": "field", "label": ""}], "sku_rules": rule}
+    encoded = lambda value: json.dumps(value, ensure_ascii=False, sort_keys=True,
+                                        separators=(",", ":"), allow_nan=False).encode("utf-8")
+    result["items"][0]["label"] = "x" * (capability.MAX_RESULT - 10 - len(encoded(result)))
+    assert len(encoded(result)) <= capability.MAX_RESULT
+    assert len(encoded({"status": "success", "result": result, "error_code": None,
+                        "error_message": None})) > capability.MAX_RESULT
+
+    class LargeHost(Host):
+        device_id = host.device_id
+        async def post_schema(self, signed, cookie, user_agent, params):
+            return 200, {"code": 0, "data": {"model": {
+                "category_properties": {"items": result["items"]}, "spec_detail": rule}}}
+
+    actual = asyncio.run(capability.execute(LargeHost(0), request))
+    assert actual.status is ExecutionStatus.SUCCESS and actual.result["sku_rules"] is None
+    assert len(encoded({"status": "success", "result": actual.result, "error_code": None,
+                        "error_message": None})) <= capability.MAX_RESULT
+
+
 def test_schema_field_hints_survive_without_product_values_or_unknown_shapes():
     class HintHost(Host):
         async def post_schema(self, signed, cookie, user_agent, params):

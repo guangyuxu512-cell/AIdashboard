@@ -156,7 +156,10 @@ def test_signed_category_capability_executes_and_returns_directly(tmp_path):
         return httpx.Response(200, json={"task_id": str(task_id), "accepted": True})
     def platform(request):
         assert "synthetic-private-cookie" in request.headers["cookie"]
-        return httpx.Response(200, json={"code": 0, "data": {"model": {"category_properties": {"items": []}}}})
+        return httpx.Response(200, json={"code": 0, "data": {"model": {"category_properties": {"items": []},
+            "spec_detail": {"additions": {}, "items": [{"required": True, "additions": {
+                "cp_id": 4704, "name": "尺码大小", "ui_type": "cascader_multi_select", "property_values": [
+                    {"cp_id": 4704, "cpv_id": 38314, "value": "均码", "is_leaf": True}]}}]}}}})
 
     async def scenario():
         async with httpx.AsyncClient(base_url="https://central.test", transport=httpx.MockTransport(central)) as c, \
@@ -173,6 +176,7 @@ def test_signed_category_capability_executes_and_returns_directly(tmp_path):
     asyncio.run(scenario())
     assert len(results) == 1 and results[0]["status"] == "success"
     assert results[0]["result"]["category_id"] == "123"
+    assert results[0]["result"]["sku_rules"]["items"][0]["additions"]["property_values"][0]["cpv_id"] == 38314
     assert calls == ["/api/v1/direct-precheck-worker/claim", f"/api/v1/direct-precheck-worker/{task_id}/sign",
                      f"/api/v1/direct-precheck-worker/{task_id}/result"]
 
