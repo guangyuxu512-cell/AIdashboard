@@ -171,6 +171,32 @@ def test_controlled_context_allows_only_one_product_revision(ready_precheck):
         assert len(session.scalars(select(ApplicationWorkerPrecheck)).all()) == 1
 
 
+def test_device_rename_preserves_precheck_identity_and_inflight_result(ready_precheck):
+    from app.modules.access.contracts import ActorContext
+    from app.modules.access.enums import DataScope
+    from app.modules.devices.schemas import DeviceUpdate
+    from app.modules.devices.service import DeviceService
+    from app.modules.tasks.service import TaskService
+    from app.modules.workers.service import WorkerPrincipal
+
+    engine, principal, auth, device_id = ready_precheck
+    actor = ActorContext(user_id=principal.grant.authorized_by_user_id, user_display_name='test', team_id=None,
+                         membership_id=None, role_code='super', data_scope=DataScope.ALL, is_super_account=True)
+    with Session(engine) as session:
+        precheck = WorkerPrecheckService(session, auth)
+        task = precheck.submit(principal, submission(product='rename-test'))
+        assert task.target_device_id == device_id
+        DeviceService(session).update(actor, device_id, DeviceUpdate(display_name='renamed-device'))
+        assert precheck.submit(principal, submission(product='rename-test', attempt=2)).task_id == task.task_id
+        assert len(DeviceService(session).get_local_shops(actor, device_id).shops) == 1
+        claimed = TaskService(session).claim_with_context(WorkerPrincipal(device_id=device_id), precheck_only=True)
+        assert claimed is not None and claimed.task.task_id == task.task_id
+        result = {'kind':'douyin.category_schema', 'category_id':'1000005146', 'device_id':str(device_id),
+                  'local_shop_id':'local-1', 'platform_shop_id':'123', 'http_status':200, 'platform_code':0, 'items':[]}
+        assert accept_precheck_terminal(session, device_id, task.task_id,
+                                        PrecheckTerminal(status='success', result=result)).status == 'success'
+
+
 def test_context_revocation_is_rechecked_before_task_insert(ready_precheck):
     engine, principal, auth, _ = ready_precheck
     original = auth.grant

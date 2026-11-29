@@ -52,7 +52,7 @@ const router = createRouter({
     {
       path: workerShopsModule.routePath,
       name: workerShopsModule.routeName,
-      component: () => import('@/pages/devices/WorkerShopsPage.vue'),
+      redirect: deviceModule.routePath,
       meta: { moduleCode: workerShopsModule.moduleCode },
     },
     {
@@ -65,7 +65,7 @@ const router = createRouter({
       path: scheduleModule.routePath,
       name: scheduleModule.routeName,
       component: () => import('@/pages/schedules/ScheduleCenterPage.vue'),
-      meta: { moduleCode: scheduleModule.moduleCode },
+      meta: { moduleCode: scheduleModule.moduleCode, navigationModuleCode: 'task' },
     },
     {
       path: settingsModule.routePath,

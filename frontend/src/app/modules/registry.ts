@@ -133,7 +133,7 @@ export const MODULE_REGISTRY = [
   {
     moduleCode: 'device',
     accessModuleCode: null,
-    moduleName: '设备中心',
+    moduleName: '设备与账号',
     navigationGroup: 'management',
     navigationParent: 'automation',
     routeName: 'devices',
@@ -153,13 +153,14 @@ export const MODULE_REGISTRY = [
     routePath: '/worker-shops',
     icon: Store,
     enabled: true,
+    navigationVisible: false,
     permissionCode: null,
     order: 31.5,
   },
   {
     moduleCode: 'task',
     accessModuleCode: null,
-    moduleName: '任务中心',
+    moduleName: '任务与定时',
     navigationGroup: 'management',
     navigationParent: 'automation',
     routeName: 'tasks',
@@ -179,6 +180,7 @@ export const MODULE_REGISTRY = [
     routePath: '/schedules',
     icon: CalendarClock,
     enabled: true,
+    navigationVisible: false,
     permissionCode: null,
     order: 33,
   },
@@ -236,8 +238,12 @@ export function getNavigationModules(
           module.navigationGroup !== 'development') &&
         (module.navigationGroup === 'development' ||
           options.allowedModuleCodes == null ||
-          options.allowedModuleCodes.has(getModuleAccessCode(module))),
+          options.allowedModuleCodes.has(getModuleAccessCode(module)) ||
+          (module.moduleCode === 'task' && options.allowedModuleCodes.has('schedule'))),
     )
+    .map((module) => module.moduleCode === 'task' && options.allowedModuleCodes &&
+      !options.allowedModuleCodes.has('task') && options.allowedModuleCodes.has('schedule')
+      ? { ...module, routePath: '/schedules' } : module)
     .sort((left, right) => left.order - right.order)
 }
 

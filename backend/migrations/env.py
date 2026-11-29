@@ -20,7 +20,7 @@ from app.modules.automation_apps.models import (
     AutomationApplicationConfig,
     AutomationParameterPreset,
 )
-from app.modules.devices.models import Device
+from app.modules.devices.models import Device, DeviceSourcingInstallation
 from app.modules.human_auth.models import HumanSession
 from app.modules.notifications.models import NotificationChannel
 from app.modules.operating_dashboard.models import (
@@ -50,6 +50,7 @@ _MODELS = (
     Asset,
     AuditLog,
     Device,
+    DeviceSourcingInstallation,
     DeviceProviderInventory,
     DeviceRuntime,
     DeviceSkillCapability,

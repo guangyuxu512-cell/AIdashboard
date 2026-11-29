@@ -78,9 +78,10 @@ export function useDeviceManagement() {
   }))
   const listQuery = useDeviceListQuery(listParams)
   const baseRows = computed(() => listQuery.data.value?.items ?? [])
-  const deviceIds = computed(() =>
-    baseRows.value.map((device) => device.deviceId),
-  )
+  const deviceIds = computed(() => [...new Set([
+    ...baseRows.value.map((device) => device.deviceId),
+    ...(detailDeviceId.value ? [detailDeviceId.value] : []),
+  ])])
   const managementContextQuery = useDeviceManagementContextQuery(deviceIds)
   const activeTasksQuery = useActiveTasksQuery(
     deviceIds,
@@ -184,6 +185,11 @@ export function useDeviceManagement() {
 
   function openDetail(device: DeviceListItemViewModel): void {
     detailDeviceId.value = device.deviceId
+    detailVisible.value = true
+  }
+
+  function openDetailById(deviceId: string): void {
+    detailDeviceId.value = deviceId
     detailVisible.value = true
   }
 
@@ -393,7 +399,7 @@ export function useDeviceManagement() {
       () =>
         rows.value.find(
           (device) => device.deviceId === capabilityDeviceId.value,
-        ) ?? null,
+        ) ?? (detailQuery.data.value?.deviceId === capabilityDeviceId.value ? detailQuery.data.value : null),
     ),
     skillCapabilities: computed(
       () => skillCapabilitiesQuery.data.value ?? [],
@@ -423,6 +429,7 @@ export function useDeviceManagement() {
     retryWorkerCredential: workerCredentialQuery.refetch,
     retrySkillCapabilities: skillCapabilitiesQuery.refetch,
     openDetail,
+    openDetailById,
     openCreate,
     openEdit,
     openCapabilities,
