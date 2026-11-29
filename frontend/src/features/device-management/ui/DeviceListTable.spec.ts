@@ -48,6 +48,15 @@ function findButton(node: unknown, label: string): VNode | null {
 }
 
 describe('DeviceListTable runtime action', () => {
+  it('labels the status as the execution runtime, not the whole device', () => {
+    const wrapper = shallowMount(DeviceListTable, { props: { rows: [] } })
+    const columns = wrapper.findComponent({ name: 'DataTable' }).props('columns') as Array<{
+      key?: string
+      title?: string
+    }>
+    expect(columns.find((column) => column.key === 'runtimeStatus')?.title).toBe('执行端状态')
+  })
+
   it('keeps the current execution action compact and emits the task id', () => {
     const row = {
       deviceId: 'device-1',
