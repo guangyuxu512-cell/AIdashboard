@@ -71,3 +71,15 @@ class DeviceShopOverviewRead(DeviceLocalShopInventoryRead):
     device_name: str
     device_enabled: bool
     worker_runtime: DeviceRuntimeRead | None = None
+
+
+class SourcingInstallationBinding(BaseModel):
+    installation_id: UUID
+    device_id: UUID
+    host_name: str
+
+
+class SourcingInstallationBindingUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    device_id: UUID
+    host_name: str = Field(min_length=1, max_length=100, pattern=r"^[^\x00-\x1f\x7f]+$")

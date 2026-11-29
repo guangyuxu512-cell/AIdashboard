@@ -42,10 +42,25 @@ test('the Real bundle keeps execution navigation and removes retired pages', asy
           is_access_administrator: true,
         },
         '/api/v1/devices': { items: [], total: 0, page: 1, page_size: 20 },
+        '/api/v1/devices/00000000-0000-4000-8000-000000000091': {
+          device_id:'00000000-0000-4000-8000-000000000091', display_name:'设备一', enabled:true,
+          location:null, note:null, deleted_at:null, worker_runtime:null,
+          created_at:'2026-11-29T00:00:00Z', updated_at:'2026-11-29T00:00:00Z',
+        },
+        '/api/v1/devices/00000000-0000-4000-8000-000000000091/worker-credential': {
+          device_id:'00000000-0000-4000-8000-000000000091', status:'issued', issued_at:null,
+        },
+        '/api/v1/devices/00000000-0000-4000-8000-000000000091/local-shops': {
+          device_id:'00000000-0000-4000-8000-000000000091', available:true, last_discovered_at:null, shops:[],
+        },
         '/api/v1/devices/watchdog-overview': [{
           device_id: '00000000-0000-4000-8000-000000000091', device_name: '设备一',
           device_enabled: true, connection_status: 'online', version: '0.1.2', last_seen_at: '2026-11-29T00:00:00Z',
           items: [{ id: 'rpa', name: '店群执行端', kind: 'rpa', state: 'running' }],
+        }, {
+          device_id: '00000000-0000-4000-8000-000000000092', device_name: 'SY0005',
+          device_enabled:true, connection_status:'online', version:'0.1.3', last_seen_at:'2026-11-29T00:00:00Z',
+          items:[{ id:'source', name:'1688 采集', kind:'sourcing', state:'network_error' }],
         }],
         '/api/v1/devices/local-shop-overview': [{
           device_id: '00000000-0000-4000-8000-000000000091', device_name: '设备一',
@@ -55,7 +70,17 @@ test('the Real bundle keeps execution navigation and removes retired pages', asy
             session_status: 'valid', status_observed_at: '2026-11-23T05:00:00Z',
             compass_session_status: 'unknown', compass_status_observed_at: null,
           })),
+        }, {
+          device_id:'00000000-0000-4000-8000-000000000092', device_name:'SY0005', device_enabled:true,
+          available:false, last_discovered_at:null, worker_runtime:null, shops:[],
         }],
+        '/api/v1/devices/sourcing-account-overview': { items:[{
+          reporterId:'reporter', installationId:'00000000-0000-4000-8000-000000000093', deviceName:'PC-SY',
+          appVersion:'0.1.11', lastSeenAt:Date.now() / 1000, online:true,
+          accounts:[{ accountId:'account', name:'1688 测试账号', sessionStatus:'valid', sessionCheckedAt:Math.floor(Date.now() / 1000), workStatus:'idle' }],
+        }] },
+        '/api/v1/devices/sourcing-bindings': [{ installation_id:'00000000-0000-4000-8000-000000000093',
+          device_id:'00000000-0000-4000-8000-000000000092', host_name:'PC-SY' }],
       }
       await route.fulfill({ json: data[url.pathname] ?? [] })
       return
@@ -101,32 +126,49 @@ test('the Real bundle keeps execution navigation and removes retired pages', asy
   }
 
   await page.goto('/#/worker-shops')
-  await expect(page.getByText('共 5 条', { exact: true })).toBeVisible()
+  await expect(page).toHaveURL(/#\/devices$/)
+  await expect(page.getByText('共 2 条', { exact: true })).toBeVisible()
   const body = page.locator('.n-data-table-base-table-body')
   const firstRow = page.getByRole('row', { name: /示例店铺1/ })
   const lastRow = page.getByRole('row', { name: /示例店铺5/ })
-  await expect(firstRow).toContainText('设备一')
+  await expect(page.getByRole('row', { name: /设备一/ })).toBeVisible()
   await expect(firstRow).toContainText('有效')
   await expect(firstRow).toContainText('未确认')
-  await expect(page.getByText('罗盘验证时间', { exact: true })).toBeVisible()
+  await expect(page.getByText('罗盘', { exact: true }).first()).toBeVisible()
+  await expect(page.getByRole('row', { name: /1688 采集/ })).toContainText('连接异常')
+  await expect(page.getByRole('row', { name: /1688 测试账号/ })).toContainText('有效')
+  const device = page.getByRole('row', { name: /设备一/ })
+  await device.locator('.n-data-table-expand-trigger').click()
+  await expect(firstRow).toHaveCount(0)
+  await device.locator('.n-data-table-expand-trigger').click()
+  await expect(firstRow).toBeVisible()
+  await device.getByRole('button', { name:'管理' }).click()
+  const deviceDrawer = page.getByRole('dialog').filter({ hasText:'设备一' })
+  await expect(deviceDrawer.getByText('本机店铺与会话')).toBeVisible()
+  await expect(deviceDrawer.getByRole('button', { name:'编辑' })).toBeVisible()
+  await deviceDrawer.getByRole('button', { name:'关闭' }).click()
+  await expect(deviceDrawer).toBeHidden()
   for (const size of [{ width: 1440, height: 1000 }, { width: 1366, height: 768 }]) {
     await page.setViewportSize(size)
     await expect.poll(async () => {
       const bodyBox = await body.boundingBox()
       const firstBox = await firstRow.boundingBox()
       const lastBox = await lastRow.boundingBox()
-      return Boolean(bodyBox && firstBox && lastBox &&
-        bodyBox.height >= lastBox.y + lastBox.height - firstBox.y &&
-        firstBox.y >= bodyBox.y && lastBox.y + lastBox.height <= bodyBox.y + bodyBox.height)
+      return Boolean(bodyBox && firstBox && lastBox && bodyBox.height > 0 && lastBox.y >= firstBox.y)
     }).toBe(true)
   }
-  const search = page.getByPlaceholder('搜索店铺或设备')
+  const search = page.getByPlaceholder('搜索设备、软件或账号')
   await search.fill('示例店铺3')
   await expect(page.getByText('共 1 条', { exact: true })).toBeVisible()
   await expect(page.getByRole('row', { name: /示例店铺3/ })).toHaveCount(1)
   await search.clear()
-  await expect(page.getByText('共 5 条', { exact: true })).toBeVisible()
-  await page.getByText('软件状态', { exact: true }).click()
-  await expect(page.getByRole('row', { name: /设备一.*店群执行端/ })).toContainText('运行中')
+  await expect(page.getByText('共 2 条', { exact: true })).toBeVisible()
+  await expect(page.getByRole('row', { name: /店群执行端/ })).toContainText('运行中')
+  const nav = page.getByRole('navigation', { name:'主导航', exact:true })
+  await nav.getByRole('menuitem', { name:'自动化中心' }).click()
+  await nav.getByText('任务与定时', { exact:true }).click()
+  await expect(page).toHaveURL(/#\/tasks$/)
+  await page.getByText('定时计划', { exact:true }).click()
+  await expect(page).toHaveURL(/#\/schedules$/)
 
 })

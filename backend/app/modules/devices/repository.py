@@ -8,11 +8,26 @@ from sqlalchemy.orm import Session
 from app.modules.access.contracts import ActorContext
 from app.modules.access.models import TeamDeviceAccess
 from app.modules.devices.models import Device
+from app.modules.devices.models import DeviceSourcingInstallation
+from sqlalchemy.dialects.postgresql import insert
 
 
 class DeviceRepository:
     def __init__(self, session: Session) -> None:
         self.session = session
+
+    def list_sourcing_bindings(self) -> list[DeviceSourcingInstallation]:
+        return list(self.session.scalars(
+            select(DeviceSourcingInstallation)
+            .join(Device, Device.device_id == DeviceSourcingInstallation.device_id)
+            .where(Device.deleted_at.is_(None))
+        ))
+
+    def set_sourcing_binding(self, installation_id: UUID, device_id: UUID, host_name: str) -> None:
+        stmt = insert(DeviceSourcingInstallation).values(installation_id=installation_id, device_id=device_id, host_name=host_name)
+        self.session.execute(stmt.on_conflict_do_update(
+            index_elements=[DeviceSourcingInstallation.installation_id], set_={"device_id": device_id, "host_name": host_name},
+        ))
 
     def list(
         self,

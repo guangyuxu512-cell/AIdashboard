@@ -81,6 +81,15 @@ class DeviceService:
             ))
         return result
 
+    def list_sourcing_bindings(self, actor: ActorContext):
+        self._require_super_account(actor)
+        return self.repository.list_sourcing_bindings()
+
+    def set_sourcing_binding(self, actor: ActorContext, installation_id: UUID, device_id: UUID, host_name: str) -> None:
+        self.get_for_write(actor, device_id)
+        self.repository.set_sourcing_binding(installation_id, device_id, host_name)
+        self.session.commit()
+
     def get_for_write(self, actor: ActorContext, device_id: UUID) -> Device:
         self._require_super_account(actor)
         device = self.repository.get_for_update(device_id)

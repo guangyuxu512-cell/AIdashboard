@@ -66,3 +66,15 @@ class Device(TimestampMixin, Base):
         nullable=True,
         index=True,
     )
+
+
+class DeviceSourcingInstallation(Base):
+    """Administrator-confirmed association; contains no account or session data."""
+
+    __tablename__ = "device_sourcing_installations"
+
+    installation_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
+    host_name: Mapped[str] = mapped_column(String(100), nullable=False)
+    device_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("devices.device_id", ondelete="RESTRICT"), nullable=False,
+    )
