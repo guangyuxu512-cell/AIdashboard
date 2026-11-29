@@ -36,6 +36,8 @@ from app.task_images import TaskImagePreparer, TaskImagePreparationError
 logger = logging.getLogger(__name__)
 _PRECHECK_KIND = "douyin.category_schema"
 _PRECHECK_DEVICE_LIMIT = 15
+# Periodically drain the direct stream so existing exclusive tasks get a turn.
+_DIRECT_PRECHECK_BURST = 30
 _COMPASS_KIND = "douyin.compass_selection"
 _MERCHANT_KIND = "douyin.merchant_products"
 # Do not start a background check near the end of a selection interval.
@@ -157,6 +159,8 @@ class Worker:
         # 0.5.18 cannot deserialize merchant deliveries. Keep the new format
         # separate so rolling back never blocks existing Worker tasks.
         self.merchant_outbox = ResultOutbox(settings.runtime_root / "result-outbox-merchant-v1")
+        # Keep direct-product receipts separate from versions that cannot read them.
+        self.direct_precheck_outbox = ResultOutbox(settings.runtime_root / "result-outbox-product-direct-v1")
         self.started_at = datetime.now(UTC)
         self.worker_version = WORKER_VERSION
         self._skill_snapshot_synced = False
@@ -167,6 +171,7 @@ class Worker:
         self._selection_shop_last: dict[str, tuple[float, tuple | None, int | None]] = {}
         self._selection_shop_waiting: dict[str, float] = {}
         self._next_parallel_kind = 'precheck'
+        self._direct_precheck_burst = 0
         self._heartbeat_task: asyncio.Task[None] | None = None
         self._heartbeat_consecutive_failures = 0
 
@@ -212,8 +217,9 @@ class Worker:
                         # unrouteable result block unrelated queued work. The
                         # durable outbox is preserved across tasks and updates.
                         try:
-                            pending = self.result_outbox.pending() + self.merchant_outbox.pending()
-                            only_operations = bool(pending) and all(item.result_delivery == 'operations' for item in pending)
+                            pending = (self.result_outbox.pending() + self.merchant_outbox.pending()
+                                       + self.direct_precheck_outbox.pending())
+                            only_operations = bool(pending) and all(item.result_delivery in {'operations', 'product_direct'} for item in pending)
                         except OutboxError:
                             only_operations = False
                         if not only_operations:
@@ -225,7 +231,7 @@ class Worker:
                     if self._rpa_update_draining:
                         if (not self._active_task_ids and not self._refresh_done
                                 and (self._shop_refresh_task is None or self._shop_refresh_task.done())
-                                and not self._base_handoff_in_progress):
+                                and not self._base_handoff_in_progress and not self._direct_results_pending()):
                             self._rpa_update_drain.acknowledge(drain_nonce)
                         if prechecks or selections:
                             await self._wait_for_prechecks_or_stop(prechecks | selections, stop_event)
@@ -251,11 +257,27 @@ class Worker:
                         task = (None if self._base_update_pending else
                                 await self._claim_parallel(prechecks=len(prechecks), selections=len(selections)))
                     else:
+                        # Existing exclusive center tasks must get a chance to
+                        # run before a new stream of product-owned prechecks.
                         task = await self.client.claim()
+                        self._direct_precheck_burst = 0
+                        if task is None:
+                            task = await self._claim_product_direct()
                     if task is not None:
+                        if task.result_delivery == "product_direct" and self.event_reporter is not None:
+                            self.event_reporter.buffer.set_local_only(task.task_id, True)
                         self._active_task_ids.add(task.task_id)
                         self._active_health_scopes[task.task_id] = _health_task_scope(task)
-                        await self._preempt_health_for_task(task)
+                        try:
+                            await self._preempt_health_for_task(task)
+                        except BaseException:
+                            self._active_task_ids.discard(task.task_id)
+                            self._active_health_scopes.pop(task.task_id, None)
+                            if task.result_delivery == "product_direct":
+                                self.client.release_direct_task(task.task_id)
+                                if self.event_reporter is not None:
+                                    self.event_reporter.buffer.set_local_only(task.task_id, False)
+                            raise
                         if task.skill_id == _PRECHECK_KIND:
                             prechecks.add(asyncio.create_task(self._execute_claimed_task(task)))
                             # Fill available slots immediately instead of adding
@@ -315,6 +337,11 @@ class Worker:
                 continue
             if kind == 'selection' and selections >= self.settings.compass_basic_device_limit:
                 continue
+            if kind == 'precheck':
+                task = await self._claim_product_direct()
+                if task is not None:
+                    self._next_parallel_kind = 'selection'
+                    return task
             method = getattr(self.client, 'claim_parallel', None)
             task = await method(kind) if method is not None else None
             # An old Backend does not know the new route. Its old precheck-only
@@ -326,6 +353,27 @@ class Worker:
                 self._next_parallel_kind = 'selection' if kind == 'precheck' else 'precheck'
                 return task
         return None
+
+    def _direct_results_pending(self) -> bool:
+        try:
+            return bool(self.direct_precheck_outbox.pending())
+        except OutboxError:
+            return True
+
+    async def _claim_product_direct(self) -> WorkerTask | None:
+        if self._direct_precheck_burst >= _DIRECT_PRECHECK_BURST or self._direct_results_pending():
+            return None
+        method = getattr(self.client, "claim_product_direct", None)
+        if method is None:
+            return None
+        try:
+            task = await method()
+            if task is not None:
+                self._direct_precheck_burst += 1
+            return task
+        except (WorkerApiError, httpx.HTTPError, OSError, ValueError, TypeError):
+            # Product unavailability must not block unrelated central tasks.
+            return None
 
     async def _execute_with_selection_interval(self, task: WorkerTask) -> ExecutionResult:
         await self._wait_for_shop_refresh(task)
@@ -1103,6 +1151,12 @@ class Worker:
         try:
             await self._execute_task(task)
         finally:
+            if task.result_delivery == "product_direct":
+                release = getattr(self.client, "release_direct_task", None)
+                if release is not None:
+                    release(task.task_id)
+                if self.event_reporter is not None:
+                    self.event_reporter.buffer.set_local_only(task.task_id, False)
             self._active_task_ids.discard(task.task_id)
             self._active_health_scopes.pop(task.task_id, None)
             if self._session_rechecks or self._pending_shop_refresh:
@@ -1138,6 +1192,7 @@ class Worker:
 
     async def _update_base_if_idle(self) -> bool:
         if (self.base_updater is None or self._active_task_ids or self._refresh_done
+                or self._direct_results_pending()
                 or (self._shop_refresh_task is not None and not self._shop_refresh_task.done())):
             return False
         now = asyncio.get_running_loop().time()
@@ -1246,6 +1301,7 @@ class Worker:
                 task_id=task.task_id,
                 skill_id=task.skill_id,
                 result_delivery=task.result_delivery,
+                direct_attempt=task.direct_attempt,
                 status=result.status.value,
                 result=_redact_value(result.result or {}) if result.status is ExecutionStatus.SUCCESS
                 else (_redact_value(result.result) if result.result is not None else None),
@@ -1271,7 +1327,8 @@ class Worker:
                     logger.error('Worker could not persist session recovery evidence')
             # Once execution has returned, make its result durable before any
             # event flush, inventory report or completion network operation.
-            outbox = self.merchant_outbox if delivery.skill_id == _MERCHANT_KIND else self.result_outbox
+            outbox = (self.direct_precheck_outbox if delivery.result_delivery == "product_direct" else
+                      self.merchant_outbox if delivery.skill_id == _MERCHANT_KIND else self.result_outbox)
             outbox.store(delivery)
             terminal_persisted = True
             self._queue_session_recheck(task, result, verified_revision, verified_installation)
@@ -1331,11 +1388,13 @@ class Worker:
     async def _deliver_pending_terminals_locked(self) -> bool:
         try:
             pending = ([(self.result_outbox, item) for item in self.result_outbox.pending()]
-                       + [(self.merchant_outbox, item) for item in self.merchant_outbox.pending()])
+                       + [(self.merchant_outbox, item) for item in self.merchant_outbox.pending()]
+                       + [(self.direct_precheck_outbox, item) for item in self.direct_precheck_outbox.pending()])
         except OutboxError:
             logger.error("Worker terminal outbox requires local attention")
             return False
         operations_pending = False
+        direct_pending = False
         for outbox, delivery in pending:
             try:
                 if delivery.skill_id.startswith("yingdao."):
@@ -1344,7 +1403,12 @@ class Worker:
                     outbox.reject(delivery)
                     continue
                 if delivery.skill_id == "douyin.category_schema":
-                    if delivery.result_delivery == "product":
+                    if delivery.result_delivery == "product_direct":
+                        await self.client.deliver_product_direct(
+                            delivery.task_id, attempt=delivery.direct_attempt, status=delivery.status,
+                            result=delivery.result, error_code=delivery.error_code, error_message=delivery.error_message,
+                        )
+                    elif delivery.result_delivery == "product":
                         digest = await self.client.deliver_product_precheck(
                             delivery.task_id, status=delivery.status, result=delivery.result,
                             error_code=delivery.error_code, error_message=delivery.error_message,
@@ -1381,6 +1445,9 @@ class Worker:
                     operations_pending = True
                     await self._mark_operations_delivery_pending(delivery)
                     continue
+                if delivery.result_delivery == 'product_direct' and error.status_code not in {400, 409, 422}:
+                    direct_pending = True
+                    continue
                 if error.status_code in {400, 403, 404, 409, 422}:
                     try:
                         outbox.reject(delivery)
@@ -1396,9 +1463,12 @@ class Worker:
                     operations_pending = True
                     await self._mark_operations_delivery_pending(delivery)
                     continue
+                if delivery.result_delivery == 'product_direct':
+                    direct_pending = True
+                    continue
                 return False
             outbox.acknowledge(delivery)
-        return not operations_pending
+        return not operations_pending and not direct_pending
 
     async def _mark_operations_delivery_pending(self, delivery: TerminalDelivery) -> None:
         try:

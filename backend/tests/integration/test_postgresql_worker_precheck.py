@@ -271,6 +271,74 @@ def test_all_online_workers_join_rotation_and_excluded_test_device_stays_out(rea
             session.commit()
 
 
+def test_device_shop_directory_preserves_authorized_mappings_and_legacy_list(ready_precheck):
+    engine, principal, auth, first = ready_precheck
+    second, excluded = uuid4(), uuid4()
+    now = datetime.now(UTC)
+    with Session(engine) as session:
+        team_id = session.get(Device, first).team_id
+        session.get(DeviceSkillCapability, (first, "douyin.category_schema")).skill_version = "2.0.3"
+        for device_id in (second, excluded):
+            session.add(Device(device_id=device_id, team_id=team_id, display_name="directory test", enabled=True))
+            session.flush()
+            session.add_all([
+                DeviceRuntime(device_id=device_id, worker_version="0.5.26", started_at=now,
+                              last_seen_at=now, connection_status="online"),
+                DeviceSkillCapability(device_id=device_id, skill_id="douyin.category_schema",
+                                      display_name="fixture", runtime="python", skill_version="2.0.3",
+                                      classification="internal"),
+                WorkerRpaShopInventory(device_id=device_id, installation_id=uuid4(), available=True,
+                    last_discovered_at=now, shops=[{"localShopId": "local-2", "platformShopId": "123",
+                        "shopName": "same shop", "platform": "douyin", "sessionStored": True,
+                        "sessionStatus": "valid", "sessionRevision": "a" * 64}]),
+            ])
+        session.commit()
+    grant = ClientGrant.model_validate({**auth.grant.model_dump(), "all_precheck_devices": True,
+                                        "excluded_precheck_devices": [excluded]})
+    auth.grant = grant
+    principal = ApplicationPrincipal(grant, "synthetic-token")
+    try:
+        with Session(engine) as session:
+            service = WorkerPrecheckService(session, auth)
+            mappings = service.available_device_shops(principal)
+            assert {row["device_id"] for row in mappings} == {first, second}
+            assert all(row["platform_shop_id"] == "123" for row in mappings)
+            assert all("cookie" not in row and "session" not in row for row in mappings)
+            assert {row["local_shop_id"] for row in mappings} == {"local-1", "local-2"}
+            shops = service.available_shops(principal)
+            assert len(shops) == 1
+            assert shops[0] == {"shop_id": mapped_shop_id("123"), "display_name": "same shop",
+                                "platform": "douyin", "session_status": "valid"}
+    finally:
+        with Session(engine) as session:
+            session.execute(delete(WorkerRpaShopInventory).where(WorkerRpaShopInventory.device_id.in_([second, excluded])))
+            session.execute(delete(DeviceSkillCapability).where(DeviceSkillCapability.device_id.in_([second, excluded])))
+            session.execute(delete(DeviceRuntime).where(DeviceRuntime.device_id.in_([second, excluded])))
+            session.execute(delete(Device).where(Device.device_id.in_([second, excluded])))
+            session.commit()
+
+
+def test_legacy_inflight_count_waits_for_receipt_and_excludes_terminal(ready_precheck):
+    engine, principal, auth, device = ready_precheck
+    with Session(engine) as session:
+        session.get(DeviceSkillCapability, (device, "douyin.category_schema")).skill_version = "2.0.3"
+        session.get(DeviceRuntime, device).worker_version = "0.5.26"
+        session.commit()
+        service = WorkerPrecheckService(session, auth)
+        assert service.legacy_inflight_count(principal) == 0
+        task = service.submit(principal, submission())
+        assert service.legacy_inflight_count(principal) == 1
+        task.status = "running"
+        session.commit()
+        assert service.legacy_inflight_count(principal) == 1
+        task.status = "lost"
+        session.commit()
+        assert service.legacy_inflight_count(principal) == 1
+        task.status = "success"
+        session.commit()
+        assert service.legacy_inflight_count(principal) == 0
+
+
 def test_direct_delivery_requires_new_worker_and_central_keeps_only_receipt(ready_precheck):
     engine, principal, auth, device_id = ready_precheck
     with Session(engine) as session:

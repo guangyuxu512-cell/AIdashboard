@@ -82,8 +82,17 @@ class RuntimeEventBuffer:
     def __init__(self, capacity: int) -> None:
         self.capacity = capacity
         self._events: deque[RuntimeEvent] = deque()
+        self._local_only: set[UUID] = set()
+
+    def set_local_only(self, task_id: UUID, enabled: bool) -> None:
+        if enabled:
+            self._local_only.add(task_id)
+        else:
+            self._local_only.discard(task_id)
 
     def append(self, event: RuntimeEvent) -> None:
+        if event.task_id in self._local_only:
+            return
         if len(self._events) >= self.capacity:
             dropped = self._events.popleft()
             logger.error(
