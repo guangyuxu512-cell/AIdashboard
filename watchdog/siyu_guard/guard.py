@@ -10,7 +10,7 @@ from pathlib import Path
 
 import psutil
 
-from siyu_guard.probes import bit_api, collector_status, process_presence, sourcing_presence, worker_presence, worker_snapshot
+from siyu_guard.probes import bit_api, collector_status, process_presence, rpa_presence, sourcing_presence, worker_presence, worker_snapshot
 from siyu_guard.storage import load_config, write_json
 
 
@@ -113,6 +113,8 @@ class Guard:
         elif kind == "sourcing":
             roaming = Path(os.environ.get("APPDATA", "."))
             presence, detail, sourcing_idle = sourcing_presence(str(item.get("path", "")), roaming / "1688采集")
+        elif kind == "task_app" and Path(str(item.get("path", ""))).name.lower() == "店群自动化软件.exe":
+            presence = rpa_presence(str(item.get("path", "")), Path(os.environ.get("APPDATA", ".")) / "店群自动化软件" / "data")
         elif kind in ("process", "bit", "task_app"):
             presence = process_presence(str(item.get("path", "")))
         else:
