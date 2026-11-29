@@ -171,6 +171,31 @@ def test_task_application_is_not_restarted_without_idle_proof(tmp_path, monkeypa
     assert not calls
 
 
+def test_rpa_guard_recognizes_only_the_signed_active_update(tmp_path, monkeypatch):
+    install = tmp_path / "installed"
+    install.mkdir()
+    executable = install / "店群自动化软件.exe"
+    executable.write_bytes(b"bootstrap")
+    update_root = install / ".rpa-updates"
+    private = Ed25519PrivateKey.generate()
+    der = private.public_key().public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+    monkeypatch.setattr(probes, "RPA_PUBLIC_KEY", base64.b64encode(der).decode())
+    manifest = {"schema_version": 1, "platform": "windows-x86_64", "sequence": 4, "sha256": "a" * 64}
+    raw = json.dumps(manifest).encode()
+    state = {"schema": 1, "root": str(update_root), "acceptedSequence": 4,
+             "active": {"manifest": base64.b64encode(raw).decode(), "signature": base64.b64encode(private.sign(raw)).decode()}}
+    data = tmp_path / "data"
+    write_json(data / "update-state.json", state)
+    calls = []
+    monkeypatch.setattr(probes, "process_presence", lambda path: calls.append(path) or "running")
+    assert probes.rpa_presence(str(executable), data) == "running"
+    assert probes._norm(calls[-1]) == probes._norm(str(update_root / "releases" / ("4-" + "a" * 16) / "app" / executable.name))
+    state["active"]["signature"] = base64.b64encode(bytes(64)).decode()
+    write_json(data / "update-state.json", state)
+    assert probes.rpa_presence(str(executable), data) == "running"
+    assert probes._norm(calls[-1]) == probes._norm(str(executable))
+
+
 def signed_sourcing_fixture(tmp_path, monkeypatch):
     install = tmp_path / "installed"
     install.mkdir()
