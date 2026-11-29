@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 
 from app.skills.registry import SkillDescriptor
 
@@ -43,7 +43,17 @@ class WorkerTask(BaseModel):
     lease_until: datetime
     local_shops: list[LocalShopContext] = Field(default_factory=list)
     assets: list[TaskAsset] = Field(default_factory=list)
-    result_delivery: Literal["central", "product", "operations"] = "central"
+    result_delivery: Literal["central", "product", "product_direct", "operations"] = "central"
+    direct_attempt: int | None = Field(default=None, ge=1)
+
+    @model_validator(mode="after")
+    def validate_direct_delivery(self) -> "WorkerTask":
+        if self.result_delivery == "product_direct":
+            if self.skill_id != "douyin.category_schema" or self.direct_attempt is None:
+                raise ValueError("invalid direct precheck task")
+        elif self.direct_attempt is not None:
+            raise ValueError("unexpected direct precheck attempt")
+        return self
 
 
 class SkillCapabilitySnapshot(BaseModel):

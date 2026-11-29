@@ -135,8 +135,24 @@ class WorkerPrecheckService:
                 data.context.product_id, data.context.revision):
             raise PrecheckUnavailable()
 
-    def available_shops(self, principal: ApplicationPrincipal) -> list[dict]:
-        """Expose authorized Worker-reported shop identities, never their Sessions."""
+    def legacy_inflight_count(self, principal: ApplicationPrincipal) -> int:
+        """Fence the transition until old assigned prechecks have a receipt.
+
+        Lost tasks are included because their durable device outbox may still
+        deliver. A count contains no product, Session or task information.
+        """
+        grant = self._grant(principal)
+        device_scope = (Task.target_device_id.not_in(grant.excluded_precheck_devices)
+                        if grant.all_precheck_devices else Task.target_device_id.in_(grant.device_ids))
+        return int(self.session.scalar(
+            select(func.count()).select_from(ApplicationWorkerPrecheck)
+            .join(Task, Task.task_id == ApplicationWorkerPrecheck.task_id)
+            .where(device_scope, Task.skill_id == PRECHECK_KIND,
+                   Task.status.in_(("pending", "running", "lost")))
+        ) or 0)
+
+    def available_device_shops(self, principal: ApplicationPrincipal) -> list[dict]:
+        """Return each authorized online device/shop mapping without session data."""
         grant = self._grant(principal)
         now = datetime.now(UTC)
         device_scope = (Device.device_id.not_in(grant.excluded_precheck_devices)
@@ -172,7 +188,7 @@ class WorkerPrecheckService:
                    for device_id, local_id, platform_id, revision, status, error in latest
                    if status == "failed" and error == "SHOP_SESSION_EXPIRED"}
         invalid_shops = {(device_id, local_id, platform_id) for device_id, local_id, platform_id, _ in invalid}
-        found: dict[UUID, dict] = {}
+        found: list[dict] = []
         for device, inventory, worker_version, skill_version in rows:
             if not supports_saved_shop_sessions(worker_version) or not supports_category_lookup(skill_version):
                 continue
@@ -191,10 +207,22 @@ class WorkerPrecheckService:
                 if observation == "invalid":
                     continue
                 identity = mapped_shop_id(platform_id)
-                value = {"shop_id": identity, "display_name": str(shop.get("shopName") or "店铺")[:200],
-                         "platform": "douyin", "session_status": "valid" if observation == "valid" else "captured"}
-                if identity not in found or value["session_status"] == "valid":
-                    found[identity] = value
+                found.append({"device_id": device.device_id, "local_shop_id": local_id,
+                              "platform_shop_id": platform_id, "shop_id": identity,
+                              "display_name": str(shop.get("shopName") or "店铺")[:200],
+                              "platform": "douyin", "session_status": "valid" if observation == "valid" else "captured",
+                              "session_revision": revision, "worker_version": worker_version,
+                              "capability_version": skill_version})
+        return sorted(found, key=lambda value: (str(value["device_id"]), str(value["shop_id"]), value["local_shop_id"]))
+
+    def available_shops(self, principal: ApplicationPrincipal) -> list[dict]:
+        """Retain the existing deduplicated shop-list contract."""
+        found: dict[UUID, dict] = {}
+        for item in self.available_device_shops(principal):
+            identity = item["shop_id"]
+            value = {key: item[key] for key in ("shop_id", "display_name", "platform", "session_status")}
+            if identity not in found or value["session_status"] == "valid":
+                found[identity] = value
         return sorted(found.values(), key=lambda value: str(value["shop_id"]))
 
     def submit(self, principal: ApplicationPrincipal, data: PrecheckSubmission) -> Task:

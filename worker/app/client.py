@@ -50,6 +50,7 @@ class WorkerApiClient:
         self.settings = settings
         self._inventory_health_retry_at = 0.0
         self._inventory_supported_level = 2
+        self._direct_attempts: dict[UUID, int] = {}
         self._owns_client = client is None
         self.client = client or httpx.AsyncClient(
             base_url=str(settings.server_url).rstrip("/"),
@@ -116,6 +117,31 @@ class WorkerApiClient:
         if task.skill_id != "douyin.category_schema":
             raise WorkerApiError("WORKER_CLAIM_INVALID", "预检领取返回了其他任务", 0)
         return task
+
+    def _direct_headers(self, attempt: int | None = None) -> dict[str, str]:
+        headers = {"Authorization": f"Bearer {self.settings.device_token.get_secret_value()}",
+                   "X-Device-ID": str(self.settings.device_id)}
+        if attempt is not None:
+            headers["X-Precheck-Attempt"] = str(attempt)
+        return headers
+
+    async def claim_product_direct(self) -> WorkerTask | None:
+        if self.product_client is None:
+            return None
+        response = await self.product_client.post("/api/v1/direct-precheck-worker/claim",
+                                                  headers=self._direct_headers(), follow_redirects=False)
+        if response.status_code in (204, 404):
+            return None
+        self._raise_for_error(response)
+        task = WorkerTask.model_validate(response.json())
+        if (task.skill_id != "douyin.category_schema" or task.result_delivery != "product_direct"
+                or task.direct_attempt is None or len(task.local_shops) != 1):
+            raise WorkerApiError("DIRECT_CLAIM_INVALID", "商品库预检任务无效", 0)
+        self._direct_attempts[task.task_id] = task.direct_attempt
+        return task
+
+    def release_direct_task(self, task_id: UUID) -> None:
+        self._direct_attempts.pop(task_id, None)
 
     async def claim_parallel(self, kind: str) -> WorkerTask | None:
         if kind not in {'precheck', 'basic', 'selection'}:
@@ -245,6 +271,27 @@ class WorkerApiClient:
         self._raise_for_error(response)
 
     async def sign_precheck(self, task_id: UUID, *, cookie: str, user_agent: str) -> dict[str, str]:
+        direct_attempt = self._direct_attempts.get(task_id)
+        if direct_attempt is not None:
+            if self.product_client is None:
+                raise WorkerApiError("PRODUCT_SIGNER_UNCONFIGURED", "商品库签名服务未配置", 0)
+            pairs = {}
+            for part in cookie.split(";"):
+                key, separator, value = part.strip().partition("=")
+                if separator and key in {"msToken", "s_v_web_id"}:
+                    pairs[key] = value
+            fields = {"user_agent": user_agent}
+            if pairs.get("msToken"):
+                fields["ms_token"] = pairs["msToken"]
+            if pairs.get("s_v_web_id"):
+                fields["verify_fp"] = pairs["s_v_web_id"]
+            response = await self.product_client.post(f"/api/v1/direct-precheck-worker/{task_id}/sign",
+                json=fields, headers=self._direct_headers(direct_attempt), follow_redirects=False)
+            self._raise_for_error(response)
+            body = response.json()
+            if not isinstance(body, dict) or set(body) != {"url", "body"} or not all(isinstance(v, str) for v in body.values()):
+                raise WorkerApiError("PRECHECK_SIGNER_INVALID", "Invalid signer response", 0)
+            return body
         if self.settings.server_url.scheme != "https":
             raise WorkerApiError("PRECHECK_TLS_REQUIRED", "Precheck requires HTTPS", 0)
         response = await self.client.post(f"/api/v1/worker/tasks/{task_id}/precheck-sign",
@@ -256,6 +303,14 @@ class WorkerApiClient:
         return body
 
     async def renew(self, task_id: UUID) -> None:
+        direct_attempt = self._direct_attempts.get(task_id)
+        if direct_attempt is not None:
+            if self.product_client is None:
+                raise WorkerApiError("PRODUCT_PRECHECK_UNCONFIGURED", "商品库预检未配置", 0)
+            response = await self.product_client.post(f"/api/v1/direct-precheck-worker/{task_id}/renew",
+                headers=self._direct_headers(direct_attempt), follow_redirects=False)
+            self._raise_for_error(response)
+            return
         response = await self.client.post(
             f"/api/v1/worker/tasks/{task_id}/renew",
         )
@@ -305,6 +360,24 @@ class WorkerApiClient:
         if not isinstance(receipt, dict) or receipt.get("task_id") != str(task_id) or not isinstance(receipt.get("accepted"), bool):
             raise WorkerApiError("PRODUCT_DELIVERY_INVALID", "商品库回执无效", 0)
         return digest
+
+    async def deliver_product_direct(self, task_id: UUID, *, attempt: int, status: str,
+                                     result: dict[str, Any] | None, error_code: str | None,
+                                     error_message: str | None) -> None:
+        if self.product_client is None:
+            raise WorkerApiError("PRODUCT_DELIVERY_UNCONFIGURED", "商品库回传地址未配置", 0)
+        payload = _selection_terminal_payload(status=status, result=result,
+                                               error_code=error_code, error_message=error_message)
+        response = await self.product_client.post(f"/api/v1/direct-precheck-worker/{task_id}/result",
+            content=payload, headers={**self._direct_headers(attempt), "Content-Type": "application/json"},
+            follow_redirects=False)
+        self._raise_for_error(response)
+        try:
+            receipt = response.json()
+        except ValueError:
+            raise WorkerApiError("PRODUCT_DELIVERY_INVALID", "商品库回执无效", 0) from None
+        if not isinstance(receipt, dict) or receipt.get("task_id") != str(task_id) or not isinstance(receipt.get("accepted"), bool):
+            raise WorkerApiError("PRODUCT_DELIVERY_INVALID", "商品库回执无效", 0)
 
     async def deliver_operations_selection(
         self, task_id: UUID, *, status: str, result: dict[str, Any] | None,
