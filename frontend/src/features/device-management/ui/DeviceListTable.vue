@@ -45,7 +45,7 @@ const columns: DataTableColumns<DeviceManagementRowViewModel> = [
     render: (device) => h(DeviceIdentity, { name: device.deviceName }),
   },
   {
-    title: '在线状态',
+    title: '执行端状态',
     key: 'runtimeStatus',
     width: 90,
     align: 'center',
