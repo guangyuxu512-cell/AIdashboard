@@ -70,6 +70,22 @@ def get_worker_precheck_shops(response: Response,
     return service.available_shops(principal)
 
 
+@application_router.get("/worker-prechecks/device-shops", dependencies=[Depends(_enabled)])
+def get_worker_precheck_device_shops(response: Response,
+                                     principal: Annotated[ApplicationPrincipal, Depends(require_precheck_application)],
+                                     service: Annotated[WorkerPrecheckService, Depends(_service)]) -> list[dict]:
+    response.headers["Cache-Control"] = "no-store"
+    return service.available_device_shops(principal)
+
+
+@application_router.get("/worker-prechecks/inflight", dependencies=[Depends(_enabled)])
+def get_worker_precheck_inflight(response: Response,
+                                 principal: Annotated[ApplicationPrincipal, Depends(require_precheck_application)],
+                                 service: Annotated[WorkerPrecheckService, Depends(_service)]) -> dict:
+    response.headers["Cache-Control"] = "no-store"
+    return {"count": service.legacy_inflight_count(principal)}
+
+
 @application_router.get("/worker-prechecks/{task_id}", dependencies=[Depends(_enabled)])
 def get_precheck(task_id: UUID, response: Response,
                  principal: Annotated[ApplicationPrincipal, Depends(require_precheck_application)],
