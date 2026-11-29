@@ -456,7 +456,7 @@ async def execute(host, task):
     result = {**identity, "http_status": status, "platform_code": code, "items": projected_items}
     # This optional addition is sent only through the existing product-owned
     # delivery channel. Older central-only consumers retain the exact contract.
-    if task.result_delivery == "product":
+    if task.result_delivery in {"product", "product_direct"}:
         result["sku_rules"] = _sku_rules(model)
     try:
         items_size = len(json.dumps(result["items"], ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8"))

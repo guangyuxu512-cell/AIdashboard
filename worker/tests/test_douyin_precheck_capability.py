@@ -61,7 +61,8 @@ def test_success_normalizes_numeric_code_and_keeps_only_safe_fields(platform_cod
     assert host.platform_calls == 1
 
 
-def test_product_precheck_returns_real_douyin_sku_metadata_without_product_values():
+@pytest.mark.parametrize("delivery", ["product", "product_direct"])
+def test_product_precheck_returns_real_douyin_sku_metadata_without_product_values(delivery):
     # Structure and IDs observed from HuanYu getSchema for category 1000008509;
     # the sample intentionally contains only two of the platform's 791 sizes.
     class SkuHost(Host):
@@ -87,7 +88,8 @@ def test_product_precheck_returns_real_douyin_sku_metadata_without_product_value
                                                {"cp_id": 4704, "cpv_id": 38314, "value": "均码", "is_leaf": True}]}]}}
                     ]}}}}
 
-    product_task = task().model_copy(update={"result_delivery": "product"})
+    product_task = task().model_copy(update={"result_delivery": delivery,
+                                            "direct_attempt": 1 if delivery == "product_direct" else None})
     result = asyncio.run(capability.execute(SkuHost(0), product_task))
     assert result.status is ExecutionStatus.SUCCESS
     sku = result.result["sku_rules"]
