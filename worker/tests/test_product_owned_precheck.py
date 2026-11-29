@@ -21,7 +21,7 @@ from app.result_outbox import TerminalDelivery
 from app.rpa_session_bridge import LocalSession
 from app.runtime_events import RuntimeEventBuffer, RuntimeEventBus
 from app.contracts import RuntimeEventType
-from app.worker import Worker
+from app.worker import Worker, _DIRECT_PRECHECK_BURST
 
 
 def test_direct_task_signs_and_returns_without_central_task_calls(tmp_path):
@@ -175,3 +175,115 @@ def test_signed_category_capability_executes_and_returns_directly(tmp_path):
     assert results[0]["result"]["category_id"] == "123"
     assert calls == ["/api/v1/direct-precheck-worker/claim", f"/api/v1/direct-precheck-worker/{task_id}/sign",
                      f"/api/v1/direct-precheck-worker/{task_id}/result"]
+
+
+def test_pending_direct_result_prevents_new_direct_claims(tmp_path):
+    task_id = uuid4()
+    settings = WorkerSettings(server_url="https://central.test", device_id=uuid4(), device_token="synthetic", runtime_root=tmp_path)
+    class Client:
+        async def claim_product_direct(self):
+            raise AssertionError("must deliver saved result before new direct claims")
+    worker = Worker(settings, Client(), executor=None)
+    worker.direct_precheck_outbox.store(TerminalDelivery(task_id=task_id, skill_id="douyin.category_schema",
+        result_delivery="product_direct", direct_attempt=1, status="success", result={"ok": True}))
+    assert asyncio.run(worker._claim_product_direct()) is None
+
+
+def test_direct_claim_burst_is_bounded_to_allow_exclusive_work(tmp_path):
+    settings = WorkerSettings(server_url="https://central.test", device_id=uuid4(), device_token="synthetic", runtime_root=tmp_path)
+    class Client:
+        def __init__(self): self.calls = 0
+        async def claim_product_direct(self):
+            self.calls += 1
+            return object()
+    client = Client()
+    worker = Worker(settings, client, executor=None)
+    async def scenario():
+        for _ in range(_DIRECT_PRECHECK_BURST):
+            assert await worker._claim_product_direct() is not None
+        assert await worker._claim_product_direct() is None
+    asyncio.run(scenario())
+    assert client.calls == _DIRECT_PRECHECK_BURST
+
+
+def test_exclusive_center_task_runs_between_direct_batches(tmp_path):
+    from collections import deque
+    from app.contracts import ExecutionResult, ExecutionStatus, WorkerTask
+
+    async def scenario():
+        device = uuid4()
+        first_ready, second_ready, final_ready, first_release, first_hold, early_slot, second_release, exclusive_done, stop = (asyncio.Event() for _ in range(9))
+        active, started = set(), []
+        tasks = deque(WorkerTask(task_id=uuid4(), skill_id="douyin.category_schema",
+            input={"category_id": "123", "title": "fixture", "local_shop_id": f"local-{i // 3 % 5}",
+                   "platform_shop_id": f"shop-{i // 3 % 5}"},
+            local_shops=[{"local_shop_id": f"local-{i // 3 % 5}", "platform": "douyin",
+                          "platform_shop_id": f"shop-{i // 3 % 5}"}],
+            lease_until=datetime.now(UTC) + timedelta(minutes=5), result_delivery="product_direct", direct_attempt=1)
+            for i in range(_DIRECT_PRECHECK_BURST + 1))
+        exclusive = WorkerTask(task_id=uuid4(), skill_id="system.example", input={},
+                               lease_until=datetime.now(UTC) + timedelta(minutes=5))
+
+        class Runtime:
+            class updater:
+                @staticmethod
+                async def sync_when_idle(*args, **kwargs): return False
+            def descriptors(self): return ()
+            def validate_entry(self, *args): pass
+            def refresh(self): pass
+            def has_skill(self, skill): return skill == "douyin.category_schema"
+            async def execute(self, task):
+                active.add(task.task_id)
+                started.append(task.task_id)
+                index = len(started)
+                if index == 15: first_ready.set()
+                if index == 29: second_ready.set()
+                if index == 30: final_ready.set()
+                await (first_hold if index == 1 else first_release if index <= 15 else
+                       early_slot if index == 16 else second_release).wait()
+                active.remove(task.task_id)
+                return ExecutionResult(status=ExecutionStatus.SUCCESS, result={"ok": True})
+
+        class Client:
+            def __init__(self): self.exclusive_sent = False
+            async def heartbeat(self, **kwargs): pass
+            async def report_skill_capabilities(self, snapshot): pass
+            async def claim(self):
+                if started and not self.exclusive_sent:
+                    self.exclusive_sent = True
+                    return exclusive
+                return None
+            async def claim_product_direct(self): return tasks.popleft() if tasks else None
+            async def claim_parallel(self, kind): return None
+            async def deliver_product_direct(self, *args, **kwargs): pass
+            async def complete(self, task_id, result): pass
+            async def renew(self, task_id): pass
+            async def close(self): pass
+            def release_direct_task(self, task_id): pass
+
+        class Executor:
+            def can_claim(self): return True
+            async def execute(self, task):
+                assert task.task_id == exclusive.task_id and not active and len(started) == 30
+                exclusive_done.set()
+                return ExecutionResult(status=ExecutionStatus.SUCCESS, result={})
+
+        settings = WorkerSettings(server_url="https://central.test", device_id=device, device_token="synthetic",
+                                  runtime_root=tmp_path, poll_interval_seconds=0.2)
+        worker = Worker(settings, Client(), Executor(), capability_runtime=Runtime())
+        run = asyncio.create_task(worker.run(stop))
+        try:
+            await asyncio.wait_for(first_ready.wait(), 10)
+            first_release.set()
+            await asyncio.wait_for(second_ready.wait(), 10)
+            early_slot.set()
+            await asyncio.wait_for(final_ready.wait(), 10)
+            first_hold.set()
+            second_release.set()
+            await asyncio.wait_for(exclusive_done.wait(), 10)
+        finally:
+            first_release.set(); first_hold.set(); early_slot.set(); second_release.set(); stop.set()
+            await asyncio.wait_for(run, 10)
+        assert len(started) == 30 and len(tasks) == 1
+
+    asyncio.run(scenario())

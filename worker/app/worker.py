@@ -36,6 +36,8 @@ from app.task_images import TaskImagePreparer, TaskImagePreparationError
 logger = logging.getLogger(__name__)
 _PRECHECK_KIND = "douyin.category_schema"
 _PRECHECK_DEVICE_LIMIT = 15
+# Periodically drain the direct stream so existing exclusive tasks get a turn.
+_DIRECT_PRECHECK_BURST = 30
 _COMPASS_KIND = "douyin.compass_selection"
 _MERCHANT_KIND = "douyin.merchant_products"
 # Do not start a background check near the end of a selection interval.
@@ -169,6 +171,7 @@ class Worker:
         self._selection_shop_last: dict[str, tuple[float, tuple | None, int | None]] = {}
         self._selection_shop_waiting: dict[str, float] = {}
         self._next_parallel_kind = 'precheck'
+        self._direct_precheck_burst = 0
         self._heartbeat_task: asyncio.Task[None] | None = None
         self._heartbeat_consecutive_failures = 0
 
@@ -254,9 +257,12 @@ class Worker:
                         task = (None if self._base_update_pending else
                                 await self._claim_parallel(prechecks=len(prechecks), selections=len(selections)))
                     else:
-                        task = await self._claim_product_direct()
+                        # Existing exclusive center tasks must get a chance to
+                        # run before a new stream of product-owned prechecks.
+                        task = await self.client.claim()
+                        self._direct_precheck_burst = 0
                         if task is None:
-                            task = await self.client.claim()
+                            task = await self._claim_product_direct()
                     if task is not None:
                         if task.result_delivery == "product_direct" and self.event_reporter is not None:
                             self.event_reporter.buffer.set_local_only(task.task_id, True)
@@ -349,11 +355,21 @@ class Worker:
         return None
 
     async def _claim_product_direct(self) -> WorkerTask | None:
+        if self._direct_precheck_burst >= _DIRECT_PRECHECK_BURST:
+            return None
+        try:
+            if self.direct_precheck_outbox.pending():
+                return None
+        except OutboxError:
+            return None
         method = getattr(self.client, "claim_product_direct", None)
         if method is None:
             return None
         try:
-            return await method()
+            task = await method()
+            if task is not None:
+                self._direct_precheck_burst += 1
+            return task
         except (WorkerApiError, httpx.HTTPError, OSError, ValueError, TypeError):
             # Product unavailability must not block unrelated central tasks.
             return None
