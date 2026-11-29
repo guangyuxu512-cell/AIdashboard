@@ -10,6 +10,7 @@ import type {
   WorkerCredentialReadDto,
   WorkerTokenIssuedReadDto,
   SourcingAgentPresenceDto,
+  SourcingInstallationBindingDto,
   WatchdogOverviewDto,
 } from './contracts'
 
@@ -21,6 +22,13 @@ export const deviceApi = {
   async getSourcingOverview(): Promise<SourcingAgentPresenceDto[]> {
     const response = await httpClient.get<{ items: SourcingAgentPresenceDto[] }>('/api/v1/devices/sourcing-account-overview')
     return response.data.items
+  },
+  async getSourcingBindings(): Promise<SourcingInstallationBindingDto[]> {
+    const response = await httpClient.get<SourcingInstallationBindingDto[]>('/api/v1/devices/sourcing-bindings')
+    return response.data
+  },
+  async bindSourcingInstallation(installationId: string, deviceId: string, hostName: string): Promise<void> {
+    await httpClient.put(`/api/v1/devices/sourcing-bindings/${installationId}`, { device_id: deviceId, host_name: hostName })
   },
   async getShopOverview(): Promise<DeviceShopOverviewDto[]> {
     const response = await httpClient.get<DeviceShopOverviewDto[]>('/api/v1/devices/local-shop-overview')

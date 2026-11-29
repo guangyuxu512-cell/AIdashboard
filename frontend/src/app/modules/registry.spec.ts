@@ -21,7 +21,7 @@ describe('execution-layer navigation', () => {
     expect(visible).not.toContain('ai-workbench')
     expect(visible).not.toContain('product-library')
     expect(visible).not.toContain('product-selection')
-    expect(visible).toEqual(expect.arrayContaining(['device', 'task', 'schedule']))
+    expect(visible).toEqual(expect.arrayContaining(['device', 'task']))
   })
 
   it('retains device, task and schedule navigation without retired presets', () => {
@@ -29,9 +29,14 @@ describe('execution-layer navigation', () => {
       (entry) => entry.type === 'group' && entry.groupCode === 'automation',
     )
     expect(automation?.type === 'group' && automation.children.map((item) => item.moduleCode))
-      .toEqual(['device', 'worker-shops', 'task', 'schedule'])
+      .toEqual(['device', 'task'])
     expect(getModuleAccessCode(getModuleDefinition('worker-shops')!)).toBe('device')
     expect(getModuleDefinition('parameter-preset')).toBeUndefined()
+  })
+
+  it('keeps schedules accessible to schedule-only users', () => {
+    const modules = getNavigationModules(MODULE_REGISTRY, { allowedModuleCodes: new Set(['schedule']) })
+    expect(modules.map((module) => [module.moduleCode, module.routePath])).toEqual([['task', '/schedules']])
   })
 
   it('keeps the legacy dashboard route and grant without a navigation entry', () => {

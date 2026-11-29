@@ -114,3 +114,9 @@ export type SourcingAgentPresenceDto = {
   online: boolean
   accounts: SourcingAccountPresenceDto[]
 }
+
+export type SourcingInstallationBindingDto = {
+  installation_id: string
+  device_id: string
+  host_name: string
+}

@@ -1,5 +1,11 @@
 # 数据库与 Migration 协作规范
 
+## 2026-11-29 设备与账号总览（0061 active）
+
+- 基线 Green `5b325bb4` 已包含 0060；本功能使用 `20261129_0061`，down 为 `20261129_0060`。
+- 仅新增 1688 安装实例与中控设备的明确关联，存储两个 UUID 和核对过的 Windows 机器名，不保存账号、Session 或凭据；不改设备身份、任务、店铺映射和商品库接口。未关联、机器名变化或重复安装身份保持可见、不得猜测。
+- Feature 使用本机 `control_center_feat_unified_devices`、低权限角色 `cc_feat_unified_devices`；Integration 和生产需独立备份与验证。生产回滚保留关联表，降级仅限空的专用 Feature 库。
+
 ## 2026-11-29 看门狗状态（0060 active）
 
 - Integration 协调：生产与 Green `dev` 均已到 `20261124_0059`，该槽位释放；本候选 `feat/watchdog-recovery-overview-20261129` 使用唯一槽位 `20261129_0060`，down 为 `20261124_0059`。

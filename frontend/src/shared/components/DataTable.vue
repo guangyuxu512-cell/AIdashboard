@@ -22,6 +22,7 @@ const props = withDefaults(
     emptyDescription?: string
     showHeaderWhenEmpty?: boolean
     checkedRowKeys?: DataTableRowKey[]
+    expandedRowKeys?: DataTableRowKey[]
     viewport?: 'auto' | 'stable' | 'fill'
     appearance?: 'grid' | 'list'
     themeOverrides?: DataTableProps['themeOverrides']
@@ -35,6 +36,7 @@ const props = withDefaults(
     emptyDescription: '暂无数据',
     showHeaderWhenEmpty: false,
     checkedRowKeys: () => [],
+    expandedRowKeys: undefined,
     viewport: 'auto',
     appearance: 'grid',
     themeOverrides: undefined,
@@ -44,6 +46,7 @@ const props = withDefaults(
 defineEmits<{
   retry: []
   'update:checkedRowKeys': [keys: DataTableRowKey[]]
+  'update:expandedRowKeys': [keys: DataTableRowKey[]]
   'update:sorter': [sorter: DataTableSortState | DataTableSortState[] | null]
 }>()
 </script>
@@ -74,10 +77,12 @@ defineEmits<{
       :row-key="rowKey"
       :scroll-x="scrollX"
       :checked-row-keys="checkedRowKeys"
+      :expanded-row-keys="expandedRowKeys"
       :appearance="appearance"
       :theme-overrides="themeOverrides"
       :fill="viewport === 'fill'"
       @update:checked-row-keys="$emit('update:checkedRowKeys', $event)"
+      @update:expanded-row-keys="$emit('update:expandedRowKeys', $event)"
       @update:sorter="$emit('update:sorter', $event)"
     >
       <template v-if="showHeaderWhenEmpty" #empty>

@@ -11,6 +11,7 @@ from app.modules.access.dependencies import require_module_access
 from app.modules.access.module_access import ModuleCode
 from app.modules.devices.schemas import (
     DeviceCreate, DeviceLocalShopInventoryRead, DeviceRead, DeviceShopOverviewRead, DeviceUpdate,
+    SourcingInstallationBinding, SourcingInstallationBindingUpdate,
 )
 from app.modules.devices.service import DeviceService
 from app.modules.devices.models import Device
@@ -116,6 +117,25 @@ def list_watchdog_overview(
     session: Annotated[Session, Depends(get_database_session)],
 ) -> list[WatchdogOverview]:
     return watchdog_overview(session, service.repository.list_all_for_actor(actor=actor))
+
+
+@router.get("/sourcing-bindings", response_model=list[SourcingInstallationBinding])
+def list_sourcing_bindings(
+    actor: Annotated[ActorContext, Depends(require_human_administrator)],
+    service: Annotated[DeviceService, Depends(get_device_service)],
+) -> list[SourcingInstallationBinding]:
+    return [SourcingInstallationBinding(installation_id=row.installation_id, device_id=row.device_id, host_name=row.host_name)
+            for row in service.list_sourcing_bindings(actor)]
+
+
+@router.put("/sourcing-bindings/{installation_id}", status_code=status.HTTP_204_NO_CONTENT)
+def set_sourcing_binding(
+    installation_id: UUID,
+    data: SourcingInstallationBindingUpdate,
+    actor: Annotated[ActorContext, Depends(require_human_administrator)],
+    service: Annotated[DeviceService, Depends(get_device_service)],
+) -> None:
+    service.set_sourcing_binding(actor, installation_id, data.device_id, data.host_name)
 
 
 @router.get("/{device_id}", response_model=DeviceRead)

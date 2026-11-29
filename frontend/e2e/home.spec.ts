@@ -3,7 +3,7 @@ import { expect, test } from '@playwright/test'
 async function ensureAutomationNavigationExpanded(
   page: import('@playwright/test').Page,
 ): Promise<void> {
-  const deviceNavigation = page.getByText('设备中心', { exact: true })
+  const deviceNavigation = page.getByText('设备与账号', { exact: true })
   if (await deviceNavigation.isVisible()) return
 
   await page.getByText('自动化中心', { exact: true }).click()
@@ -20,7 +20,7 @@ test('starts on the Device Center instead of the hidden foundation playground', 
   await expect(
     page.getByRole('heading', { name: 'Design System Playground' }),
   ).toHaveCount(0)
-  await expect(page.getByText('设备中心', { exact: true }).first()).toBeVisible()
+  await expect(page.getByText('设备与账号', { exact: true }).first()).toBeVisible()
 })
 
 test('renders the desktop AppShell and Design System V2 preview on its development route', async ({
@@ -194,7 +194,7 @@ test('keeps every primary navigation row aligned when groups toggle', async ({
       expect(new Set(expanded.rows.map((row) => row.rowHeight)).size).toBe(1)
       const [automationBox, deviceBox] = await Promise.all([
         page.getByText('自动化中心', { exact: true }).boundingBox(),
-        page.getByText('设备中心', { exact: true }).boundingBox(),
+        page.getByText('设备与账号', { exact: true }).boundingBox(),
       ])
       expect(deviceBox?.x).toBeGreaterThan(automationBox?.x ?? 0)
       const groupRow = expanded.rows.find((row) => row.text === '自动化中心')

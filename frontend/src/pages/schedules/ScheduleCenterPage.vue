@@ -11,12 +11,14 @@ import {
 import { TaskRuntimeDrawer } from '@/features/task-runtime'
 import ManagementListSection from '@/shared/components/ManagementListSection.vue'
 import PaginationBar from '@/shared/components/PaginationBar.vue'
+import TaskScheduleNavigation from '@/pages/tasks/TaskScheduleNavigation.vue'
 
 const management = useScheduleManagement()
 </script>
 
 <template>
   <div class="page-container schedule-center-page">
+    <TaskScheduleNavigation />
     <NAlert v-if="management.executionEnabled.value === false" type="warning" :show-icon="false">
       当前环境的 Worker 定时执行未启用，计划不会自动触发。
     </NAlert>

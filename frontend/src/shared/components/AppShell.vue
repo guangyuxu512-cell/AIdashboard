@@ -63,7 +63,7 @@ const navigationGroupKeys = computed(() =>
 )
 
 const activeNavigationKey = computed(() => {
-  const routeModuleCode = route.meta.moduleCode
+  const routeModuleCode = route.meta.navigationModuleCode ?? route.meta.moduleCode
   if (
     typeof routeModuleCode === 'string' &&
     navigationModules.value.some((item) => item.moduleCode === routeModuleCode)

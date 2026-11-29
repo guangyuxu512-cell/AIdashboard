@@ -17,6 +17,7 @@ const props = withDefaults(
     rowKey?: DataTableProps['rowKey']
     scrollX?: number
     checkedRowKeys?: DataTableRowKey[]
+    expandedRowKeys?: DataTableRowKey[]
     appearance?: 'grid' | 'list'
     fill?: boolean
     themeOverrides?: DataTableProps['themeOverrides']
@@ -29,6 +30,7 @@ const props = withDefaults(
     rowKey: undefined,
     scrollX: undefined,
     checkedRowKeys: () => [],
+    expandedRowKeys: undefined,
     appearance: 'grid',
     fill: false,
     themeOverrides: undefined,
@@ -37,6 +39,7 @@ const props = withDefaults(
 
 const emit = defineEmits<{
   'update:checkedRowKeys': [keys: DataTableRowKey[]]
+  'update:expandedRowKeys': [keys: DataTableRowKey[]]
   'update:sorter': [
     sorter: DataTableSortState | DataTableSortState[] | null,
   ]
@@ -68,11 +71,13 @@ function handleSorterUpdate(
     :row-key="rowKey"
     :scroll-x="scrollX"
     :checked-row-keys="props.checkedRowKeys"
+    :expanded-row-keys="props.expandedRowKeys"
     :theme-overrides="props.themeOverrides"
     :row-class-name="rowClassName"
     :single-line="false"
     :flex-height="fill"
     @update:checked-row-keys="$emit('update:checkedRowKeys', $event)"
+    @update:expanded-row-keys="$emit('update:expandedRowKeys', $event)"
     @update:sorter="handleSorterUpdate"
   >
     <template v-if="$slots.empty" #empty>
