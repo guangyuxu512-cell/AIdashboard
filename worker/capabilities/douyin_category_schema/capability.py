@@ -136,6 +136,88 @@ def _picture_rules(model, items):
             item["property_picture"] = by_id[identity]
 
 
+def _sku_rules(model):
+    """Project platform rule definitions only, never this product's values.
+
+    A malformed/oversized definition becomes unavailable without losing the
+    existing category-attribute result. Do not truncate an options tree.
+    """
+    spec = model.get("spec_detail") if isinstance(model, dict) else None
+    if not isinstance(spec, dict):
+        return None
+    count = [0]
+    unsafe = re.compile(r"https?://|\b(?:cookie|token|authorization|password)\s*[:=]", re.I)
+
+    def primitive(value):
+        if value is None or type(value) is bool:
+            return value
+        if type(value) is int and abs(value) <= 9007199254740991:
+            return value
+        if isinstance(value, str) and len(value) <= 300 and not unsafe.search(value) and not any(ord(c) < 32 for c in value):
+            return value
+        raise ValueError("invalid sku rule scalar")
+
+    def fields(value, allowed):
+        if not isinstance(value, dict):
+            raise ValueError("invalid sku rule object")
+        return {key: primitive(value[key]) for key in allowed if key in value}
+
+    def options(values, depth=0):
+        if not isinstance(values, list) or depth > 8:
+            raise ValueError("invalid sku options")
+        result = []
+        for value in values:
+            count[0] += 1
+            if count[0] > 20000:
+                raise ValueError("sku options exceed limit")
+            item = fields(value, {"cp_id", "cpv_id", "is_leaf", "value", "disabled", "available", "hidden"})
+            if "children" in value:
+                item["children"] = options(value["children"], depth + 1)
+            result.append(item)
+        return result
+
+    def item(value, candidate=False):
+        result = fields(value, {"required", "available", "hidden", "disabled"} | ({"id"} if candidate else set()))
+        raw = value.get("additions")
+        if not isinstance(raw, dict):
+            raise ValueError("missing sku field rules")
+        addition = fields(raw, {"cp_id", "name", "support_diy", "support_remark", "ui_type", "is_default"})
+        if "property_values" in raw:
+            addition["property_values"] = options(raw["property_values"])
+        if raw.get("measure_templates"):
+            # Exact numeric/unit semantics vary by platform response. The
+            # consumer must keep such fields unknown until supported.
+            addition["has_measure_templates"] = True
+        result["additions"] = addition
+        return result
+
+    try:
+        output = fields(spec, {"required", "available", "hidden", "disabled"})
+        additions = spec.get("additions")
+        if not isinstance(additions, dict):
+            return None
+        raw_items = spec.get("items")
+        if "items" not in spec and additions.get("support_diy") is True and isinstance(additions.get("spec_candidate_rules"), list):
+            # A real generic-type schema omits items and explicitly returns
+            # custom type candidates. Null or other unknown shapes stay unknown.
+            raw_items = []
+        if not isinstance(raw_items, list) or len(raw_items) > 100:
+            return None
+        output["additions"] = fields(additions, {"support_diy", "disable_add", "spec_limit", "spec_single_limit",
+                                                   "spec_value_limit", "spec_item_len_limit", "spec_value_len_limit"})
+        if "spec_candidate_rules" in additions:
+            candidates = additions["spec_candidate_rules"]
+            if not isinstance(candidates, list) or len(candidates) > 100:
+                return None
+            output["additions"]["spec_candidate_rules"] = [item(value, True) for value in candidates]
+        output["items"] = [item(value) for value in raw_items]
+        if len(json.dumps(output, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")) > MAX_ITEMS:
+            return None
+        return output
+    except (TypeError, ValueError, UnicodeError, RecursionError):
+        return None
+
+
 def _platform_code(value):
     if isinstance(value, bool):
         return None
@@ -372,9 +454,16 @@ async def execute(host, task):
     projected_items = [entry for item in items if (entry := _project(item, "item")) is not None]
     _picture_rules(model, projected_items)
     result = {**identity, "http_status": status, "platform_code": code, "items": projected_items}
+    # This optional addition is sent only through the existing product-owned
+    # delivery channel. Older central-only consumers retain the exact contract.
+    if task.result_delivery == "product":
+        result["sku_rules"] = _sku_rules(model)
     try:
         items_size = len(json.dumps(result["items"], ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8"))
         result_size = len(json.dumps(result, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8"))
+        if result_size > MAX_RESULT and "sku_rules" in result:
+            result["sku_rules"] = None
+            result_size = len(json.dumps(result, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8"))
         if items_size > MAX_ITEMS or result_size > MAX_RESULT:
             return _failure(identity, "result", "PRECHECK_RESULT_TOO_LARGE", status, code)
     except (ValueError, TypeError):
