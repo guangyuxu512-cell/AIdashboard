@@ -189,6 +189,18 @@ def test_pending_direct_result_prevents_new_direct_claims(tmp_path):
     assert asyncio.run(worker._claim_product_direct()) is None
 
 
+def test_base_update_waits_for_direct_result_delivery(tmp_path):
+    settings = WorkerSettings(server_url="https://central.test", device_id=uuid4(), device_token="synthetic", runtime_root=tmp_path)
+    class Updater:
+        async def stage_when_idle(self, *args, **kwargs):
+            raise AssertionError("must deliver saved result before updating")
+    worker = Worker(settings, client=None, executor=None, base_updater=Updater())
+    worker.direct_precheck_outbox.store(TerminalDelivery(task_id=uuid4(), skill_id="douyin.category_schema",
+        result_delivery="product_direct", direct_attempt=1, status="success", result={"ok": True}))
+    assert worker._direct_results_pending()
+    assert not asyncio.run(worker._update_base_if_idle())
+
+
 def test_direct_claim_burst_is_bounded_to_allow_exclusive_work(tmp_path):
     settings = WorkerSettings(server_url="https://central.test", device_id=uuid4(), device_token="synthetic", runtime_root=tmp_path)
     class Client:

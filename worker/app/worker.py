@@ -231,7 +231,7 @@ class Worker:
                     if self._rpa_update_draining:
                         if (not self._active_task_ids and not self._refresh_done
                                 and (self._shop_refresh_task is None or self._shop_refresh_task.done())
-                                and not self._base_handoff_in_progress):
+                                and not self._base_handoff_in_progress and not self._direct_results_pending()):
                             self._rpa_update_drain.acknowledge(drain_nonce)
                         if prechecks or selections:
                             await self._wait_for_prechecks_or_stop(prechecks | selections, stop_event)
@@ -354,13 +354,14 @@ class Worker:
                 return task
         return None
 
-    async def _claim_product_direct(self) -> WorkerTask | None:
-        if self._direct_precheck_burst >= _DIRECT_PRECHECK_BURST:
-            return None
+    def _direct_results_pending(self) -> bool:
         try:
-            if self.direct_precheck_outbox.pending():
-                return None
+            return bool(self.direct_precheck_outbox.pending())
         except OutboxError:
+            return True
+
+    async def _claim_product_direct(self) -> WorkerTask | None:
+        if self._direct_precheck_burst >= _DIRECT_PRECHECK_BURST or self._direct_results_pending():
             return None
         method = getattr(self.client, "claim_product_direct", None)
         if method is None:
@@ -1191,6 +1192,7 @@ class Worker:
 
     async def _update_base_if_idle(self) -> bool:
         if (self.base_updater is None or self._active_task_ids or self._refresh_done
+                or self._direct_results_pending()
                 or (self._shop_refresh_task is not None and not self._shop_refresh_task.done())):
             return False
         now = asyncio.get_running_loop().time()
