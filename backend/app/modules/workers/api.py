@@ -19,6 +19,8 @@ from app.modules.workers.schemas import (
     WorkerProvisioningRead,
 )
 from app.modules.workers.service import WorkerPrincipal, WorkerService
+from app.modules.workers.watchdog_contract import WatchdogReport
+from app.modules.workers.watchdog_service import save_watchdog_report
 
 
 router = APIRouter(
@@ -61,6 +63,16 @@ def heartbeat(
     service: Annotated[WorkerService, Depends(get_worker_service)],
 ) -> DeviceRuntimeRead:
     return service.heartbeat(principal, data)
+
+
+@router.put("/watchdog-status", status_code=204)
+def put_watchdog_status(
+    data: WatchdogReport,
+    principal: Annotated[WorkerPrincipal, Depends(get_worker_principal)],
+    session: Annotated[Session, Depends(get_database_session)],
+) -> Response:
+    save_watchdog_report(session, principal.device_id, data)
+    return Response(status_code=204, headers={"Cache-Control": "no-store"})
 
 
 @router.post(

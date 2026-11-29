@@ -25,6 +25,8 @@ from app.modules.workers.schemas import (
     WorkerTokenIssuedRead,
 )
 from app.modules.workers.service import WorkerService
+from app.modules.workers.watchdog_contract import WatchdogOverview
+from app.modules.workers.watchdog_service import watchdog_overview
 from app.shared.pagination import Page, PaginationParams
 
 
@@ -105,6 +107,15 @@ async def sourcing_account_overview(
 ) -> Response:
     # These installations have no central Team binding, so only an administrator may view all.
     return await bridge.forward('operations', 'GET', 'api/v1/sourcing/worker/overview', b'')
+
+
+@router.get("/watchdog-overview", response_model=list[WatchdogOverview])
+def list_watchdog_overview(
+    actor: Annotated[ActorContext, Depends(get_device_authorized_actor)],
+    service: Annotated[DeviceService, Depends(get_device_service)],
+    session: Annotated[Session, Depends(get_database_session)],
+) -> list[WatchdogOverview]:
+    return watchdog_overview(session, service.repository.list_all_for_actor(actor=actor))
 
 
 @router.get("/{device_id}", response_model=DeviceRead)

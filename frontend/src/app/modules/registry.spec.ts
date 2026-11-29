@@ -34,11 +34,12 @@ describe('execution-layer navigation', () => {
     expect(getModuleDefinition('parameter-preset')).toBeUndefined()
   })
 
-  it('retains the operating dashboard under its existing grant', () => {
+  it('keeps the legacy dashboard route and grant without a navigation entry', () => {
     expect(getModuleAccessCode(getModuleDefinition('operating-dashboard')!)).toBe('shop')
+    expect(getModuleDefinition('operating-dashboard')).toMatchObject({ navigationVisible: false })
     expect(getNavigationModules(MODULE_REGISTRY, {
       allowedModuleCodes: new Set(['shop']),
-    }).map((item) => item.moduleCode)).toEqual(['operating-dashboard'])
+    })).toEqual([])
   })
 
   it('retains the asset grant without exposing a material-center menu', () => {

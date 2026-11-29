@@ -8,7 +8,9 @@ if sys.argv[1:] == ["--self-check"]:
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
     from app.local_config import WindowsDpapiTokenProtector
     from siyu_guard.guard import Guard
-    assert httpx and psutil and tkinter and Ed25519PublicKey and WindowsDpapiTokenProtector and Guard
+    from siyu_guard.reporting import report_once
+    from siyu_guard.ui import ReportConnection
+    assert httpx and psutil and tkinter and Ed25519PublicKey and WindowsDpapiTokenProtector and Guard and report_once and ReportConnection
     raise SystemExit(0)
 
 if sys.argv[1:] == ["--daemon"]:
@@ -20,6 +22,11 @@ if sys.argv[1:] == ["--sentinel"]:
     from siyu_guard.guard import sentinel
     from siyu_guard.storage import data_root
     raise SystemExit(sentinel(data_root()))
+
+if sys.argv[1:] == ["--register-autostart"]:
+    from siyu_guard.autostart import enable_autostart
+    enable_autostart()
+    raise SystemExit(0)
 
 from siyu_guard.ui import main
 main()

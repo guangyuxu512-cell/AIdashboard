@@ -42,6 +42,11 @@ test('the Real bundle keeps execution navigation and removes retired pages', asy
           is_access_administrator: true,
         },
         '/api/v1/devices': { items: [], total: 0, page: 1, page_size: 20 },
+        '/api/v1/devices/watchdog-overview': [{
+          device_id: '00000000-0000-4000-8000-000000000091', device_name: '设备一',
+          device_enabled: true, connection_status: 'online', version: '0.1.2', last_seen_at: '2026-11-29T00:00:00Z',
+          items: [{ id: 'rpa', name: '店群执行端', kind: 'rpa', state: 'running' }],
+        }],
         '/api/v1/devices/local-shop-overview': [{
           device_id: '00000000-0000-4000-8000-000000000091', device_name: '设备一',
           device_enabled: true, available: true, last_discovered_at: '2026-11-23T05:00:00Z',
@@ -121,5 +126,7 @@ test('the Real bundle keeps execution navigation and removes retired pages', asy
   await expect(page.getByRole('row', { name: /示例店铺3/ })).toHaveCount(1)
   await search.clear()
   await expect(page.getByText('共 5 条', { exact: true })).toBeVisible()
+  await page.getByText('软件状态', { exact: true }).click()
+  await expect(page.getByRole('row', { name: /设备一.*店群执行端/ })).toContainText('运行中')
 
 })

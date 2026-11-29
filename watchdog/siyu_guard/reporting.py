@@ -1,0 +1,99 @@
+"""Report health independently; never send local paths or account/session data."""
+from __future__ import annotations
+
+import re
+import threading
+import time
+from pathlib import Path
+from urllib.parse import urlsplit
+from uuid import UUID
+
+import httpx
+
+from siyu_guard import __version__
+from siyu_guard.storage import read_json
+
+_KINDS = {"process", "task_app", "rpa", "worker", "sourcing", "bit", "service", "plugin"}
+_ID = re.compile(r"[A-Za-z0-9_-]{1,80}\Z")
+
+
+def health_code(value: str) -> str:
+    if value in {"运行中", "运行中 · 接口正常", "在线"}:
+        return "running"
+    if value in {"工作中", "执行中"}:
+        return "busy"
+    if value in {"心跳中断", "未运行", "已安全停止"}:
+        return "offline"
+    if value in {"连接异常", "运行中 · 接口未确认"}:
+        return "network_error"
+    if value in {"启动中", "等待恢复", "等待重试"}:
+        return "starting"
+    if value == "未启用":
+        return "disabled"
+    if value == "已暂停":
+        return "paused"
+    if value in {"待配置", "未发现"}:
+        return "unconfigured"
+    if value in {"启动失败", "检查异常", "配置错误", "凭据不可用", "权限异常", "重复配置", "标识重复"}:
+        return "error"
+    return "uncertain"
+
+
+def report_once(root: Path, execution_root: Path, unprotect, *, client_factory=httpx.Client, now=time.time) -> bool:
+    # Reuse the execution device binding when available. A standalone guard
+    # may instead have its own protected binding, without running Worker.
+    own_config = root / "report-config.json"
+    config = read_json(own_config if own_config.exists() else execution_root / "config.json", None)
+    status = read_json(root / "status.json", None)
+    if not isinstance(config, dict) or not isinstance(status, dict):
+        return False
+    updated = status.get("updated_at")
+    if type(updated) not in (int, float) or not 0 <= now() - updated < 40:
+        return False
+    try:
+        origin = str(config["server_url"]).rstrip("/")
+        parsed = urlsplit(origin)
+        if (parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password
+                or parsed.path or parsed.query or parsed.fragment):
+            return False
+        device_id = str(UUID(str(config["device_id"])))
+        token = unprotect(config["device_token_protected"])
+        if not token or any(c in token for c in "\r\n\x00"):
+            return False
+        source = status.get("items")
+        if not isinstance(source, list) or len(source) > 100:
+            return False
+        items, seen = [], set()
+        for row in source:
+            if not isinstance(row, dict):
+                return False
+            item_id, name, kind, state = (row.get(k) for k in ("id", "name", "kind", "state"))
+            if (not isinstance(item_id, str) or not _ID.fullmatch(item_id) or item_id in seen
+                    or not isinstance(name, str) or not name.strip() or len(name.strip()) > 100
+                    or any(ord(c) < 32 or ord(c) == 127 for c in name)
+                    or kind not in _KINDS or not isinstance(state, str)):
+                return False
+            seen.add(item_id)
+            items.append({"id": item_id, "name": name.strip(), "kind": kind, "state": health_code(state)})
+        with client_factory(timeout=5, trust_env=False, follow_redirects=False) as client:
+            response = client.put(origin + "/api/v1/worker/watchdog-status",
+                                  headers={"Authorization": "Bearer " + token, "X-Device-ID": device_id},
+                                  json={"version": __version__, "items": items})
+        return response.status_code == 204
+    except (KeyError, TypeError, ValueError, OSError, httpx.HTTPError):
+        return False
+    except Exception:
+        # DPAPI and local configuration failures must never affect recovery.
+        return False
+
+
+def report_loop(root: Path, execution_root: Path) -> None:
+    from app.local_config import WindowsDpapiTokenProtector
+
+    try:
+        unprotect = WindowsDpapiTokenProtector().unprotect
+    except Exception:
+        return
+    while not (root / "stopped").exists():
+        report_once(root, execution_root, unprotect)
+        threading.Event().wait(30)

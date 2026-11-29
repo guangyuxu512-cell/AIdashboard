@@ -62,7 +62,7 @@ with connect(dsn, connect_timeout=5) as connection:
         Json(['GET /api/v1/product-data', 'GET /api/v1/product-data/collection-shops', 'GET /api/v1/devices'])))
 
 try:
-    command.upgrade(config, 'head')
+    command.upgrade(config, '20261124_0059')
     raise AssertionError('active collection must block retirement')
 except RuntimeError as error:
     assert 'active lease' in str(error)
@@ -72,7 +72,7 @@ with connect(dsn, connect_timeout=5) as connection:
     connection.execute("UPDATE shop_product_data_generations SET status='failed', lease_id=NULL, lease_until=NULL, "
                        "finished_at=now(), failure_code='FIXTURE' WHERE generation_id=%s", (ids['generation'],))
 
-command.upgrade(config, 'head')
+command.upgrade(config, '20261124_0059')
 with connect(dsn, connect_timeout=5) as connection:
     assert connection.execute('SELECT version_num FROM alembic_version').fetchone()[0] == '20261124_0059'
     assert connection.execute("SELECT count(*) FROM pg_tables WHERE schemaname='public' "
