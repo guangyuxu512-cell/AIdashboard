@@ -22,7 +22,7 @@ def health_code(value: str) -> str:
         return "running"
     if value in {"工作中", "执行中"}:
         return "busy"
-    if value in {"心跳中断", "未运行", "已安全停止"}:
+    if value in {"心跳中断", "心跳中断 · 窗口运行中", "未运行", "已安全停止"}:
         return "offline"
     if value in {"连接异常", "运行中 · 接口未确认"}:
         return "network_error"

@@ -50,3 +50,9 @@ def test_stale_status_untrusted_url_and_network_failure_do_not_report_or_raise(t
     assert not report_once(guard, runtime, lambda _: "token", client_factory=factory)
     assert health_code("已退出 · 任务状态待核查") == "uncertain"
     assert health_code("已安全停止") == "offline"
+
+
+def test_collector_status_distinguishes_offline_and_uncertain():
+    assert health_code("心跳中断 · 窗口运行中") == "offline"
+    assert health_code("心跳中断 · 任务待核查") == "uncertain"
+    assert health_code("连接异常") == "network_error"
