@@ -43,8 +43,9 @@ const bindingsQuery = useQuery({
 })
 const rows = computed(() => buildOverviewTree(
   shopQuery.data.value ?? [], guardQuery.data.value ?? [],
-  auth.isSuperAccount ? (sourcingQuery.data.value ?? []) : [],
+  auth.isSuperAccount && bindingsQuery.data.value !== undefined ? (sourcingQuery.data.value ?? []) : [],
   auth.isSuperAccount ? (bindingsQuery.data.value ?? []) : [],
+  { guard: !!guardQuery.error.value, sourcing: !!sourcingQuery.error.value },
 ))
 const filtered = computed(() => filterOverviewTree(rows.value, keyword.value))
 const visible = computed(() => filtered.value.slice((page.value - 1) * pageSize.value, page.value * pageSize.value))
