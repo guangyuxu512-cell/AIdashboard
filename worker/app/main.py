@@ -31,6 +31,7 @@ from app.skills.registry import SkillRuntime
 from app.worker import Worker
 from app.task_images import TaskImagePreparer
 from app.rpa_session_bridge import RpaAutoBridge, default_rpa_data_directory
+from app.rpa_release_trust import signed_rpa_helper_digests
 from app.base_updates import BaseUpdater
 from app.base_update_handoff import TRIAL_ENV, confirm_trial
 from app.version import WORKER_VERSION
@@ -56,7 +57,9 @@ async def run_worker(settings: WorkerSettings) -> None:
             public_key = packaged_capability_public_key() or base64.b64decode(settings.capability_public_key_b64, validate=True)
             updater = CapabilityUpdater(settings.runtime_root.resolve() / "capability-packages", public_key, 1)
             try:
-                rpa_bridge = RpaAutoBridge(default_rpa_data_directory(), updater.trusted_rpa_digests)
+                rpa_data = default_rpa_data_directory()
+                rpa_bridge = RpaAutoBridge(rpa_data, lambda: updater.trusted_rpa_digests()
+                    | signed_rpa_helper_digests(rpa_data, public_key))
             except Exception:
                 logging.getLogger(__name__).warning("RPA session bridge is not configured")
             capability_runtime = CapabilityRuntime(updater, CapabilityHost(settings.device_id, client, rpa_bridge),

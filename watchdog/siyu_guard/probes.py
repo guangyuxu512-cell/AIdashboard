@@ -19,6 +19,7 @@ from cryptography.hazmat.primitives import serialization
 from siyu_guard.storage import read_json
 
 SOURCING_PUBLIC_KEY = "MCowBQYDK2VwAyEAGkqn8hzBtdopcs1sWsttfddoVwQt/fbpBzw1b6kSXf0="
+RPA_PUBLIC_KEY = "MCowBQYDK2VwAyEAhpFVpyqNMkeQtgbtl5jc9swX/UVT0TdqJkS2jo0xltI="
 _SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 _VERSION = re.compile(r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\Z")
 
@@ -56,6 +57,43 @@ def process_presence(executable: str) -> str:
         except (psutil.AccessDenied, OSError, psutil.ZombieProcess):
             unknown = True
     return "unknown" if unknown else "absent"
+
+
+def rpa_presence(executable: str, data_directory: Path) -> str:
+    """Display a signed side-by-side RPA release as the selected app.
+
+    This is only a read-only presence check. Starting the bootstrap still
+    performs the app's own full package verification.
+    """
+    selected = Path(_norm(executable))
+    try:
+        path = data_directory / "update-state.json"
+        if path.is_symlink() or path.stat().st_size > 131072:
+            raise ValueError
+        state = json.loads(path.read_text(encoding="utf-8"))
+        root = Path(state["root"])
+        if (not root.is_absolute() or str(root).startswith(("\\\\", "//"))
+                or _norm(str(root.parent / selected.name)) != _norm(executable)
+                or state["schema"] != 1):
+            raise ValueError
+        envelope = state["active"]
+        raw = base64.b64decode(envelope["manifest"], validate=True)
+        signature = base64.b64decode(envelope["signature"], validate=True)
+        if len(raw) > 65536 or len(signature) != 64:
+            raise ValueError
+        key = serialization.load_der_public_key(base64.b64decode(RPA_PUBLIC_KEY, validate=True))
+        key.verify(signature, raw)
+        manifest = json.loads(raw)
+        seq, digest = manifest["sequence"], manifest["sha256"]
+        if (manifest["schema_version"] != 1 or manifest["platform"] != "windows-x86_64"
+                or type(seq) is not int or seq < 1 or seq != state["acceptedSequence"]
+                or not isinstance(digest, str) or not _SHA256.fullmatch(digest)):
+            raise ValueError
+        active = root / "releases" / f"{seq}-{digest[:16]}" / "app" / selected.name
+        return process_presence(str(active))
+    except Exception:
+        # An unverifiable update must not cause a restart of a different app.
+        return process_presence(executable)
 
 
 def worker_presence(executable: str, root: Path) -> str:
