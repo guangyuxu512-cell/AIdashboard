@@ -1,4 +1,6 @@
 from datetime import datetime
+import asyncio
+import base64
 import hashlib
 import json
 import os
@@ -47,11 +49,13 @@ class WorkerApiClient:
         product_client: httpx.AsyncClient | None = None,
         operations_client: httpx.AsyncClient | None = None,
         operations_direct_client: httpx.AsyncClient | None = None,
+        signing_client: httpx.AsyncClient | None = None,
     ) -> None:
         self.settings = settings
         self._inventory_health_retry_at = 0.0
         self._inventory_supported_level = 2
         self._direct_attempts: dict[UUID, int] = {}
+        self._direct_precheck_inputs: dict[UUID, dict[str, Any]] = {}
         self._operations_direct_attempts: dict[UUID, int] = {}
         self._owns_client = client is None
         self.client = client or httpx.AsyncClient(
@@ -90,6 +94,17 @@ class WorkerApiClient:
                 headers={"Authorization": f"Bearer {settings.device_token.get_secret_value()}",
                          "X-Device-ID": str(settings.device_id)},
             )
+        signing_origin = str(settings.signing_service_origin).rstrip('/') if settings.signing_service_origin else None
+        if signing_origin is None and str(settings.server_url).rstrip('/') in {
+            'https://119.29.188.118', 'https://center.mysiyuai.top',
+        }:
+            signing_origin = 'https://center.mysiyuai.top/signing'
+        self._signing_origin = signing_origin
+        self._owns_signing_client = signing_client is None
+        self.signing_client = signing_client
+        if self.signing_client is None and signing_origin is not None:
+            self.signing_client = httpx.AsyncClient(timeout=settings.request_timeout_seconds,
+                                                    follow_redirects=False, trust_env=False)
 
     async def close(self) -> None:
         if self._owns_client:
@@ -98,6 +113,8 @@ class WorkerApiClient:
             await self.product_client.aclose()
         if self._owns_operations_direct_client and self.operations_direct_client is not None:
             await self.operations_direct_client.aclose()
+        if self._owns_signing_client and self.signing_client is not None:
+            await self.signing_client.aclose()
 
     async def heartbeat(
         self,
@@ -153,10 +170,12 @@ class WorkerApiClient:
                 or task.direct_attempt is None or len(task.local_shops) != 1):
             raise WorkerApiError("DIRECT_CLAIM_INVALID", "商品库预检任务无效", 0)
         self._direct_attempts[task.task_id] = task.direct_attempt
+        self._direct_precheck_inputs[task.task_id] = dict(task.input)
         return task
 
     def release_direct_task(self, task_id: UUID) -> None:
         self._direct_attempts.pop(task_id, None)
+        self._direct_precheck_inputs.pop(task_id, None)
 
     def _operations_headers(self, attempt: int | None = None) -> dict[str, str]:
         headers = {'Authorization': f'Bearer {self.settings.device_token.get_secret_value()}',
@@ -316,28 +335,45 @@ class WorkerApiClient:
             self._inventory_health_retry_at = monotonic() + 300 if level < max_level else 0.0
         self._raise_for_error(response)
 
+    async def sign_raw(self, query: str, user_agent: str, *, body: bytes = b'',
+                       aid: int, page_id: int) -> str:
+        if self.signing_client is None or self._signing_origin is None:
+            raise WorkerApiError('SIGNER_UNCONFIGURED', '签名服务未配置', 0)
+        payload = {'query': query, 'user_agent': user_agent,
+                   'body_base64': base64.b64encode(body).decode('ascii'), 'aid': aid, 'page_id': page_id}
+        last_status = 0
+        for attempt in range(3):
+            try:
+                response = await self.signing_client.post(self._signing_origin + '/v1/sign', json=payload,
+                                                           headers=self._direct_headers(), follow_redirects=False)
+                last_status = response.status_code
+                if response.status_code in (401, 403):
+                    raise WorkerApiError('SIGNER_AUTH_FAILED', '签名服务设备认证失败', response.status_code)
+                if response.status_code in (400, 413, 422):
+                    raise WorkerApiError('SIGNER_INPUT_INVALID', '签名参数无效', response.status_code)
+                if response.is_success:
+                    data = response.json()
+                    signature = data.get('signature') if isinstance(data, dict) and set(data) == {'signature'} else None
+                    if (not isinstance(signature, str) or not 0 < len(signature) <= 4096
+                            or any(ord(c) < 33 or ord(c) == 127 for c in signature)):
+                        raise ValueError('invalid signer response')
+                    return signature
+            except (httpx.HTTPError, ValueError, TypeError):
+                last_status = 0
+            if attempt < 2:
+                await asyncio.sleep(0.5 * (attempt + 1))
+        raise WorkerApiError('SIGNER_UNAVAILABLE', '签名服务暂不可用', last_status) from None
+
     async def sign_precheck(self, task_id: UUID, *, cookie: str, user_agent: str) -> dict[str, str]:
         direct_attempt = self._direct_attempts.get(task_id)
         if direct_attempt is not None:
-            if self.product_client is None:
-                raise WorkerApiError("PRODUCT_SIGNER_UNCONFIGURED", "商品库签名服务未配置", 0)
-            pairs = {}
-            for part in cookie.split(";"):
-                key, separator, value = part.strip().partition("=")
-                if separator and key in {"msToken", "s_v_web_id"}:
-                    pairs[key] = value
-            fields = {"user_agent": user_agent}
-            if pairs.get("msToken"):
-                fields["ms_token"] = pairs["msToken"]
-            if pairs.get("s_v_web_id"):
-                fields["verify_fp"] = pairs["s_v_web_id"]
-            response = await self.product_client.post(f"/api/v1/direct-precheck-worker/{task_id}/sign",
-                json=fields, headers=self._direct_headers(direct_attempt), follow_redirects=False)
-            self._raise_for_error(response)
-            body = response.json()
-            if not isinstance(body, dict) or set(body) != {"url", "body"} or not all(isinstance(v, str) for v in body.values()):
-                raise WorkerApiError("PRECHECK_SIGNER_INVALID", "Invalid signer response", 0)
-            return body
+            from app.precheck_request import build_precheck_request
+            values = self._direct_precheck_inputs.get(task_id)
+            if values is None:
+                raise WorkerApiError('PRECHECK_INPUT_UNAVAILABLE', '预检任务参数不可用', 0)
+            url, body = build_precheck_request(values, cookie)
+            signature = await self.sign_raw(url.query.decode('ascii'), user_agent, body=body, aid=4272, page_id=6241)
+            return {'url': str(url.copy_add_param('a_bogus', signature)), 'body': body.decode('utf-8')}
         if self.settings.server_url.scheme != "https":
             raise WorkerApiError("PRECHECK_TLS_REQUIRED", "Precheck requires HTTPS", 0)
         response = await self.client.post(f"/api/v1/worker/tasks/{task_id}/precheck-sign",

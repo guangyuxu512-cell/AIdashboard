@@ -56,6 +56,13 @@ class CapabilityHost:
         # Platform acceptance still requires a real Worker verification.
         return generate_compass_signature(query, user_agent, aid=6383, page_id=6241)
 
+    async def sign_compass_remote(self, query: str, user_agent: str) -> str:
+        if (not isinstance(query, str) or not query or len(query) > 8192 or not query.isascii()
+                or not isinstance(user_agent, str) or not user_agent or len(user_agent) > 2048
+                or any(char in user_agent for char in '\r\n\0')):
+            raise ValueError('invalid signing context')
+        return await self._client.sign_raw(query, user_agent, aid=6383, page_id=6241)
+
     async def read_merchant_product_page(
         self, session: LocalSession, *, state: str, page: int, page_size: int,
     ) -> tuple[int, object]:
@@ -89,7 +96,7 @@ class CapabilityHost:
             value = next(iter(fp))
             query.extend([('fp', value), ('verifyFp', value)])
         unsigned = httpx.URL(target, params=query)
-        signature = generate_compass_signature(unsigned.query.decode('ascii'), session.user_agent, aid=4272, page_id=6241)
+        signature = await self._client.sign_raw(unsigned.query.decode('ascii'), session.user_agent, aid=4272, page_id=6241)
         signed = unsigned.copy_add_param('a_bogus', signature)
         headers = {'accept': 'application/json, text/plain, */*', 'user-agent': session.user_agent,
                    'accept-language': 'zh-CN,zh;q=0.9', 'cookie': cookie_header,
