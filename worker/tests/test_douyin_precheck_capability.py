@@ -134,6 +134,89 @@ def test_real_generic_type_shape_omits_items_but_exposes_custom_candidates():
     assert capability._sku_rules(model) is None
 
 
+def _free_form_spec():
+    # Sanitized platform shape seen for 1000010088 and 1000009509.
+    # Do not include product values or Session data in the fixture.
+    return {"required": True, "available": True, "hidden": False, "disabled": False, "value": [],
+            "additions": {"support_diy": True, "spec_limit": 3, "spec_single_limit": 200,
+                          "spec_value_limit": 450, "spec_item_len_limit": 64, "spec_value_len_limit": 64}}
+
+
+@pytest.mark.parametrize("category", ["1000010088", "1000009509"])
+@pytest.mark.parametrize("delivery", ["product", "product_direct"])
+def test_explicit_free_form_categories_return_rules_through_product_delivery(category, delivery):
+    class FreeFormHost(Host):
+        async def post_schema(self, signed, cookie, user_agent, params):
+            return 200, {"code": 0, "data": {"model": {
+                "category_properties": {"items": [{"id": "1687", "label": "品牌"}]},
+                "spec_detail": _free_form_spec()}}}
+
+    request = task().model_copy(update={"input": {**task().input, "category_id": category},
+                                        "result_delivery": delivery,
+                                        "direct_attempt": 1 if delivery == "product_direct" else None})
+    result = asyncio.run(capability.execute(FreeFormHost(0), request))
+    assert result.status is ExecutionStatus.SUCCESS
+    assert result.result["category_id"] == category
+    rules = result.result["sku_rules"]
+    assert rules["items"] == []
+    assert rules["additions"] == _free_form_spec()["additions"]
+    assert "value" not in rules and "synthetic-cookie" not in repr(result)
+
+
+@pytest.mark.parametrize("field,value", [
+    ("required", None), ("required", "true"),
+    ("available", False), ("available", None), ("available", "true"),
+    ("hidden", True), ("hidden", None), ("hidden", "false"),
+    ("disabled", True), ("disabled", None), ("disabled", "false"),
+    ("value", None), ("value", ""), ("value", [{"name": "private-product-value"}]),
+])
+def test_free_form_unknown_or_disabled_platform_state_is_not_inferred(field, value):
+    spec = _free_form_spec()
+    spec[field] = value
+    assert capability._sku_rules({"spec_detail": spec}) is None
+
+
+@pytest.mark.parametrize("field", ["required", "available", "hidden", "disabled", "value"])
+def test_free_form_missing_platform_state_is_not_inferred(field):
+    spec = _free_form_spec()
+    spec.pop(field)
+    assert capability._sku_rules({"spec_detail": spec}) is None
+
+
+@pytest.mark.parametrize("field", ["spec_limit", "spec_single_limit", "spec_value_limit",
+                                   "spec_item_len_limit", "spec_value_len_limit"])
+@pytest.mark.parametrize("value", [None, False, 0, -1, "3"])
+def test_free_form_unknown_or_invalid_limits_are_not_inferred(field, value):
+    spec = _free_form_spec()
+    spec["additions"][field] = value
+    assert capability._sku_rules({"spec_detail": spec}) is None
+
+
+@pytest.mark.parametrize("field", ["spec_limit", "spec_single_limit", "spec_value_limit",
+                                   "spec_item_len_limit", "spec_value_len_limit"])
+def test_free_form_missing_limits_are_not_inferred(field):
+    spec = _free_form_spec()
+    spec["additions"].pop(field)
+    assert capability._sku_rules({"spec_detail": spec}) is None
+
+
+@pytest.mark.parametrize("override", [
+    {"support_diy": False}, {"support_diy": None}, {"support_diy": "true"},
+    {"disable_add": True}, {"disable_add": None}, {"disable_add": "false"},
+    {"spec_candidate_rules": None}, {"spec_candidate_rules": "unknown"},
+])
+def test_free_form_unknown_or_prohibited_options_stay_unknown(override):
+    spec = _free_form_spec()
+    spec["additions"].update(override)
+    assert capability._sku_rules({"spec_detail": spec}) is None
+
+
+def test_free_form_explicitly_null_items_do_not_become_empty():
+    spec = _free_form_spec()
+    spec["items"] = None
+    assert capability._sku_rules({"spec_detail": spec}) is None
+
+
 def test_sku_options_are_not_truncated_when_category_has_hundreds():
     options = [{"cp_id": 4704, "cpv_id": index + 1, "value": str(index), "is_leaf": True}
                for index in range(1001)]
