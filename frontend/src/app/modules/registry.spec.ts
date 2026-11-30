@@ -24,7 +24,7 @@ describe('execution-layer navigation', () => {
     expect(visible).toEqual(expect.arrayContaining(['device', 'task']))
   })
 
-  it('retains device, task and schedule navigation without retired presets', () => {
+  it('retains device and task status navigation without retired schedules', () => {
     const automation = getNavigationEntries().find(
       (entry) => entry.type === 'group' && entry.groupCode === 'automation',
     )
@@ -34,9 +34,9 @@ describe('execution-layer navigation', () => {
     expect(getModuleDefinition('parameter-preset')).toBeUndefined()
   })
 
-  it('keeps schedules accessible to schedule-only users', () => {
+  it('does not expose the retired schedule to schedule-only users', () => {
     const modules = getNavigationModules(MODULE_REGISTRY, { allowedModuleCodes: new Set(['schedule']) })
-    expect(modules.map((module) => [module.moduleCode, module.routePath])).toEqual([['task', '/schedules']])
+    expect(modules).toEqual([])
   })
 
   it('keeps the legacy dashboard route and grant without a navigation entry', () => {

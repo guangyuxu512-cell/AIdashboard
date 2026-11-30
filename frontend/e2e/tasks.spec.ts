@@ -19,11 +19,11 @@ test('uses the automation navigation group and renders every Task state', async 
   await expect(page.getByText('自动化中心', { exact: true })).toBeVisible()
   await page.getByText('自动化中心', { exact: true }).click()
   await expect(page.getByText('设备与账号', { exact: true })).toBeVisible()
-  await page.getByText('任务与定时', { exact: true }).click()
+  await page.getByText('任务状态', { exact: true }).click()
 
   await expect(page).toHaveURL(/#\/tasks$/)
   await expect(page.getByRole('heading', { name: '任务中心' })).toHaveCount(0)
-  await expect(page.getByText('定时计划', { exact: true })).toBeVisible()
+  await expect(page.getByText('定时计划', { exact: true })).toHaveCount(0)
   await expect(page.getByRole('region', { name: '筛选条件' })).toBeVisible()
 
   for (const column of [

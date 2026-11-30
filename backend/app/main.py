@@ -45,7 +45,7 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
     retention_task = asyncio.create_task(purge_expired_task_events_forever())
     schedule_task = (
         asyncio.create_task(trigger_due_schedules_forever())
-        if settings.worker_schedule_execution_enabled
+        if settings.worker_schedule_execution_enabled and not settings.central_schedules_retired
         else None
     )
     try:
@@ -105,9 +105,10 @@ def create_app() -> FastAPI:
     application.include_router(operating_dashboard_router)
     application.include_router(application_worker_precheck_router)
     application.include_router(tasks_router)
-    application.include_router(schedules_router)
-    from app.modules.schedules.operations_api import router as operations_schedule_router
-    application.include_router(operations_schedule_router)
+    if not settings.central_schedules_retired:
+        application.include_router(schedules_router)
+        from app.modules.schedules.operations_api import router as operations_schedule_router
+        application.include_router(operations_schedule_router)
     application.include_router(workers_router)
     application.include_router(build_capability_package_router(get_settings().worker_capability_package_dir))
     application.include_router(build_base_update_router(get_settings().worker_capability_package_dir))

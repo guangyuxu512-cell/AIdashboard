@@ -137,7 +137,7 @@ def _project(payload, params, secrets=()):
 
 
 async def _run(host, task, params):
-    if task.result_delivery != 'operations':
+    if task.result_delivery not in {'operations', 'operations_direct'}:
         raise SkillExecutionError('OPERATIONS_DELIVERY_REQUIRED', '运营中心结果通道尚不可用')
     if len(task.local_shops) != 1:
         raise SkillExecutionError('SKILL_INPUT_INVALID', '请选择一个本机店铺')

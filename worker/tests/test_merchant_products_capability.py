@@ -25,11 +25,11 @@ capability = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(capability)
 
 
-def task(state='on_sale', **changes):
+def task(state='on_sale', *, delivery='operations', **changes):
     return WorkerTask(task_id=uuid4(), skill_id=capability.SKILL_ID,
         input={'correlation_id': str(uuid4()), 'sync_id': str(uuid4()), 'operation': 'list', 'state': state, 'page': 0, **changes},
         lease_until=datetime.now(UTC) + timedelta(seconds=60),
-        result_delivery='operations',
+        result_delivery=delivery, direct_attempt=1 if delivery == 'operations_direct' else None,
         local_shops=[LocalShopContext(local_shop_id='local-a', platform='douyin', platform_shop_id='123')])
 
 
@@ -52,13 +52,14 @@ def response():
     ('on_sale', 'onSale', 'is_online'), ('offline', 'offline', 'is_offline'),
     ('forbidden', 'forbidden', 'is_forbidden'), ('draft', 'draft', 'is_drafting'),
 ])
-def test_one_shop_page_is_signed_locally_and_projects_only_safe_fields(monkeypatch, state, tab, flag):
+@pytest.mark.parametrize('delivery', ['operations', 'operations_direct'])
+def test_one_shop_page_is_signed_locally_and_projects_only_safe_fields(monkeypatch, state, tab, flag, delivery):
     requests, signatures = [], []
     monkeypatch.setattr('app.capability_host.generate_compass_signature',
         lambda query, user_agent, **kw: signatures.append((query, user_agent, kw)) or 'synthetic-signature')
     host = CapabilityHost(uuid4(), None, Bridge(), transport=httpx.MockTransport(
         lambda request: (requests.append(request), httpx.Response(200, json=response()))[1]))
-    result = asyncio.run(capability.execute(host, task(state)))
+    result = asyncio.run(capability.execute(host, task(state, delivery=delivery)))
     assert result.status == ExecutionStatus.SUCCESS
     assert len(requests) == 1
     query = parse_qs(requests[0].url.query.decode(), keep_blank_values=True)
@@ -118,7 +119,8 @@ def test_capability_schema_is_accepted_by_existing_worker_and_backend():
         sys.modules.pop(schema_spec.name, None)
 
 
-def test_full_product_data_keeps_business_fields_and_removes_session_material():
+@pytest.mark.parametrize('delivery', ['operations', 'operations_direct'])
+def test_full_product_data_keeps_business_fields_and_removes_session_material(delivery):
     payload = response()
     payload['data'][0].update({
         'stock_num': 12,
@@ -132,7 +134,7 @@ def test_full_product_data_keeps_business_fields_and_removes_session_material():
     })
     host = CapabilityHost(uuid4(), None, Bridge(), transport=httpx.MockTransport(
         lambda _request: httpx.Response(200, json=payload)))
-    result = asyncio.run(capability.execute(host, task(include_raw=True, page_size=100)))
+    result = asyncio.run(capability.execute(host, task(delivery=delivery, include_raw=True, page_size=100)))
     assert result.status == ExecutionStatus.SUCCESS
     raw = result.result['data']['data']['items'][0]['platform_data']
     assert raw['stock_num'] == 12 and raw['sell_num_30d'] == 7

@@ -7,14 +7,12 @@ import {
 import { TaskRuntimeDrawer } from '@/features/task-runtime'
 import ManagementListSection from '@/shared/components/ManagementListSection.vue'
 import PaginationBar from '@/shared/components/PaginationBar.vue'
-import TaskScheduleNavigation from './TaskScheduleNavigation.vue'
 
 const management = useTaskManagement()
 </script>
 
 <template>
   <div class="page-container task-center-page">
-    <TaskScheduleNavigation />
     <TaskFilterBar
       v-model="management.filterDraft.value"
       :device-options="management.deviceOptions.value"
