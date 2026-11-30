@@ -43,7 +43,7 @@ class WorkerTask(BaseModel):
     lease_until: datetime
     local_shops: list[LocalShopContext] = Field(default_factory=list)
     assets: list[TaskAsset] = Field(default_factory=list)
-    result_delivery: Literal["central", "product", "product_direct", "operations"] = "central"
+    result_delivery: Literal["central", "product", "product_direct", "operations", "operations_direct"] = "central"
     direct_attempt: int | None = Field(default=None, ge=1)
 
     @model_validator(mode="after")
@@ -51,6 +51,10 @@ class WorkerTask(BaseModel):
         if self.result_delivery == "product_direct":
             if self.skill_id != "douyin.category_schema" or self.direct_attempt is None:
                 raise ValueError("invalid direct precheck task")
+        elif self.result_delivery == "operations_direct":
+            if (self.skill_id not in {"douyin.compass_selection", "douyin.merchant_products"}
+                    or self.direct_attempt is None or len(self.local_shops) != 1):
+                raise ValueError("invalid direct operations task")
         elif self.direct_attempt is not None:
             raise ValueError("unexpected direct precheck attempt")
         return self

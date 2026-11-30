@@ -1,5 +1,6 @@
 from functools import lru_cache
 import os
+import re
 from pathlib import Path
 from uuid import UUID
 
@@ -25,6 +26,7 @@ class WorkerSettings(BaseSettings):
     device_token: SecretStr
     # Non-production environments must explicitly supply their own origin.
     product_precheck_origin: AnyHttpUrl | None = None
+    operations_direct_origin: AnyHttpUrl | None = None
     device_display_name: str | None = None
     heartbeat_interval_seconds: float = Field(default=15, ge=1, le=300)
     poll_interval_seconds: float = Field(default=3, ge=0.2, le=60)
@@ -63,6 +65,17 @@ class WorkerSettings(BaseSettings):
         if (value.scheme != "https" or value.username or value.password or value.path not in (None, "", "/")
                 or value.query or value.fragment):
             raise ValueError("product precheck origin must be an HTTPS origin")
+        return value
+
+    @field_validator('operations_direct_origin')
+    @classmethod
+    def validate_operations_origin(cls, value: AnyHttpUrl | None) -> AnyHttpUrl | None:
+        if value is None:
+            return None
+        if (value.scheme != 'https' or value.username or value.password or value.query or value.fragment
+                or value.port not in (None, 443)
+                or re.fullmatch(r'(?:/[A-Za-z0-9_-]+)*/?', value.path or '') is None):
+            raise ValueError('operations origin must be a safe HTTPS service path')
         return value
 
 
