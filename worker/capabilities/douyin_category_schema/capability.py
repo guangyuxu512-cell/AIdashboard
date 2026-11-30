@@ -19,6 +19,7 @@ INPUT_SCHEMA = {"type": "object", "properties": {
     "local_shop_id": {"type": "string"}, "platform_shop_id": {"type": "string"},
     "operation": {"type": "string", "enum": ["schema", "tree", "search", "predict"]},
     "image_url": {"type": "string"},
+    "full_category_tree": {"type": "boolean"},
     "skip_expired_session": {"type": "boolean"}},
     "required": ["category_id", "title", "local_shop_id", "platform_shop_id"],
     "additionalProperties": False}
@@ -432,8 +433,11 @@ async def execute(host, task):
         return _failure(identity, "session", code)
     try:
         signed = await host.sign_precheck(task.task_id, cookie, session.user_agent)
-    except Exception:
-        return _failure(identity, "signer", "SIGNER_UNAVAILABLE")
+    except Exception as error:
+        code = getattr(error, "code", "SIGNER_UNAVAILABLE")
+        if code not in {"SIGNER_AUTH_FAILED", "SIGNER_INPUT_INVALID", "SIGNER_UNCONFIGURED"}:
+            code = "SIGNER_UNAVAILABLE"
+        return _failure(identity, "signer", code)
     try:
         status, payload = (await host.post_schema(signed, cookie, session.user_agent, params)
                            if operation == "schema" else await _post_lookup(host, signed, cookie, session.user_agent, params))

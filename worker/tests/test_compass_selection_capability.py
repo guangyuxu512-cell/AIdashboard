@@ -81,6 +81,30 @@ def test_rank_uses_one_locally_mapped_shop_and_returns_only_business_fields():
     assert 'not-for-output' not in json.dumps(result.result)
 
 
+def test_selection_prefers_nonblocking_shared_signer():
+    host = Host(rank_payload())
+    calls = []
+
+    async def remote(query, user_agent):
+        calls.append((query, user_agent))
+        return 'synthetic-signature'
+
+    host.sign_compass_remote = remote
+    host.sign_compass = lambda *_: pytest.fail('new core must not use local signing')
+    result = asyncio.run(capability.execute(host, task()))
+    assert result.status is ExecutionStatus.SUCCESS and len(calls) == 1
+
+
+def test_signer_outage_does_not_call_platform_or_report_session_expired():
+    from app.client import WorkerApiError
+    host = Host(rank_payload())
+    async def unavailable(*_args):
+        raise WorkerApiError('SIGNER_UNAVAILABLE', '不可用', 503)
+    host.sign_compass_remote = unavailable
+    result = asyncio.run(capability.execute(host, task()))
+    assert result.error_code == 'SIGNER_UNAVAILABLE' and not host.requests
+
+
 def test_categories_return_the_actual_tree_and_basic_requires_the_same_product():
     host = Host({'st': '0', 'data': {'industry_id': 7, 'cate_list': [
         {'cate_id': 7, 'cate_name': '行业', 'children': [{'cate_id': 101, 'cate_name': '父级', 'children': []}]}
