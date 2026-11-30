@@ -48,8 +48,9 @@ def require_precheck_application(
 
 
 def _service(session: Annotated[Session, Depends(get_database_session)],
-             auth: Annotated[ApplicationAuthenticator, Depends(_precheck_authenticator)]) -> WorkerPrecheckService:
-    return WorkerPrecheckService(session, auth)
+             auth: Annotated[ApplicationAuthenticator, Depends(_precheck_authenticator)],
+             settings: Annotated[Settings, Depends(get_settings)]) -> WorkerPrecheckService:
+    return WorkerPrecheckService(session, auth, settings)
 
 
 @application_router.post("/worker-prechecks", status_code=status.HTTP_202_ACCEPTED,

@@ -13,6 +13,7 @@ from pydantic import SecretStr, ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.core.config import Settings, get_settings
 from app.core.exceptions import AppError
 from app.integrations.douyin_signer.client import DouyinSignerClient
 from app.integrations.douyin_signer.pure_client import PureDouyinSigner
@@ -21,6 +22,7 @@ from app.integrations.douyin_signer.schemas import DouyinSignRequest
 from app.modules.devices.models import Device
 from app.modules.sessions.application_auth import ApplicationAuthenticationError, ApplicationAuthenticator, ApplicationPrincipal
 from app.modules.tasks.models import Task
+from app.modules.tasks.exceptions import CentralDispatchRetiredError
 from app.modules.users.models import User
 from app.modules.workers.models import DeviceRuntime, DeviceSkillCapability
 from app.modules.workers.precheck_contract import PRECHECK_KIND, PrecheckDeliveryAcknowledgement, PrecheckSignInput, PrecheckSubmission, PrecheckTerminal, RpaInventoryReport, mapped_shop_id, supports_category_lookup, supports_full_category_tree, supports_schema_hints, supports_schema_unit_rules, validate_terminal_result
@@ -104,9 +106,11 @@ def supports_saved_shop_sessions(version: str) -> bool:
 
 
 class WorkerPrecheckService:
-    def __init__(self, session: Session, authenticator: ApplicationAuthenticator):
+    def __init__(self, session: Session, authenticator: ApplicationAuthenticator,
+                 settings: Settings | None = None):
         self.session = session
         self.authenticator = authenticator
+        self.settings = settings or get_settings()
 
     def _grant(self, principal: ApplicationPrincipal):
         current = self.authenticator.authenticate(principal.grant.client_id, principal.token).grant
@@ -287,6 +291,11 @@ class WorkerPrecheckService:
                 bounded_retry = task.input_json.get("_platform_retry_chain") is True
         elif data.retry is not None:
             raise PrecheckNotFound()
+
+        # Existing idempotent requests above remain readable, but no retry or
+        # new product revision may create a central task after direct cutover.
+        if self.settings.central_task_dispatch_retired:
+            raise CentralDispatchRetiredError()
 
         # Serialize this short selection/insert transaction so concurrent
         # submissions observe each other's latest shop assignment.
