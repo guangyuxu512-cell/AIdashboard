@@ -126,7 +126,7 @@ grep -Fqx 'Production release is already active for this commit; skipping' "$tes
 [[ -f "$active_release/marker" ]]
 [[ ! -e "$active_archive" ]]
 [[ "$(readlink -f "$remote_root/current")" == "$active_release" ]]
-[[ "$(grep -c '^inspect ' "$docker_log")" -eq 3 ]]
+[[ "$(grep -c '^inspect ' "$docker_log")" -eq 2 ]]
 ! grep -q '^unexpected' "$docker_log"
 unset TEST_ACTIVE_SHA
 : > "$docker_log"
