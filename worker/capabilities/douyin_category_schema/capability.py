@@ -185,21 +185,30 @@ def _sku_rules(model):
         def identity(number):
             return type(number) in (int, str) and re.fullmatch(r"[1-9][0-9]{0,29}", str(number)) is not None
 
+        def known_and_active(row, allowed):
+            states = {"disabled": False, "hidden": False, "available": True}
+            return (not set(row).difference(allowed | states.keys())
+                    and all(key not in row or row[key] is expected for key, expected in states.items()))
+
         modules = template.get("value_modules")
-        if (not identity(template.get("template_id")) or not isinstance(template.get("display_name"), str)
+        if (not known_and_active(template, _TEMPLATE)
+                or not identity(template.get("template_id")) or not isinstance(template.get("display_name"), str)
                 or not template["display_name"].strip() or not isinstance(modules, list) or len(modules) != 1
                 or not isinstance(modules[0], dict)):
             return None
         module = modules[0]
         rule, units = module.get("validate_rule"), module.get("unit_options")
-        if (not identity(module.get("module_id")) or module.get("input_type") != "input"
+        # A module's product value is a known input field, but is never projected.
+        if (not known_and_active(module, _MODULE | {"prefix_id", "suffix_id", "extra", "value"})
+                or not identity(module.get("module_id")) or module.get("input_type") != "input"
                 or module.get("value_required") is not True or "unit_linkage" not in module
                 or module["unit_linkage"] not in (None, {}) or module.get("value_options") != []
                 or not isinstance(module.get("prefix"), str) or not isinstance(module.get("suffix"), str)
                 or type(module.get("prefix_id")) is not int or module["prefix_id"] != 0
                 or type(module.get("suffix_id")) is not int or module["suffix_id"] != 0
                 or module.get("extra") != {"unit_rule_type": "不区分单位"}
-                or not isinstance(rule, dict) or "unit_rules" not in rule or rule["unit_rules"] not in (None, [])
+                or not isinstance(rule, dict) or not known_and_active(rule, _VALIDATION | {"time_format"})
+                or "unit_rules" not in rule or rule["unit_rules"] not in (None, [])
                 or rule.get("data_type") not in ("", "int", "float") or rule.get("time_format") != ""
                 or not isinstance(units, list) or not 0 < len(units) <= 100):
             return None
@@ -210,10 +219,9 @@ def _sku_rules(model):
             return None
         ids, labels = set(), set()
         for unit in units:
-            if (not isinstance(unit, dict) or not identity(unit.get("value"))
-                    or not isinstance(unit.get("label"), str) or not unit["label"].strip()
-                    or any(key in unit and unit[key] is not expected
-                           for key, expected in (("disabled", False), ("hidden", False), ("available", True)))):
+            if (not isinstance(unit, dict) or not known_and_active(unit, _UNIT)
+                    or not identity(unit.get("value"))
+                    or not isinstance(unit.get("label"), str) or not unit["label"].strip()):
                 return None
             unit_id, label = str(unit["value"]), unit["label"]
             if unit_id in ids or label in labels:

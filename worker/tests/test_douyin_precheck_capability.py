@@ -241,6 +241,67 @@ def test_sku_measure_unknown_shapes_keep_marker_without_dropping_other_rules(fau
     assert "synthetic-private-product-value" not in repr(rules) and "synthetic-secret" not in repr(rules)
 
 
+@pytest.mark.parametrize("layer", ["template", "module", "validate_rule", "unit"])
+@pytest.mark.parametrize("field,value", [
+    ("future_constraint", {"max": 0}),
+    ("hidden", True), ("disabled", True), ("available", False),
+    ("hidden", None), ("disabled", 0), ("available", "true"),
+])
+def test_sku_measure_unrecognized_fields_and_states_remain_unknown(layer, field, value):
+    spec = deepcopy(_sku_measure_spec())
+    template = spec["items"][1]["additions"]["measure_templates"][0]
+    module = template["value_modules"][0]
+    target = {"template": template, "module": module, "validate_rule": module["validate_rule"],
+              "unit": module["unit_options"][0]}[layer]
+    target[field] = value
+    original = deepcopy(spec)
+
+    rules = capability._sku_rules({"spec_detail": spec})
+
+    assert spec == original
+    assert rules["items"][0]["additions"]["ui_type"] == "multi_select"
+    addition = rules["items"][1]["additions"]
+    assert addition["has_measure_templates"] is True
+    assert "measure_templates" not in addition
+    assert "synthetic-private-product-value" not in repr(rules)
+
+
+@pytest.mark.parametrize("layer", ["template", "module", "validate_rule", "unit"])
+def test_sku_measure_explicit_neutral_states_keep_known_template(layer):
+    spec = _sku_measure_spec()
+    template = spec["items"][1]["additions"]["measure_templates"][0]
+    module = template["value_modules"][0]
+    target = {"template": template, "module": module, "validate_rule": module["validate_rule"],
+              "unit": module["unit_options"][0]}[layer]
+    target.update({"disabled": False, "hidden": False, "available": True})
+
+    addition = capability._sku_rules({"spec_detail": spec})["items"][1]["additions"]
+
+    assert addition["has_measure_templates"] is True
+    assert "measure_templates" in addition
+    assert "synthetic-private-product-value" not in repr(addition)
+
+
+@pytest.mark.parametrize("delivery", ["product", "product_direct"])
+def test_unknown_sku_measure_constraint_stays_unknown_through_delivery(delivery):
+    class UnknownMeasureHost(Host):
+        async def post_schema(self, signed, cookie, user_agent, params):
+            sku = _sku_measure_spec()
+            sku["items"][1]["additions"]["measure_templates"][0]["future_constraint"] = {"max": 0}
+            return 200, {"code": 0, "data": {"model": {
+                "category_properties": {"items": [{"id": "1687", "label": "品牌"}]},
+                "spec_detail": sku}}}
+
+    request = task().model_copy(update={"result_delivery": delivery,
+                                        "direct_attempt": 1 if delivery == "product_direct" else None})
+    result = asyncio.run(capability.execute(UnknownMeasureHost(0), request))
+
+    assert result.status is ExecutionStatus.SUCCESS
+    addition = result.result["sku_rules"]["items"][1]["additions"]
+    assert addition["has_measure_templates"] is True and "measure_templates" not in addition
+    assert "synthetic-private-product-value" not in repr(result) and "synthetic-cookie" not in repr(result)
+
+
 def test_real_generic_type_shape_omits_items_but_exposes_custom_candidates():
     # getSchema category 1000010090 genuinely omitted items; this is an
     # excerpt of category metadata, not a copy of a product or its SKUs.
