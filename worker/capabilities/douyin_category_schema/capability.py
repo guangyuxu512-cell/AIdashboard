@@ -197,10 +197,21 @@ def _sku_rules(model):
         if not isinstance(additions, dict):
             return None
         raw_items = spec.get("items")
-        if "items" not in spec and additions.get("support_diy") is True and isinstance(additions.get("spec_candidate_rules"), list):
-            # A real generic-type schema omits items and explicitly returns
-            # custom type candidates. Null or other unknown shapes stay unknown.
-            raw_items = []
+        if "items" not in spec and additions.get("support_diy") is True:
+            limits = ("spec_limit", "spec_single_limit", "spec_value_limit",
+                      "spec_item_len_limit", "spec_value_len_limit")
+            # Some free-form categories return neither type items nor candidate
+            # types. Recognize that shape only when availability and all limits
+            # are explicit; unknown, hidden and disabled states remain unknown.
+            empty_custom = ("spec_candidate_rules" not in additions
+                            and type(spec.get("value")) is list and not spec["value"]
+                            and type(spec.get("required")) is bool
+                            and spec.get("available") is True and spec.get("hidden") is False
+                            and spec.get("disabled") is False
+                            and ("disable_add" not in additions or additions["disable_add"] is False)
+                            and all(type(additions.get(key)) is int and additions[key] > 0 for key in limits))
+            if isinstance(additions.get("spec_candidate_rules"), list) or empty_custom:
+                raw_items = []
         if not isinstance(raw_items, list) or len(raw_items) > 100:
             return None
         output["additions"] = fields(additions, {"support_diy", "disable_add", "spec_limit", "spec_single_limit",
