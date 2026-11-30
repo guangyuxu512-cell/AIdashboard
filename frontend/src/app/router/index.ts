@@ -64,8 +64,7 @@ const router = createRouter({
     {
       path: scheduleModule.routePath,
       name: scheduleModule.routeName,
-      component: () => import('@/pages/schedules/ScheduleCenterPage.vue'),
-      meta: { moduleCode: scheduleModule.moduleCode, navigationModuleCode: 'task' },
+      redirect: deviceModule.routePath,
     },
     {
       path: settingsModule.routePath,
