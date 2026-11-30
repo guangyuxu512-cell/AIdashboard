@@ -176,6 +176,86 @@ def _sku_rules(model):
             result.append(item)
         return result
 
+    def measure_templates(value):
+        """Project only the observed single numeric module; leave other shapes unknown."""
+        if not isinstance(value, list) or len(value) != 1 or not isinstance(value[0], dict):
+            return None
+        template = value[0]
+
+        def identity(number):
+            return type(number) in (int, str) and re.fullmatch(r"[1-9][0-9]{0,29}", str(number)) is not None
+
+        def known_and_active(row, allowed):
+            states = {"disabled": False, "hidden": False, "available": True}
+            return (not set(row).difference(allowed | states.keys())
+                    and all(key not in row or row[key] is expected for key, expected in states.items()))
+
+        modules = template.get("value_modules")
+        if (not known_and_active(template, _TEMPLATE)
+                or not identity(template.get("template_id")) or not isinstance(template.get("display_name"), str)
+                or not template["display_name"].strip() or not isinstance(modules, list) or len(modules) != 1
+                or not isinstance(modules[0], dict)):
+            return None
+        module = modules[0]
+        rule, units = module.get("validate_rule"), module.get("unit_options")
+        # A module's product value is a known input field, but is never projected.
+        if (not known_and_active(module, _MODULE | {"prefix_id", "suffix_id", "extra", "value"})
+                or not identity(module.get("module_id")) or module.get("input_type") != "input"
+                or module.get("value_required") is not True or "unit_linkage" not in module
+                or module["unit_linkage"] not in (None, {}) or module.get("value_options") != []
+                or not isinstance(module.get("prefix"), str) or not isinstance(module.get("suffix"), str)
+                or type(module.get("prefix_id")) is not int or module["prefix_id"] != 0
+                or type(module.get("suffix_id")) is not int or module["suffix_id"] != 0
+                or module.get("extra") != {"unit_rule_type": "不区分单位"}
+                or not isinstance(rule, dict) or not known_and_active(rule, _VALIDATION | {"time_format"})
+                or "unit_rules" not in rule or rule["unit_rules"] not in (None, [])
+                or rule.get("data_type") not in ("", "int", "float") or rule.get("time_format") != ""
+                or not isinstance(units, list) or not 0 < len(units) <= 100):
+            return None
+        minimum, maximum, precision = rule.get("min"), rule.get("max"), rule.get("precision")
+        if (any(type(v) not in (int, float) or (type(v) is float and not math.isfinite(v))
+                or (type(v) is int and abs(v) > 9007199254740991) for v in (minimum, maximum))
+                or minimum > maximum or type(precision) is not int or not 0 <= precision <= 12):
+            return None
+        ids, labels = set(), set()
+        for unit in units:
+            if (not isinstance(unit, dict) or not known_and_active(unit, _UNIT)
+                    or not identity(unit.get("value"))
+                    or not isinstance(unit.get("label"), str) or not unit["label"].strip()):
+                return None
+            unit_id, label = str(unit["value"]), unit["label"]
+            if unit_id in ids or label in labels:
+                return None
+            ids.add(unit_id)
+            labels.add(label)
+        projected = _project(template, "template")
+        projected_module = projected["value_modules"][0]
+        projected_module["prefix_id"] = module["prefix_id"]
+        projected_module["suffix_id"] = module["suffix_id"]
+        projected_module["extra"] = {"unit_rule_type": module["extra"]["unit_rule_type"]}
+        projected_module["validate_rule"]["time_format"] = rule["time_format"]
+
+        def validate_safe(part):
+            if isinstance(part, dict):
+                for child in part.values():
+                    validate_safe(child)
+            elif isinstance(part, list):
+                for child in part:
+                    validate_safe(child)
+            elif type(part) is float:
+                if not math.isfinite(part):
+                    raise ValueError("invalid sku measure scalar")
+            else:
+                if isinstance(part, str) and re.search(r"\bBearer\s+|\bpdc_[A-Za-z0-9_-]+", part, re.I):
+                    raise ValueError("invalid sku measure scalar")
+                primitive(part)
+
+        try:
+            validate_safe(projected)
+        except (TypeError, ValueError, UnicodeError):
+            return None
+        return [projected]
+
     def item(value, candidate=False):
         result = fields(value, {"required", "available", "hidden", "disabled"} | ({"id"} if candidate else set()))
         raw = value.get("additions")
@@ -185,9 +265,30 @@ def _sku_rules(model):
         if "property_values" in raw:
             addition["property_values"] = options(raw["property_values"])
         if raw.get("measure_templates"):
-            # Exact numeric/unit semantics vary by platform response. The
-            # consumer must keep such fields unknown until supported.
             addition["has_measure_templates"] = True
+            # Unknown enclosing constraints must not be lost before the
+            # downstream product precheck decides whether a measure is valid.
+            spec_keys = {"required", "available", "hidden", "disabled", "value", "additions", "items"}
+            spec_addition_keys = {"support_diy", "disable_add", "spec_limit", "spec_single_limit",
+                                  "spec_value_limit", "spec_item_len_limit", "spec_value_len_limit",
+                                  "spec_candidate_rules", "origin_value"}
+            item_keys = {"id", "required", "available", "hidden", "disabled", "value", "additions"}
+            item_addition_keys = {"cp_id", "name", "support_diy", "support_remark", "ui_type", "is_default",
+                                  "property_values", "measure_templates"}
+
+            def active(row):
+                return (type(row.get("required")) is bool and row.get("available") is True
+                        and row.get("hidden") is False and row.get("disabled") is False)
+
+            understood = (not set(spec).difference(spec_keys)
+                          and not set(spec["additions"]).difference(spec_addition_keys)
+                          and not set(value).difference(item_keys)
+                          and not set(raw).difference(item_addition_keys)
+                          and active(spec) and active(value))
+            projected = (measure_templates(raw["measure_templates"])
+                         if understood and raw.get("ui_type") == "measure" else None)
+            if projected is not None:
+                addition["measure_templates"] = projected
         result["additions"] = addition
         return result
 

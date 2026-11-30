@@ -1,4 +1,5 @@
 import asyncio
+from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 import importlib.util
 import json
@@ -116,6 +117,253 @@ def test_missing_or_malformed_sku_rules_do_not_break_attribute_precheck():
     assert result.status is ExecutionStatus.SUCCESS
     assert result.result["items"][0]["label"] == "品牌"
     assert result.result["sku_rules"] is None
+
+
+def _sku_measure_spec():
+    # Structure observed for category 1000004722; unit IDs and product values
+    # below are synthetic and are not copied from a shop or product.
+    return {"required": True, "available": True, "hidden": False, "disabled": False,
+        "additions": {"support_diy": True}, "items": [
+            {"required": False, "available": True, "hidden": False,
+             "additions": {"cp_id": 1, "name": "颜色分类", "support_diy": True,
+                           "ui_type": "multi_select", "property_values": [
+                               {"cp_id": 1, "cpv_id": 1, "value": "示例颜色", "is_leaf": True}]}},
+            {"required": True, "available": True, "hidden": False, "disabled": False,
+             "additions": {"cp_id": 2, "name": "件数", "support_diy": True, "ui_type": "measure",
+                 "measure_templates": [{"template_id": 609, "display_name": "件数", "value_modules": [{
+                     "module_id": 1318, "input_type": "input", "prefix": "", "suffix": "",
+                     "prefix_id": 0, "suffix_id": 0, "extra": {"unit_rule_type": "不区分单位"},
+                     "value_required": True, "unit_linkage": None, "value_options": [],
+                     "value": "synthetic-private-product-value",
+                     "unit_options": [{"label": name, "value": number} for number, name in
+                                      enumerate(("个", "只", "片", "瓶", "对"), start=1)],
+                     "validate_rule": {"data_type": "", "time_format": "", "min": 1, "max": 1000,
+                                       "precision": 0, "unit_rules": []}}]}]}}]}
+
+
+@pytest.mark.parametrize("delivery", ["product", "product_direct"])
+def test_product_sku_measure_template_preserves_observed_metadata_only(delivery):
+    class MeasureHost(Host):
+        async def post_schema(self, signed, cookie, user_agent, params):
+            return 200, {"code": 0, "data": {"model": {
+                "category_properties": {"items": [{"id": "1687", "label": "品牌"}]},
+                "spec_detail": _sku_measure_spec()}}}
+
+    request = task().model_copy(update={"input": {**task().input, "category_id": "1000004722"},
+                                        "result_delivery": delivery,
+                                        "direct_attempt": 1 if delivery == "product_direct" else None})
+    result = asyncio.run(capability.execute(MeasureHost(0), request))
+    assert result.status is ExecutionStatus.SUCCESS
+    color, measure = result.result["sku_rules"]["items"]
+    assert color["additions"]["ui_type"] == "multi_select"
+    assert color["additions"]["property_values"][0]["value"] == "示例颜色"
+    addition = measure["additions"]
+    assert addition["has_measure_templates"] is True
+    template = addition["measure_templates"][0]
+    assert template["template_id"] == 609
+    module = template["value_modules"][0]
+    assert module["module_id"] == 1318 and module["input_type"] == "input"
+    assert module["prefix_id"] == module["suffix_id"] == 0
+    assert module["extra"] == {"unit_rule_type": "不区分单位"}
+    assert [unit["label"] for unit in module["unit_options"]] == ["个", "只", "片", "瓶", "对"]
+    assert module["validate_rule"] == {"data_type": "", "time_format": "", "min": 1, "max": 1000,
+                                       "precision": 0, "unit_rules": []}
+    assert "synthetic-private-product-value" not in repr(result) and "synthetic-cookie" not in repr(result)
+    central = asyncio.run(capability.execute(MeasureHost(0), task()))
+    assert "sku_rules" not in central.result
+
+
+@pytest.mark.parametrize("fault", [
+    "no_template_id", "empty_name", "no_modules", "two_modules", "bad_module_id", "other_input",
+    "required_missing", "linkage_missing", "linkage_unknown", "option_values", "units_missing",
+    "unit_null", "unit_missing_id", "unit_missing_label", "unit_duplicate_id", "unit_duplicate_label",
+    "unit_hidden", "unit_disabled", "unit_unavailable", "rule_missing", "data_type_null",
+    "min_missing", "max_null", "min_bool", "max_nan", "reversed_bounds", "precision_missing",
+    "precision_bool", "precision_negative", "unit_rules_missing", "unit_rules_complex", "unsafe_hint", "unsafe_unit",
+    "other_ui", "prefix_id_missing", "prefix_id_bool", "prefix_id_nonzero", "suffix_id_missing", "suffix_id_nonzero",
+    "extra_missing", "extra_null", "extra_unknown", "extra_other", "time_format_missing", "time_format_other",
+])
+def test_sku_measure_unknown_shapes_keep_marker_without_dropping_other_rules(fault):
+    spec = deepcopy(_sku_measure_spec())
+    template = spec["items"][1]["additions"]["measure_templates"][0]
+    module = template["value_modules"][0]
+    rule, units = module["validate_rule"], module["unit_options"]
+    if fault == "no_template_id": template.pop("template_id")
+    elif fault == "empty_name": template["display_name"] = ""
+    elif fault == "no_modules": template["value_modules"] = []
+    elif fault == "two_modules": template["value_modules"].append(deepcopy(module))
+    elif fault == "bad_module_id": module["module_id"] = True
+    elif fault == "other_input": module["input_type"] = "enum_diy"
+    elif fault == "required_missing": module.pop("value_required")
+    elif fault == "linkage_missing": module.pop("unit_linkage")
+    elif fault == "linkage_unknown": module["unit_linkage"] = {"unrecognized": True}
+    elif fault == "option_values": module["value_options"] = [{"label": "other"}]
+    elif fault == "units_missing": module.pop("unit_options")
+    elif fault == "unit_null": units[0] = None
+    elif fault == "unit_missing_id": units[0].pop("value")
+    elif fault == "unit_missing_label": units[0].pop("label")
+    elif fault == "unit_duplicate_id": units[1]["value"] = units[0]["value"]
+    elif fault == "unit_duplicate_label": units[1]["label"] = units[0]["label"]
+    elif fault == "unit_hidden": units[0]["hidden"] = True
+    elif fault == "unit_disabled": units[0]["disabled"] = True
+    elif fault == "unit_unavailable": units[0]["available"] = False
+    elif fault == "rule_missing": module.pop("validate_rule")
+    elif fault == "data_type_null": rule["data_type"] = None
+    elif fault == "min_missing": rule.pop("min")
+    elif fault == "max_null": rule["max"] = None
+    elif fault == "min_bool": rule["min"] = True
+    elif fault == "max_nan": rule["max"] = float("nan")
+    elif fault == "reversed_bounds": rule["min"] = 1001
+    elif fault == "precision_missing": rule.pop("precision")
+    elif fault == "precision_bool": rule["precision"] = False
+    elif fault == "precision_negative": rule["precision"] = -1
+    elif fault == "unit_rules_missing": rule.pop("unit_rules")
+    elif fault == "unit_rules_complex": rule["unit_rules"] = [{"unit_id": 1, "min": 1, "max": 10}]
+    elif fault == "unsafe_hint": module["required_tips"] = "cookie=synthetic-secret"
+    elif fault == "unsafe_unit": units[0]["label"] = "Bearer synthetic-secret"
+    elif fault == "other_ui": spec["items"][1]["additions"]["ui_type"] = "multi_value_measure"
+    elif fault == "prefix_id_missing": module.pop("prefix_id")
+    elif fault == "prefix_id_bool": module["prefix_id"] = False
+    elif fault == "prefix_id_nonzero": module["prefix_id"] = 7
+    elif fault == "suffix_id_missing": module.pop("suffix_id")
+    elif fault == "suffix_id_nonzero": module["suffix_id"] = 7
+    elif fault == "extra_missing": module.pop("extra")
+    elif fault == "extra_null": module["extra"] = None
+    elif fault == "extra_unknown": module["extra"] = {"unit_rule_type": "不区分单位", "unknown_rule": True}
+    elif fault == "extra_other": module["extra"] = {"unit_rule_type": "分单位"}
+    elif fault == "time_format_missing": rule.pop("time_format")
+    elif fault == "time_format_other": rule["time_format"] = "HH:mm"
+    rules = capability._sku_rules({"spec_detail": spec})
+    assert rules is not None
+    assert rules["items"][0]["additions"]["ui_type"] == "multi_select"
+    addition = rules["items"][1]["additions"]
+    assert addition["has_measure_templates"] is True and "measure_templates" not in addition
+    assert "synthetic-private-product-value" not in repr(rules) and "synthetic-secret" not in repr(rules)
+
+
+@pytest.mark.parametrize("layer", ["template", "module", "validate_rule", "unit"])
+@pytest.mark.parametrize("field,value", [
+    ("future_constraint", {"max": 0}),
+    ("hidden", True), ("disabled", True), ("available", False),
+    ("hidden", None), ("disabled", 0), ("available", "true"),
+])
+def test_sku_measure_unrecognized_fields_and_states_remain_unknown(layer, field, value):
+    spec = deepcopy(_sku_measure_spec())
+    template = spec["items"][1]["additions"]["measure_templates"][0]
+    module = template["value_modules"][0]
+    target = {"template": template, "module": module, "validate_rule": module["validate_rule"],
+              "unit": module["unit_options"][0]}[layer]
+    target[field] = value
+    original = deepcopy(spec)
+
+    rules = capability._sku_rules({"spec_detail": spec})
+
+    assert spec == original
+    assert rules["items"][0]["additions"]["ui_type"] == "multi_select"
+    addition = rules["items"][1]["additions"]
+    assert addition["has_measure_templates"] is True
+    assert "measure_templates" not in addition
+    assert "synthetic-private-product-value" not in repr(rules)
+
+
+@pytest.mark.parametrize("layer", ["template", "module", "validate_rule", "unit"])
+def test_sku_measure_explicit_neutral_states_keep_known_template(layer):
+    spec = _sku_measure_spec()
+    template = spec["items"][1]["additions"]["measure_templates"][0]
+    module = template["value_modules"][0]
+    target = {"template": template, "module": module, "validate_rule": module["validate_rule"],
+              "unit": module["unit_options"][0]}[layer]
+    target.update({"disabled": False, "hidden": False, "available": True})
+
+    addition = capability._sku_rules({"spec_detail": spec})["items"][1]["additions"]
+
+    assert addition["has_measure_templates"] is True
+    assert "measure_templates" in addition
+    assert "synthetic-private-product-value" not in repr(addition)
+
+
+@pytest.mark.parametrize("delivery", ["product", "product_direct"])
+def test_unknown_sku_measure_constraint_stays_unknown_through_delivery(delivery):
+    class UnknownMeasureHost(Host):
+        async def post_schema(self, signed, cookie, user_agent, params):
+            sku = _sku_measure_spec()
+            sku["items"][1]["additions"]["measure_templates"][0]["future_constraint"] = {"max": 0}
+            return 200, {"code": 0, "data": {"model": {
+                "category_properties": {"items": [{"id": "1687", "label": "品牌"}]},
+                "spec_detail": sku}}}
+
+    request = task().model_copy(update={"result_delivery": delivery,
+                                        "direct_attempt": 1 if delivery == "product_direct" else None})
+    result = asyncio.run(capability.execute(UnknownMeasureHost(0), request))
+
+    assert result.status is ExecutionStatus.SUCCESS
+    addition = result.result["sku_rules"]["items"][1]["additions"]
+    assert addition["has_measure_templates"] is True and "measure_templates" not in addition
+    assert "synthetic-private-product-value" not in repr(result) and "synthetic-cookie" not in repr(result)
+
+
+@pytest.mark.parametrize("layer", ["spec_detail", "spec_additions", "item", "item_additions"])
+def test_unknown_outer_sku_constraint_does_not_expose_measure_template(layer):
+    spec = _sku_measure_spec()
+    field = spec["items"][1]
+    target = {"spec_detail": spec, "spec_additions": spec["additions"],
+              "item": field, "item_additions": field["additions"]}[layer]
+    target["future_constraint"] = {"min": 999}
+    original = deepcopy(spec)
+
+    rules = capability._sku_rules({"spec_detail": spec})
+
+    assert spec == original
+    assert rules["items"][0]["additions"]["ui_type"] == "multi_select"
+    addition = rules["items"][1]["additions"]
+    assert addition["has_measure_templates"] is True and "measure_templates" not in addition
+    assert "synthetic-private-product-value" not in repr(rules)
+
+
+@pytest.mark.parametrize("layer", ["spec_detail", "item"])
+@pytest.mark.parametrize("field,value", [("available", None), ("hidden", None), ("disabled", None)])
+def test_unknown_outer_sku_state_does_not_expose_measure_template(layer, field, value):
+    spec = _sku_measure_spec()
+    target = spec if layer == "spec_detail" else spec["items"][1]
+    target[field] = value
+
+    addition = capability._sku_rules({"spec_detail": spec})["items"][1]["additions"]
+
+    assert addition["has_measure_templates"] is True and "measure_templates" not in addition
+
+
+def test_known_outer_product_values_are_discarded_without_hiding_measure_rules():
+    spec = _sku_measure_spec()
+    spec["value"] = [{"name": "synthetic-private-product-value"}]
+    spec["additions"]["origin_value"] = [{"name": "synthetic-private-product-value"}]
+    spec["items"][1]["id"] = "synthetic-private-product-id"
+    spec["items"][1]["value"] = "synthetic-private-product-value"
+
+    rules = capability._sku_rules({"spec_detail": spec})
+
+    assert "measure_templates" in rules["items"][1]["additions"]
+    assert "synthetic-private-product-value" not in repr(rules)
+    assert "synthetic-private-product-id" not in repr(rules)
+
+
+def test_observed_outer_field_names_with_unresolved_semantics_remain_unknown():
+    # These field names were reported from platform responses; values here are
+    # synthetic. In particular, an action can depend on other form fields.
+    spec = _sku_measure_spec()
+    spec.update({"actions": [{"type": "refetch"}], "id": "synthetic-id", "label": "规格",
+                 "required_tips": ""})
+    spec["additions"].update({"all_spec_pic_required": False, "audit_reason_detail": None,
+                              "enable_preview": True, "enable_template": True, "expand_spec_pic": False,
+                              "has_split": False, "spec_remark_len_limit": 18, "support_sort_spec": True})
+    field = spec["items"][1]
+    field.update({"id": "synthetic-item", "label": "件数", "required_tips": ""})
+    field["additions"]["is_recommend"] = True
+
+    rules = capability._sku_rules({"spec_detail": spec})
+
+    addition = rules["items"][1]["additions"]
+    assert addition["has_measure_templates"] is True and "measure_templates" not in addition
+    assert "synthetic-private-product-value" not in repr(rules)
 
 
 def test_real_generic_type_shape_omits_items_but_exposes_custom_candidates():
