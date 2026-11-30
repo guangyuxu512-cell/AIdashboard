@@ -71,6 +71,8 @@ class Settings(BaseSettings):
     worker_schedule_execution_enabled: bool = False
     # Rollout after Operations owns selection timing. Historical rows remain.
     central_schedules_retired: bool = False
+    # Stop new central dispatch after all consumers have moved to direct queues.
+    central_task_dispatch_retired: bool = False
     operations_schedule_execution_enabled: bool = False
     operations_schedule_origin: str | None = None
     operations_schedule_token: SecretStr | None = None

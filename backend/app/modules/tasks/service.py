@@ -21,6 +21,7 @@ from app.modules.tasks.enums import (
     TaskStatus,
 )
 from app.modules.tasks.exceptions import (
+    CentralDispatchRetiredError,
     TaskAssetInvalidError,
     TaskDeviceDisabledError,
     TaskEventForbiddenError,
@@ -198,6 +199,8 @@ class TaskService:
         created_by_user_id: UUID | None,
         actor: ActorContext | None,
     ) -> Task:
+        if self.settings.central_task_dispatch_retired:
+            raise CentralDispatchRetiredError()
         prepared = self._prepare_creation(
             data,
             require_worker_online=require_worker_online,

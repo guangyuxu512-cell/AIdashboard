@@ -1,6 +1,12 @@
 from app.core.exceptions import AppError
 
 
+class CentralDispatchRetiredError(AppError):
+    code = "CENTRAL_DISPATCH_RETIRED"
+    message = "中控任务派发已停用，请使用对应业务系统的任务接口"
+    status_code = 410
+
+
 class TaskNotFoundError(AppError):
     code = "TASK_NOT_FOUND"
     message = "任务不存在"
