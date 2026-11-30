@@ -91,7 +91,6 @@ const report = {
     "container/runtime/real platform/visual E2E",
     ...(full && suites.includes("backend")
       ? [
-          "backend/tests/test_douyin_signer_runtime.py (opens ports; original CI retains it)",
           "backend/tests/test_notification_webhook_e2e.py (opens ports; original CI retains it)",
         ]
       : []),

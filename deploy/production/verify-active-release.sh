@@ -9,7 +9,7 @@ fi
 
 # Caller holds .deploy.lock. A current symlink alone is not deployment proof:
 # compose up may have been interrupted after current was switched.
-for service in douyin-signer backend frontend; do
+for service in backend frontend; do
     container="control-center-$service-prod"
     expected_image="ecommerce-control-center-$service-prod:$release_sha"
     if ! observed="$(docker inspect --format '{{.Config.Image}}|{{.State.Running}}|{{.State.Paused}}|{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$container" 2>/dev/null)"; then

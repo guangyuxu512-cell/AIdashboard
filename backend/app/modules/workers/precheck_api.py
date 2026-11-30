@@ -4,18 +4,14 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Request, Response, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import ValidationError
-from starlette.concurrency import run_in_threadpool
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
 from app.core.database import get_database_session
-from app.integrations.douyin_signer.client import DouyinSignerClient
-from app.integrations.douyin_signer.pure_client import PureDouyinSigner
 from app.modules.sessions.application_auth import ApplicationAuthenticationError, ApplicationAuthenticator, ApplicationPrincipal, ApplicationTransportError
 from app.modules.workers.auth import get_worker_principal
-from app.modules.workers.precheck_contract import PrecheckDeliveryAcknowledgement, PrecheckSignInput, PrecheckSubmission, PrecheckTerminal, RpaInventoryReport
-from app.modules.workers.precheck_service import PrecheckInvalidResult, PrecheckUnavailable, WorkerPrecheckService, accept_precheck_terminal, acknowledge_product_delivery, product_delivery_context, save_rpa_inventory, sign_current_precheck
+from app.modules.workers.precheck_contract import PrecheckDeliveryAcknowledgement, PrecheckSubmission, PrecheckTerminal, RpaInventoryReport
+from app.modules.workers.precheck_service import PrecheckUnavailable, WorkerPrecheckService, accept_precheck_terminal, acknowledge_product_delivery, product_delivery_context, save_rpa_inventory
 from app.modules.workers.service import WorkerPrincipal
 
 
@@ -131,29 +127,3 @@ def finish_product_delivery(task_id: UUID, data: PrecheckDeliveryAcknowledgement
                             session: Annotated[Session, Depends(get_database_session)]) -> dict:
     task = acknowledge_product_delivery(session, principal.device_id, task_id, data)
     return {"task_id": str(task.task_id), "status": task.status}
-
-
-@worker_router.post("/tasks/{task_id}/precheck-sign", dependencies=[Depends(_enabled)])
-async def sign_precheck(task_id: UUID, request: Request, response: Response,
-                        principal: Annotated[WorkerPrincipal, Depends(get_worker_principal)],
-                        session: Annotated[Session, Depends(get_database_session)],
-                        auth: Annotated[ApplicationAuthenticator, Depends(_precheck_authenticator)],
-                        settings: Annotated[Settings, Depends(get_settings)]) -> dict[str, str]:
-    # The payload is read manually so malformed Cookie input is never echoed
-    # by generic request-validation errors. HTTPS is mandatory even for Worker.
-    if request.url.scheme != "https":
-        raise ApplicationTransportError()
-    body = bytearray()
-    async for chunk in request.stream():
-        body.extend(chunk)
-        if len(body) > 40 * 1024:
-            raise PrecheckInvalidResult()
-    try:
-        data = PrecheckSignInput.model_validate_json(body)
-    except (ValueError, ValidationError):
-        raise PrecheckInvalidResult() from None
-    response.headers["Cache-Control"] = "no-store"
-    response.headers["Pragma"] = "no-cache"
-    signer = PureDouyinSigner() if settings.worker_precheck_pure_signer_enabled else DouyinSignerClient(settings=settings)
-    return await run_in_threadpool(sign_current_precheck, session, auth, signer,
-                                   principal.device_id, task_id, data)

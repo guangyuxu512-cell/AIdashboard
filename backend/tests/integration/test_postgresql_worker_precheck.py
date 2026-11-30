@@ -8,7 +8,6 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
-from pydantic import ValidationError
 
 from app.modules.access.models import Team
 from app.modules.devices.models import Device
@@ -17,10 +16,9 @@ from app.modules.tasks.models import Task
 from app.modules.users.models import User
 from app.modules.workers.models import DeviceRuntime, DeviceSkillCapability, WorkerDeviceCredential
 from app.modules.workers.precheck_contract import PrecheckDeliveryAcknowledgement, PrecheckPlatformRetry, PrecheckSubmission, PrecheckTerminal
-from app.modules.workers.precheck_contract import PrecheckSignInput, RpaInventoryReport, mapped_shop_id
+from app.modules.workers.precheck_contract import RpaInventoryReport, mapped_shop_id
 from app.modules.workers.precheck_models import ApplicationWorkerPrecheck, WorkerRpaShopInventory
-from app.modules.workers.precheck_service import PrecheckConflict, PrecheckInvalidResult, PrecheckNotFound, PrecheckPlatformRetryExhausted, PrecheckUnavailable, WorkerPrecheckService, accept_precheck_terminal, acknowledge_product_delivery, product_delivery_context, save_rpa_inventory, session_snapshot_expired, sign_current_precheck
-from app.integrations.douyin_signer.schemas import DouyinSignResult
+from app.modules.workers.precheck_service import PrecheckConflict, PrecheckInvalidResult, PrecheckNotFound, PrecheckPlatformRetryExhausted, PrecheckUnavailable, WorkerPrecheckService, accept_precheck_terminal, acknowledge_product_delivery, product_delivery_context, save_rpa_inventory, session_snapshot_expired
 
 
 pytestmark = pytest.mark.integration
@@ -492,78 +490,9 @@ def test_lost_result_replay_large_payload_and_revision_fence(ready_precheck):
             accept_precheck_terminal(session, device_id, old_id, data)
 
 
-def test_signer_is_scoped_to_current_device_and_task(ready_precheck):
+@pytest.mark.parametrize("operation", ["tree", "search", "predict"])
+def test_category_operations_require_capability_and_preserve_delivery_context(ready_precheck, operation):
     engine, principal, auth, device_id = ready_precheck
-
-    class Signer:
-        requests = []
-
-        def sign(self, request):
-            self.requests.append(request)
-            return DouyinSignResult(ok=True, a_bogus="synthetic-signature", duration_ms=1)
-
-    signer = Signer()
-    headers = PrecheckSignInput(cookie="session=synthetic-cookie", user_agent="synthetic-agent")
-    with pytest.raises(ValidationError):
-        PrecheckSignInput.model_validate({"cookie": "synthetic-cookie", "user_agent": "test",
-                                          "url": "https://wrong.invalid/path"})
-    with Session(engine) as session:
-        task = WorkerPrecheckService(session, auth).submit(principal, submission())
-        task.status = "running"
-        task.lease_until = datetime.now(UTC) + timedelta(minutes=1)
-        session.commit()
-        with pytest.raises(PrecheckNotFound):
-            sign_current_precheck(session, auth, signer, uuid4(), task.task_id, headers)
-        assert signer.requests == []
-        signed = sign_current_precheck(session, auth, signer, device_id, task.task_id, headers)
-        assert signed["url"].startswith("https://fxg.jinritemai.com/product/tproduct/getSchema?")
-        assert len(signer.requests) == 1
-        assert signer.requests[0].cookie.get_secret_value() == "session=synthetic-cookie"
-        assert "synthetic-cookie" not in str(task.input_json)
-        task.lease_until = datetime.now(UTC) - timedelta(seconds=1)
-        session.commit()
-        with pytest.raises(PrecheckNotFound):
-            sign_current_precheck(session, auth, signer, device_id, task.task_id, headers)
-        assert len(signer.requests) == 1
-
-
-def test_parallel_pure_signing_keeps_each_authorized_session_separate(ready_precheck):
-    from urllib.parse import parse_qs, urlsplit
-    from app.integrations.douyin_signer.pure_client import PureDouyinSigner
-
-    engine, principal, auth, device_id = ready_precheck
-    with Session(engine) as session:
-        task = WorkerPrecheckService(session, auth).submit(principal, submission())
-        task.status = "running"
-        task.lease_until = datetime.now(UTC) + timedelta(minutes=5)
-        session.commit()
-        task_id = task.task_id
-
-    def sign(index):
-        headers = PrecheckSignInput(cookie=f"session=synthetic; msToken=synthetic-{index}",
-                                    user_agent=f"synthetic-agent-{index}")
-        with Session(engine) as session:
-            result = sign_current_precheck(session, auth, PureDouyinSigner(), device_id, task_id, headers)
-        query = parse_qs(urlsplit(result["url"]).query)
-        return query.get("msToken") == [f"synthetic-{index}"] and bool(query.get("a_bogus"))
-
-    with ThreadPoolExecutor(max_workers=75) as pool:
-        assert all(pool.map(sign, range(75)))
-
-
-@pytest.mark.parametrize(("operation", "path", "method"), [
-    ("tree", "/product/tproduct/categoryOptionsN", "GET"),
-    ("search", "/product/tproduct/searchCategoryN", "GET"),
-    ("predict", "/product/tproduct/predictCategoryN", "POST"),
-])
-def test_category_operations_require_updated_capability_and_freeze_the_target(ready_precheck, operation, path, method):
-    engine, principal, auth, device_id = ready_precheck
-
-    class Signer:
-        def sign(self, request):
-            assert request.method == method and path in request.full_url
-            return DouyinSignResult(ok=True, a_bogus="synthetic-signature", duration_ms=1)
-
     request_input = {"category_id": "0", "title": "商品", "operation": operation,
                      "shop_id": str(mapped_shop_id("123"))}
     if operation == "predict":
@@ -576,235 +505,43 @@ def test_category_operations_require_updated_capability_and_freeze_the_target(re
         with pytest.raises(PrecheckUnavailable):
             service.submit(principal, payload)
         session.rollback()
-        capability = session.scalar(select(DeviceSkillCapability).where(DeviceSkillCapability.device_id == device_id,
-                                           DeviceSkillCapability.skill_id == "douyin.category_schema"))
+        capability = session.get(DeviceSkillCapability, (device_id, "douyin.category_schema"))
         capability.skill_version = "2.0.0"
         session.commit()
-        assert [item["shop_id"] for item in service.available_shops(principal)] == [mapped_shop_id("123")]
         task = service.submit(principal, payload)
         assert task.input_json["operation"] == operation and task.input_json["local_shop_id"] == "local-1"
         task.status, task.lease_until = "running", datetime.now(UTC) + timedelta(minutes=1)
         session.commit()
-        signed = sign_current_precheck(session, auth, Signer(), device_id, task.task_id,
-                                      PrecheckSignInput(cookie="session=synthetic", user_agent="synthetic-agent"))
-        assert set(signed) == {"url", "body"} and path in signed["url"]
         context = product_delivery_context(session, auth, device_id, task.task_id, protocol_v2=True, protocol_v3=True)
         assert context["operation"] == operation
 
 
-def test_full_tree_requires_new_capability_without_changing_legacy_tree(ready_precheck):
-    from urllib.parse import parse_qs, urlsplit
-
+@pytest.mark.parametrize(("extra", "flag", "old_version", "new_version"), [
+    ({"operation": "tree", "full_category_tree": True}, "_full_category_tree", "2.0.0", "2.0.1"),
+    ({"require_schema_metadata": True}, "_require_schema_metadata", "2.0.0", "2.0.1"),
+    ({"require_schema_hints": True}, "_require_schema_hints", "2.0.1", "2.0.2"),
+    ({"require_schema_unit_rules": True}, "_require_schema_unit_rules", "2.0.2", "2.0.3"),
+])
+def test_category_scope_requires_compatible_capability(ready_precheck, extra, flag, old_version, new_version):
     engine, principal, auth, device_id = ready_precheck
-
-    class Signer:
-        def sign(self, request):
-            return DouyinSignResult(ok=True, a_bogus="synthetic-signature", duration_ms=1)
-
-    def request(name, full=False):
+    def request(product, **values):
         return PrecheckSubmission.model_validate({"kind": "douyin.category_schema", "delivery": "product",
-            "context": {"product_id": name, "revision": 1, "attempt": 1},
-            "input": {"category_id": "1000005081", "title": "商品", "operation": "tree",
-                      "shop_id": str(mapped_shop_id("123")), **({"full_category_tree": True} if full else {})}})
-
-    def sign(session, task):
-        task.status, task.lease_until = "running", datetime.now(UTC) + timedelta(minutes=1)
-        session.commit()
-        value = sign_current_precheck(session, auth, Signer(), device_id, task.task_id,
-                                      PrecheckSignInput(cookie="session=synthetic", user_agent="synthetic-agent"))
-        return parse_qs(urlsplit(value["url"]).query)["display_all"]
-
+            "context": {"product_id": product, "revision": 1, "attempt": 1},
+            "input": {"category_id": "1000010274", "title": "商品", **values}})
     with Session(engine) as session:
         service = WorkerPrecheckService(session, auth)
         capability = session.get(DeviceSkillCapability, (device_id, "douyin.category_schema"))
-        capability.skill_version = "2.0.0"
+        capability.skill_version = old_version
         session.commit()
         with pytest.raises(PrecheckUnavailable):
-            service.submit(principal, request("full-old", True))
+            service.submit(principal, request("old-incompatible", **extra))
         session.rollback()
-        old = service.submit(principal, request("legacy-old"))
-        assert sign(session, old) == ["0"]
         capability = session.get(DeviceSkillCapability, (device_id, "douyin.category_schema"))
-        capability.skill_version = "2.0.1"
+        capability.skill_version = new_version
         session.commit()
-        current = service.submit(principal, request("full-new", True))
-        assert current.input_json["_full_category_tree"] is True
-        assert sign(session, current) == ["1"]
-        legacy = service.submit(principal, request("legacy-new"))
-        assert sign(session, legacy) == ["0"]
-        capability.skill_version = "2.0.0"
-        session.commit()
-        with pytest.raises(PrecheckUnavailable):
-            sign_current_precheck(session, auth, Signer(), device_id, current.task_id,
-                                  PrecheckSignInput(cookie="session=synthetic", user_agent="synthetic-agent"))
-
-
-def test_schema_metadata_requires_new_capability_without_breaking_legacy_precheck(ready_precheck):
-    engine, principal, auth, device_id = ready_precheck
-
-    class Signer:
-        def sign(self, request):
-            return DouyinSignResult(ok=True, a_bogus="synthetic-signature", duration_ms=1)
-
-    def request(name, enhanced=False):
-        return PrecheckSubmission.model_validate({"kind": "douyin.category_schema", "delivery": "product",
-            "context": {"product_id": name, "revision": 1, "attempt": 1},
-            "input": {"category_id": "1000010274", "title": "商品",
-                      **({"require_schema_metadata": True} if enhanced else {})}})
-
-    with Session(engine) as session:
-        service = WorkerPrecheckService(session, auth)
-        capability = session.get(DeviceSkillCapability, (device_id, "douyin.category_schema"))
-        capability.skill_version = "2.0.0"
-        session.commit()
-        with pytest.raises(PrecheckUnavailable):
-            service.submit(principal, request("schema-old-required", True))
-        session.rollback()
-        legacy = service.submit(principal, request("schema-old-legacy"))
-        legacy.status, legacy.lease_until = "running", datetime.now(UTC) + timedelta(minutes=1)
-        session.commit()
-        signed = sign_current_precheck(session, auth, Signer(), device_id, legacy.task_id,
-                                      PrecheckSignInput(cookie="session=synthetic", user_agent="synthetic-agent"))
-        assert "/product/tproduct/getSchema" in signed["url"]
-        capability = session.get(DeviceSkillCapability, (device_id, "douyin.category_schema"))
-        capability.skill_version = "2.0.1"
-        session.commit()
-        current = service.submit(principal, request("schema-new-required", True))
-        assert current.input_json["_require_schema_metadata"] is True
-        current.status, current.lease_until = "running", datetime.now(UTC) + timedelta(minutes=1)
-        session.commit()
-        signed = sign_current_precheck(session, auth, Signer(), device_id, current.task_id,
-                                      PrecheckSignInput(cookie="session=synthetic", user_agent="synthetic-agent"))
-        assert "/product/tproduct/getSchema" in signed["url"]
-        capability.skill_version = "2.0.0"
-        session.commit()
-        with pytest.raises(PrecheckUnavailable):
-            sign_current_precheck(session, auth, Signer(), device_id, current.task_id,
-                                  PrecheckSignInput(cookie="session=synthetic", user_agent="synthetic-agent"))
-
-
-def test_schema_hints_are_gated_without_changing_existing_requests(ready_precheck):
-    engine, principal, auth, device_id = ready_precheck
-
-    class Signer:
-        calls = 0
-        def sign(self, request):
-            self.calls += 1
-            return DouyinSignResult(ok=True, a_bogus="synthetic-signature", duration_ms=1)
-
-    def request(name, **extra):
-        return PrecheckSubmission.model_validate({"kind": "douyin.category_schema", "delivery": "product",
-            "context": {"product_id": name, "revision": 1, "attempt": 1},
-            "input": {"category_id": "1000010274", "title": "商品", **extra}})
-
-    def sign(session, signer, task):
-        task.status, task.lease_until = "running", datetime.now(UTC) + timedelta(minutes=1)
-        session.commit()
-        return sign_current_precheck(session, auth, signer, device_id, task.task_id,
-                                     PrecheckSignInput(cookie="session=synthetic", user_agent="synthetic-agent"))
-
-    with Session(engine) as session:
-        service, signer = WorkerPrecheckService(session, auth), Signer()
-        capability = session.get(DeviceSkillCapability, (device_id, "douyin.category_schema"))
-        capability.skill_version = "2.0.1"
-        session.commit()
-        legacy = service.submit(principal, request("hints-legacy"))
-        assert "_require_schema_hints" not in legacy.input_json
-        assert service.submit(principal, request("hints-legacy", require_schema_hints=False)).task_id == legacy.task_id
-        with pytest.raises(PrecheckConflict):
-            service.submit(principal, request("hints-legacy", require_schema_hints=True))
-        session.rollback()
-        with pytest.raises(PrecheckUnavailable):
-            service.submit(principal, request("hints-old-worker", require_schema_hints=True))
-        session.rollback()
-        # The existing enhanced schema and full-tree capability remain at 2.0.1.
-        metadata = service.submit(principal, request("hints-old-metadata", require_schema_metadata=True))
-        tree = service.submit(principal, request("hints-old-tree", operation="tree", full_category_tree=True))
-        assert metadata.input_json["_require_schema_metadata"] is True
-        assert tree.input_json["_full_category_tree"] is True
-        assert "/product/tproduct/getSchema" in sign(session, signer, metadata)["url"]
-        assert "/product/tproduct/categoryOptionsN" in sign(session, signer, tree)["url"]
-        capability = session.get(DeviceSkillCapability, (device_id, "douyin.category_schema"))
-        capability.skill_version = "2.0.2"
-        session.commit()
-        upgraded = service.submit(principal, request("hints-new-worker", require_schema_hints=True))
-        assert upgraded.input_json["_require_schema_hints"] is True
-        assert "/product/tproduct/getSchema" in sign(session, signer, upgraded)["url"]
-        signed_calls = signer.calls
-        capability = session.get(DeviceSkillCapability, (device_id, "douyin.category_schema"))
-        assert capability.skill_version == "2.0.2"
-        # Simulate a later report arriving through a different request/session.
-        # Signing must not reuse this session's stale 2.0.2 identity-map entry.
-        with Session(engine) as other:
-            other.get(DeviceSkillCapability, (device_id, "douyin.category_schema")).skill_version = "2.0.1"
-            other.commit()
-        with pytest.raises(PrecheckUnavailable):
-            sign_current_precheck(session, auth, signer, device_id, upgraded.task_id,
-                                  PrecheckSignInput(cookie="session=synthetic", user_agent="synthetic-agent"))
-        assert signer.calls == signed_calls
-        assert capability.skill_version == "2.0.1"
-        # Repeated submissions of an already assigned task remain idempotent;
-        # the signing guard, rather than a replacement task, blocks downgrade.
-        assert service.submit(principal, request("hints-new-worker", require_schema_hints=True)).task_id == upgraded.task_id
-        assert "/product/tproduct/getSchema" in sign(session, signer, legacy)["url"]
-
-
-def test_schema_unit_rules_gate_preserves_legacy_idempotency_and_rechecks_before_signing(ready_precheck):
-    engine, principal, auth, device_id = ready_precheck
-
-    class Signer:
-        calls = 0
-        def sign(self, request):
-            self.calls += 1
-            return DouyinSignResult(ok=True, a_bogus="synthetic-signature", duration_ms=1)
-
-    def request(name, **extra):
-        return PrecheckSubmission.model_validate({"kind": "douyin.category_schema", "delivery": "product",
-            "context": {"product_id": name, "revision": 1, "attempt": 1},
-            "input": {"category_id": "1000009182", "title": "商品", **extra}})
-
-    def sign(session, signer, task):
-        task.status, task.lease_until = "running", datetime.now(UTC) + timedelta(minutes=1)
-        session.commit()
-        return sign_current_precheck(session, auth, signer, device_id, task.task_id,
-                                     PrecheckSignInput(cookie="session=synthetic", user_agent="synthetic-agent"))
-
-    with Session(engine) as session:
-        service, signer = WorkerPrecheckService(session, auth), Signer()
-        capability = session.get(DeviceSkillCapability, (device_id, "douyin.category_schema"))
-        capability.skill_version = "2.0.2"
-        session.commit()
-        legacy = service.submit(principal, request("unit-rules-legacy", require_schema_hints=True))
-        assert "_require_schema_unit_rules" not in legacy.input_json
-        assert service.submit(principal, request("unit-rules-legacy", require_schema_hints=True,
-                                                require_schema_unit_rules=False)).task_id == legacy.task_id
-        with pytest.raises(PrecheckConflict):
-            service.submit(principal, request("unit-rules-legacy", require_schema_hints=True,
-                                              require_schema_unit_rules=True))
-        session.rollback()
-        with pytest.raises(PrecheckUnavailable):
-            service.submit(principal, request("unit-rules-old-worker", require_schema_unit_rules=True))
-        session.rollback()
-        assert "/product/tproduct/getSchema" in sign(session, signer, legacy)["url"]
-        capability = session.get(DeviceSkillCapability, (device_id, "douyin.category_schema"))
-        capability.skill_version = "2.0.3"
-        session.commit()
-        upgraded = service.submit(principal, request("unit-rules-new-worker", require_schema_hints=True,
-                                                      require_schema_unit_rules=True))
-        assert upgraded.input_json["_require_schema_hints"] is True
-        assert upgraded.input_json["_require_schema_unit_rules"] is True
-        assert "/product/tproduct/getSchema" in sign(session, signer, upgraded)["url"]
-        signed_calls = signer.calls
-        with Session(engine) as other:
-            other.get(DeviceSkillCapability, (device_id, "douyin.category_schema")).skill_version = "2.0.2"
-            other.commit()
-        with pytest.raises(PrecheckUnavailable):
-            sign_current_precheck(session, auth, signer, device_id, upgraded.task_id,
-                                  PrecheckSignInput(cookie="session=synthetic", user_agent="synthetic-agent"))
-        assert signer.calls == signed_calls
-        assert service.submit(principal, request("unit-rules-new-worker", require_schema_hints=True,
-                                                 require_schema_unit_rules=True)).task_id == upgraded.task_id
-        assert "/product/tproduct/getSchema" in sign(session, signer, legacy)["url"]
+        accepted = service.submit(principal, request("new-compatible", **extra))
+        assert accepted.input_json[flag] is True
+        assert service.submit(principal, request("new-compatible", **extra)).task_id == accepted.task_id
 
 
 def test_schema_hints_select_only_an_authorized_online_202_worker(ready_precheck):
@@ -1583,202 +1320,3 @@ def test_migration_refuses_to_drop_nonempty_feature_records(ready_precheck, monk
         assert connection.scalar(text("SELECT version_num FROM alembic_version")) == initial_head
         assert connection.scalar(select(WorkerRpaShopInventory.device_id).where(
             WorkerRpaShopInventory.device_id == device_id)) == device_id
-
-
-@pytest.mark.parametrize("pure", [False, True])
-@pytest.mark.parametrize(("delivery_mode", "operation"), [
-    ("central", "schema"), ("product", "schema"), ("product", "tree"),
-    ("product", "search"), ("product", "predict"),
-])
-def test_synthetic_http_chain_uses_signed_capability_and_real_postgres(ready_precheck, tmp_path, monkeypatch, delivery_mode, operation, pure):
-    import asyncio
-    import base64
-    import hashlib
-    import io
-    import json
-    from pathlib import Path
-    import zipfile
-
-    import app
-    import httpx
-    from cryptography.fernet import Fernet
-    from cryptography.hazmat.primitives import serialization
-    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-    from fastapi import FastAPI
-    from app.core.config import Settings, get_settings
-    from app.core.database import get_database_session
-    from app.core.exceptions import install_exception_handlers
-    from app.core.security import SecretCipher, get_secret_cipher
-    from app.modules.tasks.worker_api import router as task_router
-    from app.modules.workers import precheck_api
-    from app.modules.workers.api import router as worker_router
-    from app.modules.workers.auth import get_worker_principal
-    from app.modules.workers.capability_package_api import build_capability_package_router
-    from app.modules.workers.service import WorkerPrincipal
-
-    # Both packages deliberately use the project's `app` name; for this
-    # in-process synthetic test add only the local Worker source path.
-    worker_root = Path(__file__).resolve().parents[3] / "worker"
-    app.__path__.append(str(worker_root / "app"))
-    import app.shared
-    app.shared.__path__.append(str(worker_root / "app/shared"))
-    from app.capability_host import CapabilityHost
-    from app.capability_runtime import CapabilityRuntime
-    from app.capability_updates import CapabilityUpdater
-    from app.client import WorkerApiClient
-    from app.config import WorkerSettings
-    from app.rpa_session_bridge import LocalSession
-    from app.worker import Worker
-
-    engine, principal, auth, device_id = ready_precheck
-    private = Ed25519PrivateKey.generate()
-    public = private.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
-    code = (worker_root / "capabilities/douyin_category_schema/capability.py").read_bytes()
-    buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w") as archive:
-        archive.writestr("capability.py", code)
-    blob = buffer.getvalue()
-    digest = hashlib.sha256(blob).hexdigest()
-    manifest = json.dumps({"schema_version": 1, "sequence": 1, "packages": [{
-        "skill_id": "douyin.category_schema", "version": "2.0.0", "entrypoint": "capability.py",
-        "host_api_version": 1, "sha256": digest, "size": len(blob)}]}, separators=(",", ":")).encode()
-    artifacts = tmp_path / "server-artifacts"
-    (artifacts / "packages").mkdir(parents=True)
-    (artifacts / "manifest.json").write_bytes(manifest)
-    (artifacts / "manifest.sig").write_bytes(private.sign(manifest))
-    (artifacts / "packages" / f"{digest}.zip").write_bytes(blob)
-    application = FastAPI()
-    install_exception_handlers(application)
-    application.include_router(precheck_api.application_router)
-    application.include_router(precheck_api.worker_router)
-    application.include_router(task_router)
-    application.include_router(worker_router)
-    application.include_router(build_capability_package_router(artifacts))
-    settings = Settings(application_worker_precheck_enabled=True, worker_precheck_pure_signer_enabled=pure)
-    application.dependency_overrides[get_settings] = lambda: settings
-    application.dependency_overrides[precheck_api.require_precheck_application] = lambda: principal
-    application.dependency_overrides[precheck_api._precheck_authenticator] = lambda: auth
-    application.dependency_overrides[get_worker_principal] = lambda: WorkerPrincipal(device_id=device_id)
-    application.dependency_overrides[get_secret_cipher] = lambda: SecretCipher(Fernet.generate_key().decode())
-
-    def database():
-        with Session(engine) as session:
-            yield session
-    application.dependency_overrides[get_database_session] = database
-
-    class SyntheticSigner:
-        def __init__(self, **kwargs):
-            pass
-
-        def sign(self, request):
-            assert request.cookie.get_secret_value() == "session=synthetic-cookie"
-            return DouyinSignResult(ok=True, a_bogus="synthetic-signature", duration_ms=1)
-    monkeypatch.setattr(precheck_api, "DouyinSignerClient", SyntheticSigner)
-    platform_calls = []
-    product_calls = []
-    central_clients = []
-    signed_inputs = []
-    if pure:
-        from app.integrations.douyin_signer import pure_algorithm
-        generate = pure_algorithm.generate
-
-        def record_pure_input(query, user_agent, **kwargs):
-            signed_inputs.append((query, user_agent, kwargs["body"]))
-            return generate(query, user_agent, **kwargs)
-
-        monkeypatch.setattr(pure_algorithm, "generate", record_pure_input)
-
-    def platform(request):
-        platform_calls.append(request.url.path)
-        assert request.headers["cookie"] == "session=synthetic-cookie"
-        assert request.url.params.get("a_bogus")
-        if pure:
-            unsigned_url = str(request.url.copy_remove_param("a_bogus"))
-            assert signed_inputs == [(unsigned_url.split("?", 1)[1], request.headers["user-agent"], request.content)]
-        if operation == "schema":
-            data = {"model": {"category_properties": {"items": [
-                {"id": "large", "options": [{"id": index, "name": "选项" * 8} for index in range(2500)]}]}}}
-        elif operation == "tree":
-            data = [{"id": 1, "name": "家居", "parent_cid": 0, "is_leaf": False}]
-        elif operation == "search":
-            data = [{"id": 1, "name": "家居"}]
-        else:
-            data = {"predict_cid": 1, "candidate_category_details": [{"first_cid": 1, "first_cname": "家居"}]}
-        return httpx.Response(200, json={"code": "0", "data": data})
-
-    async def product(request):
-        product_calls.append(request.url.path)
-        payload = json.loads(request.content)
-        if operation == "schema":
-            assert payload["result"]["items"][0]["options"][-1]["id"] == 2499
-        else:
-            assert payload["result"]["operation"] == operation and "data" in payload["result"]
-        task_id = request.url.path.rsplit("/", 1)[-1]
-        context = await central_clients[0].get(f"/api/v1/worker/tasks/{task_id}/precheck-delivery-context",
-                                               headers={"X-Precheck-Protocol": "3"})
-        assert context.status_code == 200 and context.json()["client_id"] == principal.grant.client_id
-        assert context.json()["product_id"] == "product-a" and "result" not in context.json()
-        assert context.json()["operation"] == operation
-        return httpx.Response(200, json={"task_id": task_id, "accepted": True})
-
-    class FakeRpa:
-        async def read_session(self, local_shop_id, platform_shop_id):
-            assert (local_shop_id, platform_shop_id) == ("local-1", "123")
-            return LocalSession(localShopId=local_shop_id, platformShopId=platform_shop_id, platform="douyin",
-                userAgent="synthetic-agent", cookies=[{"name": "session", "value": "synthetic-cookie",
-                                                       "domain": ".jinritemai.com", "path": "/"}])
-
-    class NoopExecutor:
-        def can_claim(self):
-            return True
-
-        async def execute(self, task):
-            raise AssertionError("signed capability should handle the task")
-
-    async def exercise():
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=application), base_url="https://integration.test") as http, \
-                   httpx.AsyncClient(transport=httpx.MockTransport(product), base_url="https://product.test") as product_http:
-            central_clients.append(http)
-            worker_settings = WorkerSettings(server_url="https://integration.test", device_id=device_id,
-                                             device_token="synthetic-device-token", runtime_root=tmp_path / "runtime")
-            client = WorkerApiClient(worker_settings, client=http, product_client=product_http)
-            updater = CapabilityUpdater((tmp_path / "installed-capabilities").resolve(), public, 1)
-            runtime = CapabilityRuntime(updater, CapabilityHost(device_id, client, FakeRpa(), transport=httpx.MockTransport(platform)))
-            worker = Worker(worker_settings, client, NoopExecutor(), capability_runtime=runtime)
-            await worker._refresh_capabilities_if_due()
-            assert runtime.descriptors()[0].skill_id == "douyin.category_schema"
-            await worker._heartbeat_once()
-            request = submission().model_copy(update={"delivery": delivery_mode})
-            if operation != "schema":
-                inputs = {"category_id": "0", "title": "fixture", "operation": operation}
-                if operation == "predict":
-                    inputs["image_url"] = "https://image.test/a.jpg"
-                request = PrecheckSubmission.model_validate({"kind": "douyin.category_schema", "delivery": delivery_mode,
-                    "context": {"product_id": "product-a", "revision": 1, "attempt": 1}, "input": inputs})
-            created = await http.post("/internal/applications/v1/worker-prechecks", json=request.model_dump())
-            assert created.status_code == 202
-            task = await client.claim()
-            assert task is not None and str(task.task_id) == created.json()["task_id"]
-            assert task.result_delivery == delivery_mode and "_result_delivery" not in task.input
-            await worker._execute_task(task)
-            status = await http.get(f"/internal/applications/v1/worker-prechecks/{task.task_id}")
-            assert status.status_code == 200
-            result = status.json()
-            assert result["status"] == "success"
-            if delivery_mode == "central":
-                assert result["result"]["platform_code"] == 0
-                assert result["result"]["items"][0]["options"][-1]["id"] == 2499
-                assert len(status.content) > 64 * 1024 and product_calls == []
-            else:
-                assert set(result["result"]) == {"delivery_sha256"}
-                assert product_calls == [f"/api/v1/worker-precheck-results/{task.task_id}"]
-            assert "synthetic-cookie" not in status.text and "synthetic-signature" not in status.text
-            assert worker.result_outbox.pending() == []
-            assert platform_calls == [{"schema": "/product/tproduct/getSchema", "tree": "/product/tproduct/categoryOptionsN",
-                                       "search": "/product/tproduct/searchCategoryN", "predict": "/product/tproduct/predictCategoryN"}[operation]]
-            assert (await client.claim()) is None
-    try:
-        asyncio.run(exercise())
-    finally:
-        app.__path__.remove(str(worker_root / "app"))
-        app.shared.__path__.remove(str(worker_root / "app/shared"))

@@ -8,24 +8,19 @@ import json
 import re
 from uuid import UUID, uuid4
 
-import httpx
 from pydantic import SecretStr, ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
 from app.core.exceptions import AppError
-from app.integrations.douyin_signer.client import DouyinSignerClient
-from app.integrations.douyin_signer.pure_client import PureDouyinSigner
-from app.integrations.douyin_signer.exceptions import DouyinSignerError
-from app.integrations.douyin_signer.schemas import DouyinSignRequest
 from app.modules.devices.models import Device
 from app.modules.sessions.application_auth import ApplicationAuthenticationError, ApplicationAuthenticator, ApplicationPrincipal
 from app.modules.tasks.models import Task
 from app.modules.tasks.exceptions import CentralDispatchRetiredError
 from app.modules.users.models import User
 from app.modules.workers.models import DeviceRuntime, DeviceSkillCapability
-from app.modules.workers.precheck_contract import PRECHECK_KIND, PrecheckDeliveryAcknowledgement, PrecheckSignInput, PrecheckSubmission, PrecheckTerminal, RpaInventoryReport, mapped_shop_id, supports_category_lookup, supports_full_category_tree, supports_schema_hints, supports_schema_unit_rules, validate_terminal_result
+from app.modules.workers.precheck_contract import PRECHECK_KIND, PrecheckDeliveryAcknowledgement, PrecheckSubmission, PrecheckTerminal, RpaInventoryReport, mapped_shop_id, supports_category_lookup, supports_full_category_tree, supports_schema_hints, supports_schema_unit_rules, validate_terminal_result
 from app.modules.workers.precheck_models import ApplicationWorkerPrecheck, WorkerRpaShopInventory
 from app.modules.workers.session_health import merge_session_observations, worker_session_observation
 
@@ -48,10 +43,6 @@ class PrecheckPlatformRetryExhausted(AppError):
 
 class PrecheckInvalidResult(AppError):
     code, message, status_code = "PRECHECK_RESULT_INVALID", "设备预检结果无效", 422
-
-
-class PrecheckSignerUnavailable(AppError):
-    code, message, status_code = "PRECHECK_SIGNER_UNAVAILABLE", "本次预检签名未完成", 503
 
 
 def _validate_platform_retry(task: Task, terminal_json: SecretStr) -> str:
@@ -667,103 +658,3 @@ def acknowledge_product_delivery(session: Session, device_id: UUID, task_id: UUI
     task.finished_at = datetime.now(UTC)
     session.commit()
     return task
-
-
-def _require_current_category_capability(session: Session, device_id: UUID, *, require_hints: bool = False,
-                                         require_unit_rules: bool = False) -> None:
-    # The hint guarantee is checked again at signing, even if this SQLAlchemy
-    # session has already cached an earlier capability observation.
-    capability = (session.get(DeviceSkillCapability, (device_id, PRECHECK_KIND), populate_existing=True)
-                  if require_hints or require_unit_rules else session.get(DeviceSkillCapability, (device_id, PRECHECK_KIND)))
-    supports = (supports_schema_unit_rules if require_unit_rules else
-                supports_schema_hints if require_hints else supports_full_category_tree)
-    if capability is None or not supports(capability.skill_version):
-        raise PrecheckUnavailable()
-
-
-def _tree_display_all(session: Session, device_id: UUID, task: Task) -> str:
-    """A full-tree request may never silently fall back to a partial tree."""
-    if task.input_json.get("_full_category_tree") is not True:
-        return "0"
-    _require_current_category_capability(session, device_id)
-    return "1"
-
-
-def sign_current_precheck(session: Session, authenticator: ApplicationAuthenticator,
-                          signer: DouyinSignerClient | PureDouyinSigner, device_id: UUID, task_id: UUID,
-                          data: PrecheckSignInput) -> dict[str, str]:
-    """Sign only the frozen category task; no caller-selected host or path."""
-    record = session.scalar(select(ApplicationWorkerPrecheck).where(ApplicationWorkerPrecheck.task_id == task_id))
-    task = session.get(Task, task_id)
-    if (record is None or task is None or task.target_device_id != device_id or task.skill_id != PRECHECK_KIND
-            or task.status != "running" or task.lease_until is None or task.lease_until <= datetime.now(UTC)):
-        raise PrecheckNotFound()
-    grant = authenticator.current_grant(record.client_id)
-    user = session.get(User, grant.authorized_by_user_id)
-    if (not grant.worker_precheck_enabled or user is None or not user.enabled or not user.is_super_account
-            or not WorkerPrecheckService._authorized_shop(grant, device_id,
-                task.input_json["local_shop_id"], task.input_json["platform_shop_id"])):
-        raise PrecheckNotFound()
-    cookie = data.cookie.get_secret_value()
-    pairs = {}
-    for pair in cookie.split(";"):
-        key, separator, value = pair.strip().partition("=")
-        if separator:
-            pairs[key] = value
-    operation = task.input_json.get("operation", "schema")
-    if operation not in {"schema", "tree", "search", "predict"}:
-        raise PrecheckInvalidResult()
-    if operation == "schema" and (task.input_json.get("_require_schema_metadata") is True
-                                   or task.input_json.get("_require_schema_hints") is True
-                                   or task.input_json.get("_require_schema_unit_rules") is True):
-        _require_current_category_capability(session, device_id,
-            require_hints=task.input_json.get("_require_schema_hints") is True,
-            require_unit_rules=task.input_json.get("_require_schema_unit_rules") is True)
-    lid = {"schema": "029388877158", "tree": "197362053948",
-           "search": "165756507732", "predict": "209821032275"}[operation]
-    params = {"appid": "1", "_bid": "ffa_goods", "_lid": lid}
-    if pairs.get("s_v_web_id"):
-        params.update({"verifyFp": pairs["s_v_web_id"], "fp": pairs["s_v_web_id"]})
-    if pairs.get("msToken"):
-        params["msToken"] = pairs["msToken"]
-    if operation == "schema":
-        path, method = "/product/tproduct/getSchema", "POST"
-        payload = {
-            "context": {"feature": {"session_publish_id": "helper_" + uuid4().hex,
-                                     "image_smart_publish_info": "[]"},
-                        "operation_type": "select_normal,normal", "category_id": task.input_json["category_id"], "ability": []},
-            "model": {"pic": {"value": []}, "title": {"value": task.input_json["title"]},
-                      "goods_category_appeal": {"value": False}},
-            "appid": 1, "_bid": "ffa_goods", "_lid": lid,
-        }
-    elif operation == "predict":
-        path, method = "/product/tproduct/predictCategoryN", "POST"
-        payload = {"scene": "predict_by_title_and_img", "pic": [{"url": task.input_json["image_url"]}],
-                   "title": task.input_json["title"], "publish_id": "helper_" + uuid4().hex,
-                   "is_auction_or_mass": False, "appid": 1, "_bid": "ffa_goods", "_lid": "209821037550"}
-    elif operation == "tree":
-        path, method, payload = "/product/tproduct/categoryOptionsN", "GET", None
-        params.update({"cid": task.input_json["category_id"], "display_all": _tree_display_all(session, device_id, task)})
-    else:
-        path, method, payload = "/product/tproduct/searchCategoryN", "GET", None
-        params.update({"key": task.input_json["title"], "search_type": "1"})
-    body = (json.dumps(payload, ensure_ascii=False, separators=(",", ":")) if payload is not None else "")
-    url = httpx.URL("https://fxg.jinritemai.com" + path, params=params)
-    try:
-        for _ in range(2):
-            signed = signer.sign(DouyinSignRequest(
-                host="fxg.jinritemai.com", full_url=str(url), method=method, cookie=SecretStr(cookie),
-                user_agent=data.user_agent, referer="https://fxg.jinritemai.com/ffa/g/create",
-                body=SecretStr(body) if payload is not None else None,
-                ms_token=SecretStr(params["msToken"]) if "msToken" in params else None,
-                aid=4272, page_id=6241,
-            ))
-            generated = signed.ms_token.get_secret_value() if signed.ms_token else None
-            if generated and "msToken" not in params:
-                params["msToken"] = generated
-                url = url.copy_add_param("msToken", generated)
-                continue
-            return {"url": str(url.copy_add_param("a_bogus", signed.a_bogus.get_secret_value())), "body": body}
-    except DouyinSignerError:
-        raise PrecheckSignerUnavailable() from None
-    raise PrecheckSignerUnavailable()
