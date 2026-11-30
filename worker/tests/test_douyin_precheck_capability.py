@@ -128,7 +128,7 @@ def _sku_measure_spec():
              "additions": {"cp_id": 1, "name": "颜色分类", "support_diy": True,
                            "ui_type": "multi_select", "property_values": [
                                {"cp_id": 1, "cpv_id": 1, "value": "示例颜色", "is_leaf": True}]}},
-            {"required": True, "available": True, "hidden": False,
+            {"required": True, "available": True, "hidden": False, "disabled": False,
              "additions": {"cp_id": 2, "name": "件数", "support_diy": True, "ui_type": "measure",
                  "measure_templates": [{"template_id": 609, "display_name": "件数", "value_modules": [{
                      "module_id": 1318, "input_type": "input", "prefix": "", "suffix": "",
@@ -300,6 +300,70 @@ def test_unknown_sku_measure_constraint_stays_unknown_through_delivery(delivery)
     addition = result.result["sku_rules"]["items"][1]["additions"]
     assert addition["has_measure_templates"] is True and "measure_templates" not in addition
     assert "synthetic-private-product-value" not in repr(result) and "synthetic-cookie" not in repr(result)
+
+
+@pytest.mark.parametrize("layer", ["spec_detail", "spec_additions", "item", "item_additions"])
+def test_unknown_outer_sku_constraint_does_not_expose_measure_template(layer):
+    spec = _sku_measure_spec()
+    field = spec["items"][1]
+    target = {"spec_detail": spec, "spec_additions": spec["additions"],
+              "item": field, "item_additions": field["additions"]}[layer]
+    target["future_constraint"] = {"min": 999}
+    original = deepcopy(spec)
+
+    rules = capability._sku_rules({"spec_detail": spec})
+
+    assert spec == original
+    assert rules["items"][0]["additions"]["ui_type"] == "multi_select"
+    addition = rules["items"][1]["additions"]
+    assert addition["has_measure_templates"] is True and "measure_templates" not in addition
+    assert "synthetic-private-product-value" not in repr(rules)
+
+
+@pytest.mark.parametrize("layer", ["spec_detail", "item"])
+@pytest.mark.parametrize("field,value", [("available", None), ("hidden", None), ("disabled", None)])
+def test_unknown_outer_sku_state_does_not_expose_measure_template(layer, field, value):
+    spec = _sku_measure_spec()
+    target = spec if layer == "spec_detail" else spec["items"][1]
+    target[field] = value
+
+    addition = capability._sku_rules({"spec_detail": spec})["items"][1]["additions"]
+
+    assert addition["has_measure_templates"] is True and "measure_templates" not in addition
+
+
+def test_known_outer_product_values_are_discarded_without_hiding_measure_rules():
+    spec = _sku_measure_spec()
+    spec["value"] = [{"name": "synthetic-private-product-value"}]
+    spec["additions"]["origin_value"] = [{"name": "synthetic-private-product-value"}]
+    spec["items"][1]["id"] = "synthetic-private-product-id"
+    spec["items"][1]["value"] = "synthetic-private-product-value"
+
+    rules = capability._sku_rules({"spec_detail": spec})
+
+    assert "measure_templates" in rules["items"][1]["additions"]
+    assert "synthetic-private-product-value" not in repr(rules)
+    assert "synthetic-private-product-id" not in repr(rules)
+
+
+def test_observed_outer_field_names_with_unresolved_semantics_remain_unknown():
+    # These field names were reported from platform responses; values here are
+    # synthetic. In particular, an action can depend on other form fields.
+    spec = _sku_measure_spec()
+    spec.update({"actions": [{"type": "refetch"}], "id": "synthetic-id", "label": "规格",
+                 "required_tips": ""})
+    spec["additions"].update({"all_spec_pic_required": False, "audit_reason_detail": None,
+                              "enable_preview": True, "enable_template": True, "expand_spec_pic": False,
+                              "has_split": False, "spec_remark_len_limit": 18, "support_sort_spec": True})
+    field = spec["items"][1]
+    field.update({"id": "synthetic-item", "label": "件数", "required_tips": ""})
+    field["additions"]["is_recommend"] = True
+
+    rules = capability._sku_rules({"spec_detail": spec})
+
+    addition = rules["items"][1]["additions"]
+    assert addition["has_measure_templates"] is True and "measure_templates" not in addition
+    assert "synthetic-private-product-value" not in repr(rules)
 
 
 def test_real_generic_type_shape_omits_items_but_exposes_custom_candidates():

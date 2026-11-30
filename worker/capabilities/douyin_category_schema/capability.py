@@ -266,7 +266,27 @@ def _sku_rules(model):
             addition["property_values"] = options(raw["property_values"])
         if raw.get("measure_templates"):
             addition["has_measure_templates"] = True
-            projected = measure_templates(raw["measure_templates"]) if raw.get("ui_type") == "measure" else None
+            # Unknown enclosing constraints must not be lost before the
+            # downstream product precheck decides whether a measure is valid.
+            spec_keys = {"required", "available", "hidden", "disabled", "value", "additions", "items"}
+            spec_addition_keys = {"support_diy", "disable_add", "spec_limit", "spec_single_limit",
+                                  "spec_value_limit", "spec_item_len_limit", "spec_value_len_limit",
+                                  "spec_candidate_rules", "origin_value"}
+            item_keys = {"id", "required", "available", "hidden", "disabled", "value", "additions"}
+            item_addition_keys = {"cp_id", "name", "support_diy", "support_remark", "ui_type", "is_default",
+                                  "property_values", "measure_templates"}
+
+            def active(row):
+                return (type(row.get("required")) is bool and row.get("available") is True
+                        and row.get("hidden") is False and row.get("disabled") is False)
+
+            understood = (not set(spec).difference(spec_keys)
+                          and not set(spec["additions"]).difference(spec_addition_keys)
+                          and not set(value).difference(item_keys)
+                          and not set(raw).difference(item_addition_keys)
+                          and active(spec) and active(value))
+            projected = (measure_templates(raw["measure_templates"])
+                         if understood and raw.get("ui_type") == "measure" else None)
             if projected is not None:
                 addition["measure_templates"] = projected
         result["additions"] = addition
