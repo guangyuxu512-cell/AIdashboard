@@ -42,6 +42,15 @@ class Bridge:
         ])
 
 
+class Signer:
+    def __init__(self, calls=None):
+        self.calls = calls if calls is not None else []
+
+    async def sign_raw(self, query, user_agent, **kwargs):
+        self.calls.append((query, user_agent, kwargs))
+        return 'synthetic-signature'
+
+
 def response():
     return {'code': 0, 'total': 1, 'data': [{'product_id': 1234567890123456789, 'name': '示例商品',
         'img': 'https://images.example.test/item.jpg', 'product_url': 'https://fxg.jinritemai.com/item?id=123',
@@ -53,11 +62,9 @@ def response():
     ('forbidden', 'forbidden', 'is_forbidden'), ('draft', 'draft', 'is_drafting'),
 ])
 @pytest.mark.parametrize('delivery', ['operations', 'operations_direct'])
-def test_one_shop_page_is_signed_locally_and_projects_only_safe_fields(monkeypatch, state, tab, flag, delivery):
+def test_one_shop_page_uses_shared_signer_and_projects_only_safe_fields(state, tab, flag, delivery):
     requests, signatures = [], []
-    monkeypatch.setattr('app.capability_host.generate_compass_signature',
-        lambda query, user_agent, **kw: signatures.append((query, user_agent, kw)) or 'synthetic-signature')
-    host = CapabilityHost(uuid4(), None, Bridge(), transport=httpx.MockTransport(
+    host = CapabilityHost(uuid4(), Signer(signatures), Bridge(), transport=httpx.MockTransport(
         lambda request: (requests.append(request), httpx.Response(200, json=response()))[1]))
     result = asyncio.run(capability.execute(host, task(state, delivery=delivery)))
     assert result.status == ExecutionStatus.SUCCESS
@@ -85,12 +92,23 @@ def test_unsafe_urls_and_missing_optional_images_remain_empty():
 
 def test_network_and_unrelated_business_errors_never_claim_expired_session():
     async def execute(payload, status=200):
-        host = CapabilityHost(uuid4(), None, Bridge(), transport=httpx.MockTransport(
+        host = CapabilityHost(uuid4(), Signer(), Bridge(), transport=httpx.MockTransport(
             lambda request: httpx.Response(status, json=payload)))
         return await capability.execute(host, task())
     assert asyncio.run(execute({'code': 1, 'msg': '未登录'}, status=503)).error_code == 'PLATFORM_REQUEST_FAILED'
     assert asyncio.run(execute({'code': 1, 'msg': '系统繁忙'})).error_code == 'PLATFORM_BUSINESS_REJECTED'
     assert asyncio.run(execute({'code': 1, 'msg': '请先登录'})).error_code == 'SHOP_SESSION_EXPIRED'
+
+
+def test_signer_outage_does_not_call_platform_or_report_session_expired():
+    from app.client import WorkerApiError
+    class UnavailableSigner:
+        async def sign_raw(self, *_args, **_kwargs):
+            raise WorkerApiError('SIGNER_UNAVAILABLE', '不可用', 503)
+    host = CapabilityHost(uuid4(), UnavailableSigner(), Bridge(), transport=httpx.MockTransport(
+        lambda _request: pytest.fail('must not call platform before signing')))
+    result = asyncio.run(capability.execute(host, task(delivery='operations_direct')))
+    assert result.error_code == 'SIGNER_UNAVAILABLE'
 
 
 def test_session_and_malformed_input_fail_safely_before_platform_request():
@@ -132,7 +150,7 @@ def test_full_product_data_keeps_business_fields_and_removes_session_material(de
         'relative_url': '//example.test/item?color=red&msToken=do-not-forward',
         'description': 'synthetic-cookie must not leave this computer',
     })
-    host = CapabilityHost(uuid4(), None, Bridge(), transport=httpx.MockTransport(
+    host = CapabilityHost(uuid4(), Signer(), Bridge(), transport=httpx.MockTransport(
         lambda _request: httpx.Response(200, json=payload)))
     result = asyncio.run(capability.execute(host, task(delivery=delivery, include_raw=True, page_size=100)))
     assert result.status == ExecutionStatus.SUCCESS
@@ -151,7 +169,7 @@ def test_full_page_can_exceed_normal_small_skill_result_limit():
         {'product_id': i + 1, 'name': f'商品{i}', 'description': 'a' * 11000}
         for i in range(100)
     ]}
-    host = CapabilityHost(uuid4(), None, Bridge(), transport=httpx.MockTransport(
+    host = CapabilityHost(uuid4(), Signer(), Bridge(), transport=httpx.MockTransport(
         lambda _request: httpx.Response(200, json=payload)))
     result = asyncio.run(capability.execute(host, task(include_raw=True, page_size=100)))
     assert result.status == ExecutionStatus.SUCCESS

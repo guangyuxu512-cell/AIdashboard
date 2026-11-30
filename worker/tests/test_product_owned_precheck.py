@@ -27,8 +27,9 @@ from app.worker import Worker, _DIRECT_PRECHECK_BURST
 def test_direct_task_signs_and_returns_without_central_task_calls(tmp_path):
     device, task_id = uuid4(), uuid4()
     settings = WorkerSettings(server_url="https://central.test", device_id=device,
-        device_token="ccw_" + "x" * 64, product_precheck_origin="https://product.test", runtime_root=tmp_path)
-    seen = []
+        device_token="ccw_" + "x" * 64, product_precheck_origin="https://product.test",
+        signing_service_origin="https://signer.test/signing", runtime_root=tmp_path)
+    seen, sign_requests = [], []
     def product(request):
         seen.append(request.url.path)
         assert request.headers["x-device-id"] == str(device)
@@ -39,20 +40,25 @@ def test_direct_task_signs_and_returns_without_central_task_calls(tmp_path):
                 "local_shops": [{"local_shop_id": "local", "platform": "douyin", "platform_shop_id": "123"}],
                 "assets": [], "result_delivery": "product_direct", "direct_attempt": 1})
         assert request.headers["x-precheck-attempt"] == "1"
-        if request.url.path.endswith("/sign"):
-            body = json.loads(request.content)
-            assert body == {"user_agent": "fixture", "ms_token": "synthetic-ms", "verify_fp": "synthetic-fp"}
-            assert b"private-cookie" not in request.content
-            return httpx.Response(200, json={"url": "https://example.test", "body": "{}"})
         if request.url.path.endswith("/renew"):
             return httpx.Response(200, json={"lease_until": (datetime.now(UTC) + timedelta(minutes=2)).isoformat()})
         return httpx.Response(200, json={"task_id": str(task_id), "accepted": True})
     def central(_):
         raise AssertionError("direct execution must not call a central task endpoint")
+    def signer(request):
+        sign_requests.append(request)
+        body = json.loads(request.content)
+        assert request.url.path == '/signing/v1/sign'
+        assert body['user_agent'] == 'fixture' and body['aid'] == 4272 and body['page_id'] == 6241
+        assert 'synthetic-ms' in body['query'] and 'synthetic-fp' in body['query']
+        assert b'private-cookie' not in request.content
+        assert json.loads(base64.b64decode(body['body_base64']))['context']['category_id'] == '123'
+        return httpx.Response(200, json={'signature': 'synthetic-signature'})
     async def scenario():
         async with httpx.AsyncClient(base_url="https://central.test", transport=httpx.MockTransport(central)) as c, \
-                   httpx.AsyncClient(base_url="https://product.test", transport=httpx.MockTransport(product)) as p:
-            api = WorkerApiClient(settings, client=c, product_client=p)
+                   httpx.AsyncClient(base_url="https://product.test", transport=httpx.MockTransport(product)) as p, \
+                   httpx.AsyncClient(transport=httpx.MockTransport(signer)) as s:
+            api = WorkerApiClient(settings, client=c, product_client=p, signing_client=s)
             task = await api.claim_product_direct()
             assert task.task_id == task_id and task.direct_attempt == 1
             await api.sign_precheck(task_id, cookie="other=private-cookie; msToken=synthetic-ms; s_v_web_id=synthetic-fp",
@@ -61,7 +67,7 @@ def test_direct_task_signs_and_returns_without_central_task_calls(tmp_path):
             await api.deliver_product_direct(task_id, attempt=1, status="success", result={"ok": True},
                                              error_code=None, error_message=None)
     asyncio.run(scenario())
-    assert len(seen) == 4
+    assert len(seen) == 3 and len(sign_requests) == 1
 
 
 def test_direct_result_survives_product_outage_and_is_replayed_without_central(tmp_path):
@@ -109,7 +115,8 @@ def test_signed_category_capability_executes_and_returns_directly(tmp_path):
     device, task_id = uuid4(), uuid4()
     token = "ccw_" + "x" * 64
     settings = WorkerSettings(server_url="https://central.test", device_id=device, device_token=token,
-                              product_precheck_origin="https://product.test", runtime_root=tmp_path)
+                              product_precheck_origin="https://product.test",
+                              signing_service_origin="https://signer.test/signing", runtime_root=tmp_path)
     source = (Path(__file__).resolve().parents[1] / "capabilities/douyin_category_schema/capability.py").read_bytes()
     archive = io.BytesIO()
     with zipfile.ZipFile(archive, "w") as package:
@@ -146,25 +153,29 @@ def test_signed_category_capability_executes_and_returns_directly(tmp_path):
                 "lease_until": (datetime.now(UTC) + timedelta(minutes=2)).isoformat(),
                 "local_shops": [{"local_shop_id": "local", "platform": "douyin", "platform_shop_id": "shop"}],
                 "assets": [], "result_delivery": "product_direct", "direct_attempt": 1})
-        if request.url.path.endswith("/sign"):
-            assert json.loads(request.content) == {"user_agent": "synthetic-agent", "ms_token": "synthetic-ms"}
-            body = {"context": {"category_id": "123"}, "model": {"title": {"value": "fixture"}}}
-            return httpx.Response(200, json={"url": "https://fxg.jinritemai.com/product/tproduct/getSchema?appid=1&a_bogus=synthetic",
-                                            "body": json.dumps(body)})
         assert request.url.path.endswith("/result")
         results.append(json.loads(request.content))
         return httpx.Response(200, json={"task_id": str(task_id), "accepted": True})
     def platform(request):
         assert "synthetic-private-cookie" in request.headers["cookie"]
+        assert request.url.params['a_bogus'] == 'synthetic'
+        assert json.loads(request.content)['context']['category_id'] == '123'
         return httpx.Response(200, json={"code": 0, "data": {"model": {"category_properties": {"items": []},
             "spec_detail": {"additions": {}, "items": [{"required": True, "additions": {
                 "cp_id": 4704, "name": "尺码大小", "ui_type": "cascader_multi_select", "property_values": [
                     {"cp_id": 4704, "cpv_id": 38314, "value": "均码", "is_leaf": True}]}}]}}}})
 
+    def signer(request):
+        body = json.loads(request.content)
+        assert body['user_agent'] == 'synthetic-agent' and 'synthetic-ms' in body['query']
+        assert b'synthetic-private-cookie' not in request.content
+        return httpx.Response(200, json={'signature': 'synthetic'})
+
     async def scenario():
         async with httpx.AsyncClient(base_url="https://central.test", transport=httpx.MockTransport(central)) as c, \
-                   httpx.AsyncClient(base_url="https://product.test", transport=httpx.MockTransport(product)) as p:
-            api = WorkerApiClient(settings, client=c, product_client=p)
+                   httpx.AsyncClient(base_url="https://product.test", transport=httpx.MockTransport(product)) as p, \
+                   httpx.AsyncClient(transport=httpx.MockTransport(signer)) as s:
+            api = WorkerApiClient(settings, client=c, product_client=p, signing_client=s)
             updater = CapabilityUpdater((tmp_path / "capabilities").resolve(), public, 1)
             runtime = CapabilityRuntime(updater, CapabilityHost(device, api, Rpa(), transport=httpx.MockTransport(platform)))
             assert await updater.sync_when_idle(Issuer(), idle=True, validate_entry=runtime.validate_entry)
@@ -177,8 +188,7 @@ def test_signed_category_capability_executes_and_returns_directly(tmp_path):
     assert len(results) == 1 and results[0]["status"] == "success"
     assert results[0]["result"]["category_id"] == "123"
     assert results[0]["result"]["sku_rules"]["items"][0]["additions"]["property_values"][0]["cpv_id"] == 38314
-    assert calls == ["/api/v1/direct-precheck-worker/claim", f"/api/v1/direct-precheck-worker/{task_id}/sign",
-                     f"/api/v1/direct-precheck-worker/{task_id}/result"]
+    assert calls == ["/api/v1/direct-precheck-worker/claim", f"/api/v1/direct-precheck-worker/{task_id}/result"]
 
 
 def test_pending_direct_result_prevents_new_direct_claims(tmp_path):

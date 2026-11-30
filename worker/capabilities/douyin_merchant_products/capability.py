@@ -154,8 +154,12 @@ async def _run(host, task, params):
     try:
         http_status, payload = await host.read_merchant_product_page(
             session, state=params.state, page=params.page, page_size=params.page_size)
-    except Exception:
-        raise SkillExecutionError('PLATFORM_REQUEST_FAILED', '抖店商品读取未完成', retryable=True) from None
+    except Exception as error:
+        code = getattr(error, 'code', 'PLATFORM_REQUEST_FAILED')
+        if code not in {'SIGNER_UNAVAILABLE', 'SIGNER_AUTH_FAILED', 'SIGNER_INPUT_INVALID', 'SIGNER_UNCONFIGURED'}:
+            code = 'PLATFORM_REQUEST_FAILED'
+        raise SkillExecutionError(code, '抖店商品读取未完成',
+                                  retryable=code in {'SIGNER_UNAVAILABLE', 'PLATFORM_REQUEST_FAILED'}) from None
     if not isinstance(payload, dict):
         raise SkillExecutionError('PLATFORM_RESPONSE_INVALID', '抖店商品返回格式无效')
     code = payload.get('code')
