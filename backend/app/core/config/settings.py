@@ -69,6 +69,8 @@ class Settings(BaseSettings):
     )
     task_event_retention_batch_size: int = Field(default=100, ge=1, le=1000)
     worker_schedule_execution_enabled: bool = False
+    # Rollout after Operations owns selection timing. Historical rows remain.
+    central_schedules_retired: bool = False
     operations_schedule_execution_enabled: bool = False
     operations_schedule_origin: str | None = None
     operations_schedule_token: SecretStr | None = None

@@ -160,7 +160,7 @@ export const MODULE_REGISTRY = [
   {
     moduleCode: 'task',
     accessModuleCode: null,
-    moduleName: '任务与定时',
+    moduleName: '任务状态',
     navigationGroup: 'management',
     navigationParent: 'automation',
     routeName: 'tasks',
@@ -179,7 +179,7 @@ export const MODULE_REGISTRY = [
     routeName: 'schedules',
     routePath: '/schedules',
     icon: CalendarClock,
-    enabled: true,
+    enabled: false,
     navigationVisible: false,
     permissionCode: null,
     order: 33,
@@ -238,12 +238,8 @@ export function getNavigationModules(
           module.navigationGroup !== 'development') &&
         (module.navigationGroup === 'development' ||
           options.allowedModuleCodes == null ||
-          options.allowedModuleCodes.has(getModuleAccessCode(module)) ||
-          (module.moduleCode === 'task' && options.allowedModuleCodes.has('schedule'))),
+          options.allowedModuleCodes.has(getModuleAccessCode(module))),
     )
-    .map((module) => module.moduleCode === 'task' && options.allowedModuleCodes &&
-      !options.allowedModuleCodes.has('task') && options.allowedModuleCodes.has('schedule')
-      ? { ...module, routePath: '/schedules' } : module)
     .sort((left, right) => left.order - right.order)
 }
 
