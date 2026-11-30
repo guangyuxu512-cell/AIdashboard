@@ -35,7 +35,7 @@ class TerminalDelivery(BaseModel):
     version: Literal[1] = 1
     task_id: UUID
     skill_id: str
-    result_delivery: Literal["central", "product", "product_direct", "operations"] = "central"
+    result_delivery: Literal["central", "product", "product_direct", "operations", "operations_direct"] = "central"
     direct_attempt: int | None = None
     status: Literal["success", "failed"]
     result: dict[str, Any] | None = None
@@ -57,6 +57,10 @@ class TerminalDelivery(BaseModel):
         if self.result_delivery == "product_direct":
             if self.skill_id != "douyin.category_schema" or type(self.direct_attempt) is not int or self.direct_attempt < 1:
                 raise ValueError("invalid direct precheck delivery")
+        elif self.result_delivery == "operations_direct":
+            if (self.skill_id not in {"douyin.compass_selection", "douyin.merchant_products"}
+                    or type(self.direct_attempt) is not int or self.direct_attempt < 1):
+                raise ValueError("invalid direct operations delivery")
         elif self.direct_attempt is not None:
             raise ValueError("unexpected direct precheck attempt")
         _reject_sensitive_keys(self.result)

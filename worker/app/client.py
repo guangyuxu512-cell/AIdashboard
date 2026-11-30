@@ -46,11 +46,13 @@ class WorkerApiClient:
         client: httpx.AsyncClient | None = None,
         product_client: httpx.AsyncClient | None = None,
         operations_client: httpx.AsyncClient | None = None,
+        operations_direct_client: httpx.AsyncClient | None = None,
     ) -> None:
         self.settings = settings
         self._inventory_health_retry_at = 0.0
         self._inventory_supported_level = 2
         self._direct_attempts: dict[UUID, int] = {}
+        self._operations_direct_attempts: dict[UUID, int] = {}
         self._owns_client = client is None
         self.client = client or httpx.AsyncClient(
             base_url=str(settings.server_url).rstrip("/"),
@@ -64,6 +66,17 @@ class WorkerApiClient:
         )
         self._owns_product_client = product_client is None
         self.operations_client = operations_client
+        operations_origin = str(settings.operations_direct_origin).rstrip('/') if settings.operations_direct_origin else None
+        if operations_origin is None and str(settings.server_url).rstrip('/') in {
+            'https://119.29.188.118', 'https://center.mysiyuai.top',
+        }:
+            operations_origin = 'https://center.mysiyuai.top/operations'
+        self._operations_direct_origin = operations_origin
+        self._owns_operations_direct_client = operations_direct_client is None
+        self.operations_direct_client = operations_direct_client
+        if self.operations_direct_client is None and operations_origin is not None:
+            self.operations_direct_client = httpx.AsyncClient(
+                timeout=settings.request_timeout_seconds, follow_redirects=False, trust_env=False)
         product_origin = str(settings.product_precheck_origin).rstrip("/") if settings.product_precheck_origin else None
         if product_origin is None and str(settings.server_url).rstrip("/") in {
             "https://119.29.188.118",  # Existing installations keep their stored address.
@@ -83,6 +96,8 @@ class WorkerApiClient:
             await self.client.aclose()
         if self._owns_product_client and self.product_client is not None:
             await self.product_client.aclose()
+        if self._owns_operations_direct_client and self.operations_direct_client is not None:
+            await self.operations_direct_client.aclose()
 
     async def heartbeat(
         self,
@@ -142,6 +157,37 @@ class WorkerApiClient:
 
     def release_direct_task(self, task_id: UUID) -> None:
         self._direct_attempts.pop(task_id, None)
+
+    def _operations_headers(self, attempt: int | None = None) -> dict[str, str]:
+        headers = {'Authorization': f'Bearer {self.settings.device_token.get_secret_value()}',
+                   'X-Device-ID': str(self.settings.device_id)}
+        if attempt is not None:
+            headers['X-Operations-Attempt'] = str(attempt)
+        return headers
+
+    async def claim_operations_direct(self) -> WorkerTask | None:
+        if self.operations_direct_client is None or self._operations_direct_origin is None:
+            return None
+        response = await self.operations_direct_client.post(
+            self._operations_direct_origin + '/internal/worker/v1/direct/claim',
+            headers=self._operations_headers(), follow_redirects=False)
+        if response.status_code in (204, 404):
+            return None
+        self._raise_for_error(response)
+        task = WorkerTask.model_validate(response.json())
+        valid_operation = ((task.skill_id == 'douyin.compass_selection'
+                            and task.input.get('operation') in {'categories', 'rank', 'basic'})
+                           or (task.skill_id == 'douyin.merchant_products'
+                               and task.input.get('operation') == 'list'))
+        if (task.result_delivery != 'operations_direct' or task.direct_attempt is None
+                or len(task.local_shops) != 1 or task.local_shops[0].platform != 'douyin'
+                or not task.local_shops[0].platform_shop_id or not valid_operation):
+            raise WorkerApiError('OPERATIONS_DIRECT_CLAIM_INVALID', '运营中心任务无效', 0)
+        self._operations_direct_attempts[task.task_id] = task.direct_attempt
+        return task
+
+    def release_operations_direct_task(self, task_id: UUID) -> None:
+        self._operations_direct_attempts.pop(task_id, None)
 
     async def claim_parallel(self, kind: str) -> WorkerTask | None:
         if kind not in {'precheck', 'basic', 'selection'}:
@@ -311,6 +357,15 @@ class WorkerApiClient:
                 headers=self._direct_headers(direct_attempt), follow_redirects=False)
             self._raise_for_error(response)
             return
+        operations_attempt = self._operations_direct_attempts.get(task_id)
+        if operations_attempt is not None:
+            if self.operations_direct_client is None or self._operations_direct_origin is None:
+                raise WorkerApiError('OPERATIONS_DIRECT_UNCONFIGURED', '运营中心直连未配置', 0)
+            response = await self.operations_direct_client.post(
+                self._operations_direct_origin + f'/internal/worker/v1/direct/{task_id}/renew',
+                headers=self._operations_headers(operations_attempt), follow_redirects=False)
+            self._raise_for_error(response)
+            return
         response = await self.client.post(
             f"/api/v1/worker/tasks/{task_id}/renew",
         )
@@ -423,6 +478,26 @@ class WorkerApiClient:
                 or receipt.get('accepted') is not True or receipt.get('payload_sha256') != digest):
             raise WorkerApiError('SELECTION_DELIVERY_INVALID', '运营中心回执无效', 0)
         return digest
+
+    async def deliver_operations_direct(self, task_id: UUID, *, attempt: int, status: str,
+            result: dict[str, Any] | None, error_code: str | None, error_message: str | None) -> None:
+        if self.operations_direct_client is None or self._operations_direct_origin is None:
+            raise WorkerApiError('OPERATIONS_DIRECT_UNCONFIGURED', '运营中心直连未配置', 0)
+        payload = _selection_terminal_payload(status=status, result=result, error_code=error_code,
+                                              error_message=error_message)
+        digest = hashlib.sha256(payload).hexdigest()
+        response = await self.operations_direct_client.post(
+            self._operations_direct_origin + f'/internal/worker/v1/direct/{task_id}/result',
+            content=payload, headers={**self._operations_headers(attempt), 'Content-Type': 'application/json'},
+            follow_redirects=False)
+        self._raise_for_error(response)
+        try:
+            receipt = response.json()
+        except ValueError:
+            raise WorkerApiError('OPERATIONS_DIRECT_RECEIPT_INVALID', '运营中心回执无效', 0) from None
+        if (not isinstance(receipt, dict) or receipt.get('task_id') != str(task_id)
+                or receipt.get('accepted') is not True or receipt.get('payload_sha256') != digest):
+            raise WorkerApiError('OPERATIONS_DIRECT_RECEIPT_INVALID', '运营中心回执无效', 0)
 
     async def acknowledge_operations_selection(self, task_id: UUID, *, status: str,
                                                payload_sha256: str, error_code: str | None) -> None:

@@ -161,6 +161,8 @@ class Worker:
         self.merchant_outbox = ResultOutbox(settings.runtime_root / "result-outbox-merchant-v1")
         # Keep direct-product receipts separate from versions that cannot read them.
         self.direct_precheck_outbox = ResultOutbox(settings.runtime_root / "result-outbox-product-direct-v1")
+        # Older releases cannot deserialize this new delivery contract.
+        self.operations_direct_outbox = ResultOutbox(settings.runtime_root / "result-outbox-operations-direct-v1")
         self.started_at = datetime.now(UTC)
         self.worker_version = WORKER_VERSION
         self._skill_snapshot_synced = False
@@ -218,8 +220,8 @@ class Worker:
                         # durable outbox is preserved across tasks and updates.
                         try:
                             pending = (self.result_outbox.pending() + self.merchant_outbox.pending()
-                                       + self.direct_precheck_outbox.pending())
-                            only_operations = bool(pending) and all(item.result_delivery in {'operations', 'product_direct'} for item in pending)
+                                       + self.direct_precheck_outbox.pending() + self.operations_direct_outbox.pending())
+                            only_operations = bool(pending) and all(item.result_delivery in {'operations', 'product_direct', 'operations_direct'} for item in pending)
                         except OutboxError:
                             only_operations = False
                         if not only_operations:
@@ -231,7 +233,8 @@ class Worker:
                     if self._rpa_update_draining:
                         if (not self._active_task_ids and not self._refresh_done
                                 and (self._shop_refresh_task is None or self._shop_refresh_task.done())
-                                and not self._base_handoff_in_progress and not self._direct_results_pending()):
+                                and not self._base_handoff_in_progress and not self._direct_results_pending()
+                                and not self._operations_direct_results_pending()):
                             self._rpa_update_drain.acknowledge(drain_nonce)
                         if prechecks or selections:
                             await self._wait_for_prechecks_or_stop(prechecks | selections, stop_event)
@@ -263,8 +266,10 @@ class Worker:
                         self._direct_precheck_burst = 0
                         if task is None:
                             task = await self._claim_product_direct()
+                        if task is None:
+                            task = await self._claim_operations_direct()
                     if task is not None:
-                        if task.result_delivery == "product_direct" and self.event_reporter is not None:
+                        if task.result_delivery in {"product_direct", "operations_direct"} and self.event_reporter is not None:
                             self.event_reporter.buffer.set_local_only(task.task_id, True)
                         self._active_task_ids.add(task.task_id)
                         self._active_health_scopes[task.task_id] = _health_task_scope(task)
@@ -275,8 +280,10 @@ class Worker:
                             self._active_health_scopes.pop(task.task_id, None)
                             if task.result_delivery == "product_direct":
                                 self.client.release_direct_task(task.task_id)
-                                if self.event_reporter is not None:
-                                    self.event_reporter.buffer.set_local_only(task.task_id, False)
+                            elif task.result_delivery == "operations_direct":
+                                self.client.release_operations_direct_task(task.task_id)
+                            if task.result_delivery in {"product_direct", "operations_direct"} and self.event_reporter is not None:
+                                self.event_reporter.buffer.set_local_only(task.task_id, False)
                             raise
                         if task.skill_id == _PRECHECK_KIND:
                             prechecks.add(asyncio.create_task(self._execute_claimed_task(task)))
@@ -342,6 +349,11 @@ class Worker:
                 if task is not None:
                     self._next_parallel_kind = 'selection'
                     return task
+            else:
+                task = await self._claim_operations_direct()
+                if task is not None:
+                    self._next_parallel_kind = 'precheck'
+                    return task
             method = getattr(self.client, 'claim_parallel', None)
             task = await method(kind) if method is not None else None
             # An old Backend does not know the new route. Its old precheck-only
@@ -359,6 +371,24 @@ class Worker:
             return bool(self.direct_precheck_outbox.pending())
         except OutboxError:
             return True
+
+    def _operations_direct_results_pending(self) -> bool:
+        try:
+            return bool(self.operations_direct_outbox.pending())
+        except OutboxError:
+            return True
+
+    async def _claim_operations_direct(self) -> WorkerTask | None:
+        if self._operations_direct_results_pending():
+            return None
+        method = getattr(self.client, 'claim_operations_direct', None)
+        if method is None:
+            return None
+        try:
+            return await method()
+        except (WorkerApiError, httpx.HTTPError, OSError, ValueError, TypeError):
+            # Operations outages cannot prevent product prechecks.
+            return None
 
     async def _claim_product_direct(self) -> WorkerTask | None:
         if self._direct_precheck_burst >= _DIRECT_PRECHECK_BURST or self._direct_results_pending():
@@ -1157,6 +1187,12 @@ class Worker:
                     release(task.task_id)
                 if self.event_reporter is not None:
                     self.event_reporter.buffer.set_local_only(task.task_id, False)
+            elif task.result_delivery == "operations_direct":
+                release = getattr(self.client, 'release_operations_direct_task', None)
+                if release is not None:
+                    release(task.task_id)
+                if self.event_reporter is not None:
+                    self.event_reporter.buffer.set_local_only(task.task_id, False)
             self._active_task_ids.discard(task.task_id)
             self._active_health_scopes.pop(task.task_id, None)
             if self._session_rechecks or self._pending_shop_refresh:
@@ -1193,6 +1229,7 @@ class Worker:
     async def _update_base_if_idle(self) -> bool:
         if (self.base_updater is None or self._active_task_ids or self._refresh_done
                 or self._direct_results_pending()
+                or self._operations_direct_results_pending()
                 or (self._shop_refresh_task is not None and not self._shop_refresh_task.done())):
             return False
         now = asyncio.get_running_loop().time()
@@ -1207,7 +1244,7 @@ class Worker:
             release = await self.base_updater.stage_when_idle(self.client, idle=True)
             if release is None:
                 return False
-            if (self._active_task_ids or self._refresh_done or
+            if (self._active_task_ids or self._refresh_done or self._operations_direct_results_pending() or
                     (self._shop_refresh_task is not None and not self._shop_refresh_task.done())):
                 return False
             from app.base_update_handoff import start_handoff
@@ -1328,6 +1365,7 @@ class Worker:
             # Once execution has returned, make its result durable before any
             # event flush, inventory report or completion network operation.
             outbox = (self.direct_precheck_outbox if delivery.result_delivery == "product_direct" else
+                      self.operations_direct_outbox if delivery.result_delivery == "operations_direct" else
                       self.merchant_outbox if delivery.skill_id == _MERCHANT_KIND else self.result_outbox)
             outbox.store(delivery)
             terminal_persisted = True
@@ -1389,12 +1427,14 @@ class Worker:
         try:
             pending = ([(self.result_outbox, item) for item in self.result_outbox.pending()]
                        + [(self.merchant_outbox, item) for item in self.merchant_outbox.pending()]
-                       + [(self.direct_precheck_outbox, item) for item in self.direct_precheck_outbox.pending()])
+                       + [(self.direct_precheck_outbox, item) for item in self.direct_precheck_outbox.pending()]
+                       + [(self.operations_direct_outbox, item) for item in self.operations_direct_outbox.pending()])
         except OutboxError:
             logger.error("Worker terminal outbox requires local attention")
             return False
         operations_pending = False
         direct_pending = False
+        operations_direct_pending = False
         for outbox, delivery in pending:
             try:
                 if delivery.skill_id.startswith("yingdao."):
@@ -1423,6 +1463,10 @@ class Worker:
                             result=delivery.result, error_code=delivery.error_code,
                             error_message=delivery.error_message,
                         )
+                elif delivery.result_delivery == 'operations_direct':
+                    await self.client.deliver_operations_direct(
+                        delivery.task_id, attempt=delivery.direct_attempt, status=delivery.status,
+                        result=delivery.result, error_code=delivery.error_code, error_message=delivery.error_message)
                 elif delivery.skill_id in {'douyin.compass_selection', 'douyin.merchant_products'} and delivery.result_delivery == 'operations':
                     kwargs = {'status': delivery.status, 'result': delivery.result,
                               'error_code': delivery.error_code, 'error_message': delivery.error_message}
@@ -1441,6 +1485,9 @@ class Worker:
                         error_message=delivery.error_message or "Skill execution failed",
                     )
             except WorkerApiError as error:
+                if delivery.result_delivery == 'operations_direct' and error.status_code not in {400, 409, 422}:
+                    operations_direct_pending = True
+                    continue
                 if delivery.result_delivery == 'operations':
                     operations_pending = True
                     await self._mark_operations_delivery_pending(delivery)
@@ -1459,6 +1506,9 @@ class Worker:
                     continue
                 return False
             except (OSError, httpx.HTTPError):
+                if delivery.result_delivery == 'operations_direct':
+                    operations_direct_pending = True
+                    continue
                 if delivery.result_delivery == 'operations':
                     operations_pending = True
                     await self._mark_operations_delivery_pending(delivery)
@@ -1468,7 +1518,7 @@ class Worker:
                     continue
                 return False
             outbox.acknowledge(delivery)
-        return not operations_pending and not direct_pending
+        return not operations_pending and not direct_pending and not operations_direct_pending
 
     async def _mark_operations_delivery_pending(self, delivery: TerminalDelivery) -> None:
         try:
