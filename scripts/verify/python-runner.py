@@ -55,8 +55,7 @@ if __name__ == "__main__":
                 if args.suite == "worker":
                     params.append(str(ROOT / "watchdog" / "tests"))
                 if args.suite == "backend":
-                    params += ["--ignore=" + str(suite / "tests/test_douyin_signer_runtime.py"),
-                               "--ignore=" + str(suite / "tests/test_notification_webhook_e2e.py"),
+                    params += ["--ignore=" + str(suite / "tests/test_notification_webhook_e2e.py"),
                                "--ignore=" + str(suite / "tests/test_application_shop_session_postgres.py")]
                 raise SystemExit(pytest.main(params))
         finally:

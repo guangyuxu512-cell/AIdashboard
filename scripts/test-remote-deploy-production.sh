@@ -126,7 +126,7 @@ grep -Fqx 'Production release is already active for this commit; skipping' "$tes
 [[ -f "$active_release/marker" ]]
 [[ ! -e "$active_archive" ]]
 [[ "$(readlink -f "$remote_root/current")" == "$active_release" ]]
-[[ "$(grep -c '^inspect ' "$docker_log")" -eq 3 ]]
+[[ "$(grep -c '^inspect ' "$docker_log")" -eq 2 ]]
 ! grep -q '^unexpected' "$docker_log"
 unset TEST_ACTIVE_SHA
 : > "$docker_log"
@@ -183,7 +183,6 @@ migration_source="$test_root/migration-source"
 mkdir -p \
     "$migration_source/backend/app" \
     "$migration_source/backend/migrations" \
-    "$migration_source/backend/douyin-signer" \
     "$migration_source/frontend/deploy" \
     "$migration_source/deploy/production" \
     "$migration_source/scripts"
@@ -216,8 +215,6 @@ cat > "$remote_root/.env" <<EOF
 BACKEND_DATABASE_URL=postgresql+psycopg://placeholder:placeholder@127.0.0.1:35433/control_center_prod
 BACKEND_ENCRYPTION_KEY=placeholder
 BACKEND_HUMAN_SESSION_COOKIE_SECURE=true
-BACKEND_DOUYIN_SIGNER_API_KEY=placeholder
-BACKEND_DOUYIN_SIGNER_URL=http://127.0.0.1:8788
 PRODUCTION_DOMAIN=203.0.113.1
 PRODUCTION_TLS_CERTIFICATE_PATH=$test_certificate
 PRODUCTION_TLS_CERTIFICATE_KEY_PATH=$test_certificate_key
@@ -285,7 +282,7 @@ set -e
 [[ ! -e "$remote_root/current" ]]
 [[ -d "$historical_release" ]]
 [[ -f "$historical_release/marker" ]]
-grep -Fqx "compose --project-name control-center-production --env-file $remote_root/.env -f $migration_release/deploy/production/compose.yaml build douyin-signer backend frontend" "$docker_log"
+grep -Fqx "compose --project-name control-center-production --env-file $remote_root/.env -f $migration_release/deploy/production/compose.yaml build backend frontend" "$docker_log"
 ! grep -F -- '--builder' "$docker_log"
 grep -F -- 'run --rm --no-deps backend python -c' "$docker_log"
 grep -Fqx 'compose --project-name control-center-production --env-file /opt/ecommerce-control-center/production/.env -f /opt/ecommerce-control-center/production/releases/4444444444444444444444444444444444444444/deploy/production/compose.yaml run --rm backend python -m alembic upgrade head' "$docker_log"
@@ -373,7 +370,7 @@ assert_builder_build() {
     [[ -f "$historical_release/marker" ]]
     local expected_options=""
     if [[ -n "$expected_builder" ]]; then expected_options="--builder $expected_builder "; fi
-    grep -Fqx "compose --project-name control-center-production --env-file $remote_root/.env -f $builder_release/deploy/production/compose.yaml build ${expected_options}douyin-signer backend frontend" "$docker_log"
+    grep -Fqx "compose --project-name control-center-production --env-file $remote_root/.env -f $builder_release/deploy/production/compose.yaml build ${expected_options}backend frontend" "$docker_log"
     [[ "$(grep -c ' build ' "$docker_log")" -eq 1 ]]
     ! grep -Eq 'buildx (use|create|rm|prune)|builder prune' "$docker_log"
     ! grep -F -- '--builder' <(grep -v ' build ' "$docker_log")
@@ -417,7 +414,7 @@ set -e
 [[ "$build_failed_status" -eq 62 ]]
 [[ ! -e "$remote_root/releases/ffffffffffffffffffffffffffffffffffffffff" && ! -e "$build_failed_archive" ]]
 [[ "$(readlink -f "$remote_root/current")" == "$historical_release" && -f "$historical_release/marker" ]]
-grep -F -- ' build --builder fixture-build-fails douyin-signer backend frontend' "$docker_log"
+grep -F -- ' build --builder fixture-build-fails backend frontend' "$docker_log"
 [[ "$(grep -c ' build ' "$docker_log")" -eq 1 ]]
 ! grep -E ' run | up |buildx (use|create|rm|prune)' "$docker_log"
 

@@ -238,8 +238,6 @@ jobs:
           DEPLOYMENT_IMAGE_TAG=${{ github.sha }} \
           BACKEND_DATABASE_URL=postgresql+psycopg://placeholder:placeholder@127.0.0.1:35433/control_center_prod \
           BACKEND_ENCRYPTION_KEY=placeholder \
-          BACKEND_DOUYIN_SIGNER_API_KEY=placeholder \
-          BACKEND_DOUYIN_SIGNER_URL=http://127.0.0.1:8788 \
           BACKEND_HUMAN_SESSION_COOKIE_SECURE=true \
           PRODUCTION_DOMAIN=example.invalid \
           PRODUCTION_TLS_CERTIFICATE_PATH=/tmp/fullchain.pem \

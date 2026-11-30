@@ -366,23 +366,13 @@ class WorkerApiClient:
 
     async def sign_precheck(self, task_id: UUID, *, cookie: str, user_agent: str) -> dict[str, str]:
         direct_attempt = self._direct_attempts.get(task_id)
-        if direct_attempt is not None:
-            from app.precheck_request import build_precheck_request
-            values = self._direct_precheck_inputs.get(task_id)
-            if values is None:
-                raise WorkerApiError('PRECHECK_INPUT_UNAVAILABLE', '预检任务参数不可用', 0)
-            url, body = build_precheck_request(values, cookie)
-            signature = await self.sign_raw(url.query.decode('ascii'), user_agent, body=body, aid=4272, page_id=6241)
-            return {'url': str(url.copy_add_param('a_bogus', signature)), 'body': body.decode('utf-8')}
-        if self.settings.server_url.scheme != "https":
-            raise WorkerApiError("PRECHECK_TLS_REQUIRED", "Precheck requires HTTPS", 0)
-        response = await self.client.post(f"/api/v1/worker/tasks/{task_id}/precheck-sign",
-                                          json={"cookie": cookie, "user_agent": user_agent})
-        self._raise_for_error(response)
-        body = response.json()
-        if not isinstance(body, dict) or set(body) != {"url", "body"} or not all(isinstance(v, str) for v in body.values()):
-            raise WorkerApiError("PRECHECK_SIGNER_INVALID", "Invalid signer response", 0)
-        return body
+        values = self._direct_precheck_inputs.get(task_id)
+        if direct_attempt is None or values is None:
+            raise WorkerApiError('PRECHECK_INPUT_UNAVAILABLE', '预检任务参数不可用', 0)
+        from app.precheck_request import build_precheck_request
+        url, body = build_precheck_request(values, cookie)
+        signature = await self.sign_raw(url.query.decode('ascii'), user_agent, body=body, aid=4272, page_id=6241)
+        return {'url': str(url.copy_add_param('a_bogus', signature)), 'body': body.decode('utf-8')}
 
     async def renew(self, task_id: UUID) -> None:
         direct_attempt = self._direct_attempts.get(task_id)

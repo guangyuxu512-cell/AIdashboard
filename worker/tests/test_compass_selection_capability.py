@@ -48,7 +48,7 @@ class Host:
             SimpleNamespace(name='s_v_web_id', value=SecretStr('synthetic-fingerprint'), domain='.jinritemai.com', path='/'),
         ])
 
-    def sign_compass(self, query, user_agent):
+    async def sign_compass_remote(self, query, user_agent):
         assert user_agent == 'synthetic-agent'
         assert 'synthetic-cookie' not in query
         return 'synthetic-signature'
@@ -161,14 +161,9 @@ def test_rejects_bad_parameters_or_wrong_shop_before_any_request():
     assert result.error_code == 'SKILL_INPUT_INVALID' and not host.requests
 
 
-def test_local_signer_reuses_the_existing_reviewed_pure_algorithm(monkeypatch):
-    assert (ROOT / 'app/compass_signer.py').read_bytes() == (ROOT.parent / 'backend/app/integrations/douyin_signer/pure_algorithm.py').read_bytes()
-    calls = []
-    monkeypatch.setattr('app.capability_host.generate_compass_signature', lambda *args, **kwargs: calls.append((args, kwargs)) or 'signature')
-    assert CapabilityHost.sign_compass('page_no=1', 'agent') == 'signature'
-    assert calls == [(('page_no=1', 'agent'), {'aid': 6383, 'page_id': 6241})]
-    with pytest.raises(ValueError):
-        CapabilityHost.sign_compass('page_no=1', 'bad\r\nheader')
+def test_compass_signing_does_not_expose_a_local_fallback():
+    assert not hasattr(CapabilityHost, 'sign_compass')
+    assert not (ROOT / 'app/compass_signer.py').exists()
 
 
 def test_signed_capability_loads_and_its_schema_is_supported_by_the_existing_backend():

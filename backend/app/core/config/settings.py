@@ -55,8 +55,6 @@ class Settings(BaseSettings):
     application_shop_session_clients_file: Path | None = None
     application_worker_precheck_enabled: bool = False
     application_worker_precheck_clients_file: Path | None = None
-    # Explicit rollout switch; false preserves the existing signer for rollback.
-    worker_precheck_pure_signer_enabled: bool = False
     worker_capability_package_dir: Path | None = None
     # Destination is configured centrally; devices never accept a task-supplied URL.
     operations_selection_origin: str | None = None
@@ -88,9 +86,6 @@ class Settings(BaseSettings):
         ge=60,
         le=3600,
     )
-    douyin_signer_url: str = "http://127.0.0.1:8787"
-    douyin_signer_api_key: SecretStr | None = None
-    douyin_signer_timeout_seconds: float = Field(default=15.0, ge=1.0, le=60.0)
     douyin_compass_collection_concurrency: int = Field(default=5, ge=1, le=20)
     # Disabled by default so Feature/Integration environments never begin
     # platform collection merely because the Backend process is running.
@@ -141,36 +136,6 @@ class Settings(BaseSettings):
                 or parsed.query or parsed.fragment or parsed.port is None):
             raise ValueError("Token manager proxy must be a loopback HTTP origin")
         return value.rstrip("/")
-
-    @field_validator("douyin_signer_api_key", mode="before")
-    @classmethod
-    def normalize_optional_douyin_signer_api_key(cls, value: object) -> object:
-        if isinstance(value, str) and not value.strip():
-            return None
-        return value
-
-    @field_validator("douyin_signer_url")
-    @classmethod
-    def validate_douyin_signer_url(cls, value: str) -> str:
-        normalized = value.strip().rstrip("/")
-        parsed = urlsplit(normalized)
-        if (
-            parsed.scheme not in {"http", "https"}
-            or not parsed.hostname
-            or parsed.username is not None
-            or parsed.password is not None
-            or parsed.path
-            or parsed.query
-            or parsed.fragment
-        ):
-            raise ValueError("Douyin Signer URL必须是不含路径的HTTP Origin")
-        try:
-            port = parsed.port
-        except ValueError as error:
-            raise ValueError("Douyin Signer URL端口无效") from error
-        if port is None:
-            raise ValueError("Douyin Signer URL必须显式指定端口")
-        return normalized
 
     @model_validator(mode="after")
     def validate_human_auth_transport(self) -> "Settings":

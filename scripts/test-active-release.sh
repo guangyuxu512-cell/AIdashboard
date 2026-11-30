@@ -32,10 +32,10 @@ export TEST_ACTIVE_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 export TEST_INSPECT_LOG="$test_root/inspect.log"
 checker="$repository_root/deploy/production/verify-active-release.sh"
 PATH="$test_root/bin:$PATH" bash "$checker" "$TEST_ACTIVE_SHA" > "$test_root/good.out"
-[[ ! -s "$test_root/good.out" && "$(wc -l < "$TEST_INSPECT_LOG")" -eq 3 ]]
+[[ ! -s "$test_root/good.out" && "$(wc -l < "$TEST_INSPECT_LOG")" -eq 2 ]]
 
 cases=1
-for service in douyin-signer backend frontend; do
+for service in backend frontend; do
     states=(missing wrong_sha stopped paused)
     if [[ "$service" != frontend ]]; then states+=(unhealthy starting none); fi
     for state in "${states[@]}"; do
