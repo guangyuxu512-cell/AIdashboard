@@ -294,6 +294,21 @@ def test_invalid_merchant_can_recover_even_when_compass_is_unavailable():
     assert bridge.refreshes == [("local-a", "123", "a" * 64, False)]
 
 
+def test_platform_account_not_logged_in_triggers_merchant_refresh_with_valid_compass():
+    bridge = Bridge()
+    def handler(request):
+        if request.url.host == "compass.jinritemai.com":
+            return httpx.Response(200, json={"st": 0, "data": {"shop_id": "123"}})
+        return httpx.Response(200, json={"code": 10008, "msg": "账号未登录"})
+    monitor = ShopSessionHealth(bridge, transport=httpx.MockTransport(handler))
+    target = shop()
+    assert asyncio.run(monitor.check(target)) is True
+    assert monitor.report(target)["sessionStatus"] == "invalid"
+    assert monitor.report(target)["compassSessionStatus"] == "valid"
+    assert asyncio.run(monitor.request_refresh(target)) is True
+    assert bridge.refreshes == [("local-a", "123", "a" * 64, False)]
+
+
 def test_unconfirmed_shop_stays_unknown_and_stops_when_rpa_requires_manual_verification():
     bridge = Bridge()
     clock = [100.0]
@@ -409,6 +424,10 @@ def test_manual_result_survives_worker_restart_but_not_a_new_session_revision():
     (401, {"code": 10004, "msg": "登录状态已过期，请重新登录"}, "invalid"),
     (403, {"code": 10004, "msg": "请先登录"}, None),
     (200, {"code": 10008}, None),
+    (200, {"code": 10008, "msg": "账号未登录"}, "invalid"),
+    (200, {"code": 10008, "msg": "帐号未登录"}, "invalid"),
+    (200, {"code": 10008, "msg": "账号未登录请联系客服"}, None),
+    (403, {"code": 10008, "msg": "账号未登录"}, None),
     (200, {"code": 0, "data": {"id": "different"}}, None),
 ])
 def test_only_explicit_login_failure_marks_invalid(status, payload, expected):
