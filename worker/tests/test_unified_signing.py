@@ -81,6 +81,21 @@ def test_signer_failure_is_not_reported_as_a_shop_session_failure():
     asyncio.run(run())
 
 
+def test_unbound_precheck_never_sends_session_to_old_center_endpoint():
+    async def run():
+        def reject(_request):
+            pytest.fail('a precheck without direct task input must not send a request')
+        settings = WorkerSettings(server_url='https://center.test', signing_service_origin='https://signer.test',
+                                  device_id=uuid4(), device_token='synthetic-token')
+        async with httpx.AsyncClient(transport=httpx.MockTransport(reject)) as client:
+            api = WorkerApiClient(settings, client=client, signing_client=client)
+            with pytest.raises(WorkerApiError) as error:
+                await api.sign_precheck(uuid4(), cookie='session=private', user_agent='agent')
+            assert error.value.code == 'PRECHECK_INPUT_UNAVAILABLE'
+            await api.close()
+    asyncio.run(run())
+
+
 def test_temporary_signer_outage_retries_but_bad_credentials_do_not(monkeypatch):
     async def run():
         calls = []

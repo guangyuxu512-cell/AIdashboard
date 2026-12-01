@@ -187,19 +187,6 @@ class PrecheckTerminal(BaseModel):
     error_message: str | None = Field(default=None, max_length=500)
 
 
-class PrecheckSignInput(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    cookie: SecretStr = Field(repr=False)
-    user_agent: str = Field(min_length=1, max_length=2048)
-
-    @model_validator(mode="after")
-    def validate_sensitive_headers(self) -> PrecheckSignInput:
-        cookie = self.cookie.get_secret_value()
-        if not cookie or len(cookie) > 32768 or any(c in cookie + self.user_agent for c in "\r\n\0"):
-            raise ValueError("invalid request headers")
-        return self
-
-
 _ITEM = {"id", "label", "name", "placeholder", "required", "options", "hidden", "available", "additions", "rules", "type", "multiple", "allow_create", "property_picture"}
 _OPTION = {"value_name", "label", "name", "text", "value_id", "value", "id"}
 _ADDITIONS = {"ui_type", "diy_type", "measure_templates"}

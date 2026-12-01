@@ -253,11 +253,7 @@ async def execute(host, task):
             value = next(iter(fp))
             query.extend([('fp', value), ('verifyFp', value)])
         unsigned = httpx.URL(target, params=query)
-        # Transitional compatibility: older installed cores do not expose the
-        # async service client yet. New cores never block their event loop.
-        remote_sign = getattr(host, 'sign_compass_remote', None)
-        signature = (await remote_sign(unsigned.query.decode('ascii'), session.user_agent)
-                     if callable(remote_sign) else host.sign_compass(unsigned.query.decode('ascii'), session.user_agent))
+        signature = await host.sign_compass_remote(unsigned.query.decode('ascii'), session.user_agent)
         signed = unsigned.copy_add_param('a_bogus', signature)
     except Exception as error:
         code = getattr(error, 'code', 'PLATFORM_SIGNER_FAILED')

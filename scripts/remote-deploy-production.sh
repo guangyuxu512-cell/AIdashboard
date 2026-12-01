@@ -40,7 +40,7 @@ restore_previous_release() {
         --project-name control-center-production \
         --env-file "$environment_file" \
         -f "$previous_release/deploy/production/compose.yaml" \
-        up -d douyin-signer backend frontend >/dev/null 2>&1 || true
+        up -d backend frontend >/dev/null 2>&1 || true
     ln -sfn "$previous_release" "$remote_root/current"
 }
 
@@ -101,7 +101,6 @@ for required_path in \
     backend/alembic.ini \
     backend/app \
     backend/migrations \
-    backend/douyin-signer \
     frontend/Dockerfile \
     frontend/deploy/default.conf.template \
     deploy/production/compose.yaml \
@@ -123,8 +122,6 @@ production_env_open "$environment_file"
 required_environment=(
     BACKEND_DATABASE_URL
     BACKEND_ENCRYPTION_KEY
-    BACKEND_DOUYIN_SIGNER_API_KEY
-    BACKEND_DOUYIN_SIGNER_URL
     PRODUCTION_DOMAIN
     PRODUCTION_TLS_CERTIFICATE_PATH
     PRODUCTION_TLS_CERTIFICATE_KEY_PATH
@@ -137,7 +134,6 @@ done
 
 BACKEND_HUMAN_SESSION_COOKIE_SECURE="$(production_env_read BACKEND_HUMAN_SESSION_COOKIE_SECURE || true)"
 BACKEND_BIND_PORT="$(production_env_read BACKEND_BIND_PORT || printf '18001')"
-DOUYIN_SIGNER_BIND_PORT="$(production_env_read DOUYIN_SIGNER_BIND_PORT || printf '8788')"
 FRONTEND_BIND_PORT="$(production_env_read FRONTEND_BIND_PORT || printf '18080')"
 BACKEND_ASSET_STORAGE_MODE="$(production_env_read BACKEND_ASSET_STORAGE_MODE || printf 'local')"
 BACKEND_ASSET_STORAGE_VOLUME_SOURCE="$(production_env_read BACKEND_ASSET_STORAGE_VOLUME_SOURCE || true)"
@@ -151,7 +147,7 @@ if [[ -n "$PRODUCTION_BUILDX_BUILDER" && ! "$PRODUCTION_BUILDX_BUILDER" =~ ^[A-Z
     exit 2
 fi
 export PRODUCTION_DOMAIN PRODUCTION_TLS_CERTIFICATE_PATH PRODUCTION_TLS_CERTIFICATE_KEY_PATH PRODUCTION_ACME_WEBROOT_DIR
-export BACKEND_BIND_PORT DOUYIN_SIGNER_BIND_PORT FRONTEND_BIND_PORT PRODUCT_LIBRARY_IMAGE_UPSTREAM
+export BACKEND_BIND_PORT FRONTEND_BIND_PORT PRODUCT_LIBRARY_IMAGE_UPSTREAM
 nginx_target="$PRODUCTION_NGINX_VHOST_DIR/control-center-production.conf"
 
 if [[ "$BACKEND_DATABASE_URL" != *"/control_center_prod"* ]]; then
@@ -160,10 +156,6 @@ if [[ "$BACKEND_DATABASE_URL" != *"/control_center_prod"* ]]; then
 fi
 if [[ "${BACKEND_HUMAN_SESSION_COOKIE_SECURE:-}" != "true" ]]; then
     echo "Production human session cookies must be secure" >&2
-    exit 2
-fi
-if [[ "${BACKEND_DOUYIN_SIGNER_URL}" != "http://127.0.0.1:${DOUYIN_SIGNER_BIND_PORT:-8788}" ]]; then
-    echo "Production Douyin signer must remain on its configured loopback port" >&2
     exit 2
 fi
 if [[ ! -f "$PRODUCTION_TLS_CERTIFICATE_PATH" || ! -f "$PRODUCTION_TLS_CERTIFICATE_KEY_PATH" ]]; then
@@ -231,7 +223,7 @@ build_options=()
 if [[ -n "$PRODUCTION_BUILDX_BUILDER" ]]; then
     build_options+=(--builder "$PRODUCTION_BUILDX_BUILDER")
 fi
-"${compose[@]}" build "${build_options[@]}" douyin-signer backend frontend
+"${compose[@]}" build "${build_options[@]}" backend frontend
 "${compose[@]}" run --rm --no-deps backend python -c \
     "from app.core.config import get_settings; from app.modules.assets.storage import verify_asset_storage; verify_asset_storage(get_settings()); print('asset-storage=ready')"
 
@@ -260,7 +252,7 @@ deployment_runtime_changed=true
 "${compose[@]}" run --rm backend python -m alembic upgrade head
 
 ln -sfn "$release_directory" "$remote_root/current"
-"${compose[@]}" up -d douyin-signer backend frontend
+"${compose[@]}" up -d backend frontend
 
 wait_for_health() {
     local container_name="$1"
@@ -287,7 +279,6 @@ wait_for_http() {
     return 1
 }
 
-wait_for_health control-center-douyin-signer-prod
 wait_for_health control-center-backend-prod
 wait_for_http "http://127.0.0.1:${BACKEND_BIND_PORT:-18001}/health"
 wait_for_http "http://127.0.0.1:${FRONTEND_BIND_PORT:-18080}/"
