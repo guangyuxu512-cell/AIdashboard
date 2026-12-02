@@ -45,7 +45,8 @@ def test_real_admin_token_source_scope_and_revocation():
         token_response = client.post("/api/v1/api-tokens", json={
             "name": "isolated reporting test", "permissions": ["POST /api/v1/reporting/events", "GET /api/v1/reporting/events",
                 "GET /api/v1/reporting/group-collections/watermark", "GET /api/v1/reporting/group-collections/snapshots/{sequence}",
-                "GET /api/v1/reporting/group-collections", "GET /api/v1/reporting/groups"],
+                "GET /api/v1/reporting/group-collections", "GET /api/v1/reporting/groups",
+                "GET /api/v1/reporting/group-actors"],
             "team_ids": None, "enabled": True, "recoverable": False,
         })
         assert token_response.status_code == 201
@@ -61,6 +62,16 @@ def test_real_admin_token_source_scope_and_revocation():
         assert client.post("/api/v1/reporting/events", headers=auth, json=body).status_code == 201
         assert client.post("/api/v1/reporting/events", headers=auth, json=body).status_code == 200
         assert client.get("/api/v1/reporting/events", headers=auth, params={"source": source}).json()["total"] == 1
+        group_state = {**body, "eventId": str(uuid4()), "eventType": "group.status", "status": "working",
+            "subject": {"type": "group", "id": "group-a"}, "group": {"id": "group-a"},
+            "actor": {"id": "self-reported-ai"}, "detail": {
+                "stateSequence": 1, "leaseUntil": "2026-12-02T10:02:00+08:00"}}
+        assert client.post("/api/v1/reporting/events", headers=auth, json=group_state).status_code == 201
+        assert client.get("/api/v1/reporting/group-actors", headers=auth).status_code == 403
+        assert client.get("/api/v1/reporting/group-actors", headers=auth,
+                          params={"source": "other-source"}).status_code == 403
+        assert client.get("/api/v1/reporting/group-actors", headers=auth,
+                          params={"source": source, "groupId": "group-a", "actorId": "self-reported-ai"}).json()["total"] == 1
         params = {"source": source, "collection": "product-groups"}
         part = {**body, "eventId": str(uuid4()), "eventType": "group.snapshot", "status": "observed",
                 "subject": {"type": "group_collection", "id": "product-groups"},

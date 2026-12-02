@@ -36,6 +36,7 @@ class ReportingEvent(ReportingBase):
     subject_type: Mapped[str] = mapped_column(String(64), nullable=False)
     subject_id: Mapped[str] = mapped_column(String(200), nullable=False)
     group_id: Mapped[str | None] = mapped_column(String(200))
+    group_actor_id: Mapped[str | None] = mapped_column(String(200))
     task_id: Mapped[str | None] = mapped_column(String(200))
     attempt_id: Mapped[str | None] = mapped_column(String(200))
     state_sequence: Mapped[int | None] = mapped_column(BigInteger)
@@ -56,6 +57,9 @@ class ReportingEvent(ReportingBase):
         Index("uq_reporting_actor_sequence", "source", "subject_id", "state_sequence", unique=True,
               postgresql_where=text("event_type = 'actor.status' AND state_sequence IS NOT NULL"),
               sqlite_where=text("event_type = 'actor.status' AND state_sequence IS NOT NULL")),
+        Index("uq_reporting_group_actor_sequence", "source", "group_id", "group_actor_id", "state_sequence", unique=True,
+              postgresql_where=text("event_type = 'group.status'"),
+              sqlite_where=text("event_type = 'group.status'")),
     )
 
 
@@ -90,4 +94,21 @@ class ReportingActorCurrent(ReportingBase):
     __table_args__ = (
         ForeignKeyConstraint(["source", "event_id"], ["reporting_events.source", "reporting_events.event_id"], ondelete="RESTRICT"),
         Index("ix_reporting_actor_current_date", "occurred_at"),
+    )
+
+
+class ReportingGroupActorCurrent(ReportingBase):
+    """One AI's latest self-reported work state for one group."""
+    __tablename__ = "reporting_group_actor_current"
+    source: Mapped[str] = mapped_column(String(80), primary_key=True)
+    group_id: Mapped[str] = mapped_column(String(200), primary_key=True)
+    actor_id: Mapped[str] = mapped_column(String(200), primary_key=True)
+    event_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    state_sequence: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    accepted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+    __table_args__ = (
+        ForeignKeyConstraint(["source", "event_id"], ["reporting_events.source", "reporting_events.event_id"], ondelete="RESTRICT"),
+        Index("ix_reporting_group_actor_current_date", "source", "group_id", "occurred_at"),
     )

@@ -66,7 +66,7 @@ def _check_detail(value: Any) -> None:
 class EventCreate(Contract):
     schema_version: Literal["1.0"]
     event_id: str = Field(min_length=1, max_length=128)
-    event_type: Literal["actor.status", "work.status", "item.result", "item.routing", "group.snapshot"]
+    event_type: Literal["actor.status", "group.status", "work.status", "item.result", "item.routing", "group.snapshot"]
     source: str = Field(min_length=1, max_length=80, pattern=r"^[a-z0-9][a-z0-9._-]*$")
     occurred_at: AwareDatetime
     subject: Subject
@@ -105,18 +105,28 @@ class EventCreate(Contract):
             "working", "waiting", "idle", "offline", "unknown", "completed", "failed", "paused"
         }:
             raise ValueError("invalid actor status")
+        if self.event_type == "group.status":
+            if (self.subject.type != "group" or self.group is None or not self.group.id
+                    or self.subject.id != self.group.id or self.actor is None):
+                raise ValueError("group.status requires matching group and explicit actor")
+            if self.status not in {"working", "waiting", "idle", "offline", "unknown", "completed", "failed", "paused"}:
+                raise ValueError("invalid group actor status")
+            if "stateSequence" not in self.detail or "leaseUntil" not in self.detail:
+                raise ValueError("group.status requires stateSequence and leaseUntil")
         if self.event_type == "group.snapshot":
             if self.subject.type != "group_collection" or self.status != "observed":
                 raise ValueError("invalid group snapshot subject or status")
             GroupSnapshotDetail.model_validate(self.detail)
         if "stateSequence" in self.detail:
             sequence = self.detail["stateSequence"]
-            if self.event_type not in {"work.status", "actor.status"} or type(sequence) is not int or not 1 <= sequence <= 9223372036854775807:
+            if self.event_type not in {"work.status", "actor.status", "group.status"} or type(sequence) is not int or not 1 <= sequence <= 9223372036854775807:
                 raise ValueError("invalid stateSequence")
         if "leaseUntil" in self.detail:
-            if self.event_type not in {"work.status", "actor.status"} or not isinstance(self.detail["leaseUntil"], str):
+            if self.event_type not in {"work.status", "actor.status", "group.status"} or not isinstance(self.detail["leaseUntil"], str):
                 raise ValueError("leaseUntil applies only to status events")
-            TypeAdapter(AwareDatetime).validate_python(self.detail["leaseUntil"])
+            lease_until = TypeAdapter(AwareDatetime).validate_python(self.detail["leaseUntil"])
+            if self.event_type == "group.status" and not 30 <= (lease_until - self.occurred_at).total_seconds() <= 3600:
+                raise ValueError("group.status lease must be between 30 and 3600 seconds")
         if self.event_type == "item.result" and self.status not in {"completed", "failed", "paused"}:
             raise ValueError("invalid item result status")
         if self.event_type == "item.routing" and self.status not in {"completed", "failed"}:

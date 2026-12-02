@@ -20,7 +20,7 @@ def test_backfill_existing_history_and_refuse_destructive_downgrade():
         pytest.skip("a dedicated reporting PostgreSQL URL is required")
     url = make_url(os.environ["BACKEND_REPORTING_DATABASE_URL"])
     assert url.host == "127.0.0.1" and url.port == 55499
-    assert url.database == "control_center_feat_ai_reporting_migration_v4_20261202"
+    assert url.database == "control_center_feat_ai_reporting_migration_v5_20261202"
     get_settings.cache_clear()
     root = Path(__file__).resolve().parents[1]
     cfg = Config(str(root / "reporting-alembic.ini"))
@@ -43,11 +43,11 @@ def test_backfill_existing_history_and_refuse_destructive_downgrade():
         connection.execute(insert(ReportingEvent), rows)
     command.upgrade(cfg, "head")
     with engine.connect() as connection:
-        assert connection.scalar(text("select version_num from reporting_alembic_version")) == "reporting_0006"
+        assert connection.scalar(text("select version_num from reporting_alembic_version")) == "reporting_0007"
         assert connection.scalar(text("select count(*) from reporting_events")) == 10000
         assert connection.scalar(text("select count(*) from reporting_work_current")) == 2500
         assert connection.scalar(text("select count(*) from reporting_work_current where state_sequence != 4")) == 0
-    with pytest.raises(RuntimeError, match="Retain reporting producer trace"):
+    with pytest.raises(RuntimeError, match="Retain group AI status history"):
         command.downgrade(cfg, "reporting_0005")
     with engine.connect() as connection:
         assert connection.scalar(text("select count(*) from reporting_events")) == 10000
