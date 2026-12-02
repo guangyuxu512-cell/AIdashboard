@@ -22,6 +22,8 @@ RUN --mount=type=cache,id=control-center-backend-pip,target=/root/.cache/pip,sha
 
 COPY alembic.ini ./
 COPY migrations ./migrations
+COPY reporting-alembic.ini ./
+COPY reporting_migrations ./reporting_migrations
 COPY app ./app
 
 # Build the updated project with the declared, already-installed build backend.

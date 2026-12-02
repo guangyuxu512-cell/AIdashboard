@@ -71,11 +71,16 @@ def install_exception_handlers(application: FastAPI) -> None:
     ) -> JSONResponse:
         request_id = _request_id(request)
         set_request_error_code(request, "VALIDATION_ERROR")
+        errors = error.errors()
+        if request.url.path.startswith("/api/v1/reporting/"):
+            # Reporting accepts extensible external detail. Never echo any part
+            # of a rejected request: an invalid payload may contain credentials.
+            errors = [{key: value for key, value in item.items() if key not in {"input", "ctx"}} for item in errors]
         response = ErrorResponse(
             code="VALIDATION_ERROR",
             message="请求参数校验失败",
             request_id=request_id,
-            details=jsonable_encoder(redact_validation_errors(error.errors())),
+            details=jsonable_encoder(redact_validation_errors(errors)),
         )
         return JSONResponse(
             status_code=422,
