@@ -1,5 +1,12 @@
 # 数据库与 Migration 协作规范
 
+## 2026-12-02 跨软件汇总（独立库 reporting_0001 active）
+
+- Green dev `eeb9a7baafede4620824625c87fe66212ff6a419` 的 CI `46744720498` 成功；生产只读核实中控迁移头为 `20261129_0061`，且 0061 已进入生产分支。旧 0061 状态以此事实更新，不改已应用文件。
+- `feat/ai-reporting-20261202` 在独立汇总数据库使用独立 Alembic 链和版本表 `reporting_alembic_version`，登记 `reporting_0001` 至 `reporting_0006`（工作及 AI 状态投影、分组完整快照、来源授权审计、生产者 Token ID 追溯）；不修改中控、商品库或运营中心的业务表与原迁移链。开发测试只使用本次临时 PostgreSQL 中的 `control_center_feat_ai_reporting_20261202`、`control_center_feat_ai_reporting_auth_20261202`、`control_center_feat_ai_reporting_pdc_20261202`、`control_center_feat_ai_reporting_https_20261202`、`control_center_feat_ai_reporting_migration[_v2|_v3|_v4]_20261202`、`control_center_feat_ai_reporting_gate2_smoke` 和 CI 同名验证库 `control_center_feat_ai_reporting_ci`；Integration 仅允许 `control_center_integration`。未完成 Gate 及发布前禁止写生产库。
+- 汇总事件不得包含 Token、Cookie、Session 或密码；重复回传需幂等，转组和业务结果分开。正式回退关闭新入口、保留汇总历史，不降级或清除已有业务记录。新库与角色的建立、权限及上线顺序需在 Release Gate 单独核对。
+- Integration 已取得可读备份并验证候选 `20b986da93543406057204f721638a23383815db`：原业务链仍为 `20261129_0061`，独立汇总链已在 `control_center_integration` 升至 `reporting_0006`；认证、来源隔离、幂等及事务回滚通过，模拟事件残留为 0。完整证据见 `ai-reporting-v1-gate2-20261202.md`。生产仍未启用汇总。
+
 ## 2026-11-29 设备与账号总览（0061 active）
 
 - 基线 Green `5b325bb4` 已包含 0060；本功能使用 `20261129_0061`，down 为 `20261129_0060`。
