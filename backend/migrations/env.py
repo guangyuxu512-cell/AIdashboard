@@ -41,6 +41,7 @@ from app.modules.workers.models import (
 )
 from app.modules.workers.precheck_models import ApplicationWorkerPrecheck, WorkerRpaShopInventory
 from app.modules.workers.watchdog_models import DeviceWatchdogStatus
+from app.modules.workstations.models import WorkstationReadiness
 
 _MODELS = (
     ApiToken,
@@ -55,6 +56,7 @@ _MODELS = (
     DeviceRuntime,
     DeviceSkillCapability,
     DeviceWatchdogStatus,
+    WorkstationReadiness,
     HumanSession,
     NotificationChannel,
     OperatingDataCollectionItem,

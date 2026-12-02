@@ -9,7 +9,7 @@ import re
 from uuid import UUID, uuid4
 
 from pydantic import SecretStr, ValidationError
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, select
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
@@ -20,6 +20,7 @@ from app.modules.tasks.models import Task
 from app.modules.tasks.exceptions import CentralDispatchRetiredError
 from app.modules.users.models import User
 from app.modules.workers.models import DeviceRuntime, DeviceSkillCapability
+from app.modules.workers.inventory_snapshot import merge_shop_snapshot
 from app.modules.workers.precheck_contract import PRECHECK_KIND, PrecheckDeliveryAcknowledgement, PrecheckSubmission, PrecheckTerminal, RpaInventoryReport, mapped_shop_id, supports_category_lookup, supports_full_category_tree, supports_schema_hints, supports_schema_unit_rules, validate_terminal_result
 from app.modules.workers.precheck_models import ApplicationWorkerPrecheck, WorkerRpaShopInventory
 from app.modules.workers.session_health import merge_session_observations, worker_session_observation
@@ -146,7 +147,7 @@ class WorkerPrecheckService:
                    Task.status.in_(("pending", "running", "lost")))
         ) or 0)
 
-    def available_device_shops(self, principal: ApplicationPrincipal) -> list[dict]:
+    def available_device_shops(self, principal: ApplicationPrincipal, *, device_id: UUID | None = None) -> list[dict]:
         """Return each authorized online device/shop mapping without session data."""
         grant = self._grant(principal)
         now = datetime.now(UTC)
@@ -154,6 +155,9 @@ class WorkerPrecheckService:
                         if grant.all_precheck_devices else Device.device_id.in_(grant.device_ids))
         task_device_scope = (Task.target_device_id.not_in(grant.excluded_precheck_devices)
                              if grant.all_precheck_devices else Task.target_device_id.in_(grant.device_ids))
+        if device_id is not None:
+            device_scope = and_(device_scope, Device.device_id == device_id)
+            task_device_scope = and_(task_device_scope, Task.target_device_id == device_id)
         rows = self.session.execute(
             select(Device, WorkerRpaShopInventory, DeviceRuntime.worker_version, DeviceSkillCapability.skill_version)
             .join(DeviceRuntime, DeviceRuntime.device_id == Device.device_id)
@@ -511,34 +515,7 @@ def save_rpa_inventory(session: Session, device_id: UUID, data: RpaInventoryRepo
     inventory.last_discovered_at = now
     inventory.updated_at = now
     if data.available:
-        previous = {}
-        if inventory.installation_id == data.installation_id:
-            previous = {(shop.get("localShopId"), shop.get("platformShopId"), shop.get("sessionRevision")): shop
-                        for shop in inventory.shops}
-        shops = []
-        for shop in data.shops:
-            row = shop.model_dump(mode="json", by_alias=True)
-            old = previous.get((shop.local_shop_id, shop.platform_shop_id, shop.session_revision))
-            if (old and shop.session_revision and row["compassSessionVerified"] is None
-                    and type(old.get("compassSessionVerified")) is bool):
-                # A temporary inability to read the flag is not evidence that
-                # this exact previously verified snapshot became unverified.
-                row["compassSessionVerified"] = old["compassSessionVerified"]
-            for compass, status_field, time_field, checked_at in (
-                (False, "sessionStatus", "sessionCheckedAt", shop.session_checked_at),
-                (True, "compassSessionStatus", "compassSessionCheckedAt", shop.compass_session_checked_at),
-            ):
-                if checked_at and checked_at > now + timedelta(minutes=5):
-                    # A bad clock must not make unrelated inventory unavailable.
-                    checked_at = None
-                    row[status_field], row[time_field] = None, None
-                # Keep the last check time for this exact snapshot even when
-                # it is too old to claim the session is currently valid.
-                old_observation = (worker_session_observation(old, now=now, compass=compass,
-                                   include_expired_valid=True) if old else None)
-                if old_observation and (checked_at is None or old_observation[1] > checked_at):
-                    row[status_field], row[time_field] = old_observation[0], old_observation[1].isoformat()
-            shops.append(row)
+        shops = merge_shop_snapshot(data, inventory.installation_id, inventory.shops, now=now)
         inventory.installation_id = data.installation_id
         inventory.shops = shops
     session.commit()
