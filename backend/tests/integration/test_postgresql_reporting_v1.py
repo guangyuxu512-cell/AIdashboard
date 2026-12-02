@@ -1,0 +1,91 @@
+"""CI regression for reporting migrations, concurrent writes and snapshot ordering."""
+from concurrent.futures import ThreadPoolExecutor
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import create_engine, func, make_url, select, text
+from sqlalchemy.orm import sessionmaker
+
+from app.core.config import get_settings
+from app.modules.reporting.models import ReportingEvent, ReportingSourceToken
+from app.modules.reporting.exceptions import ReportingConflict
+from app.modules.reporting.schemas import EventCreate
+from app.modules.reporting.service import ReportingService
+
+
+pytestmark = pytest.mark.integration
+
+
+@pytest.fixture
+def store():
+    url = make_url(str(get_settings().database_url))
+    assert url.drivername.startswith("postgresql") and url.database == "control_center_feat_ai_reporting_ci"
+    engine = create_engine(url, pool_size=20, max_overflow=5)
+    with engine.connect() as connection:
+        assert connection.scalar(text("select current_database()")) == "control_center_feat_ai_reporting_ci"
+        assert connection.scalar(text("select version_num from reporting_alembic_version")) == "reporting_0007"
+    source, token = "ci-" + uuid4().hex, uuid4()
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    with factory() as session:
+        session.add(ReportingSourceToken(source=source, token_id=token))
+        session.commit()
+    yield factory, source, token
+    engine.dispose()
+
+
+def _event(source, event_id, event_type, status, subject, detail, task_id=None):
+    return EventCreate.model_validate({"schemaVersion": "1.0", "eventId": event_id, "eventType": event_type,
+        "source": source, "occurredAt": "2026-12-02T08:00:00+08:00", "subject": subject,
+        "taskId": task_id, "status": status, "detail": detail})
+
+
+def test_concurrent_dedup_and_snapshot_completeness(store):
+    factory, source, token = store
+    event = _event(source, "same", "item.result", "completed", {"type": "product", "id": "123"}, {})
+    def send(_):
+        with factory() as session:
+            return ReportingService(session).ingest(event, token)[1]
+    with ThreadPoolExecutor(max_workers=16) as pool:
+        assert sum(pool.map(send, range(100))) == 99
+    def part(snapshot_id, seq, index, count, groups):
+        return _event(source, f"{snapshot_id}-{index}", "group.snapshot", "observed",
+            {"type": "group_collection", "id": "product-groups"},
+            {"snapshotId": snapshot_id, "snapshotSequence": seq, "partIndex": index,
+             "partCount": count, "groups": groups})
+    with factory() as session:
+        service = ReportingService(session)
+        service.ingest(part("old", 1, 0, 1, [{"id": "old", "name": "old", "productCount": 1}]), token)
+        service.ingest(part("new", 2, 1, 2, [{"id": "new", "name": None, "productCount": 2}]), token)
+        assert service.repository.groups(source, "product-groups", 1, 10)[0][0][0].group_id == "old"
+        service.ingest(part("new", 2, 0, 2, []), token)
+        assert service.repository.groups(source, "product-groups", 1, 10)[0][0][0].group_id == "new"
+        assert session.scalar(select(func.count()).select_from(ReportingEvent).where(
+            ReportingEvent.source == source, ReportingEvent.event_id == "same")) == 1
+
+
+def test_group_actor_concurrent_retry_is_ordered_and_isolated(store):
+    factory, source, token = store
+    def group_event(event_id, group_id, actor_id, sequence, state="working"):
+        return EventCreate.model_validate({"schemaVersion": "1.0", "eventId": event_id,
+            "eventType": "group.status", "source": source, "occurredAt": "2026-12-02T08:00:00+08:00",
+            "subject": {"type": "group", "id": group_id}, "group": {"id": group_id, "name": "组"},
+            "actor": {"id": actor_id}, "status": state,
+            "detail": {"stateSequence": sequence, "leaseUntil": "2026-12-02T08:02:00+08:00"}})
+    first = group_event("group-first", "group-a", "ai-a", 1)
+    def send(_):
+        with factory() as session:
+            return ReportingService(session).ingest(first, token)[1]
+    with ThreadPoolExecutor(max_workers=16) as pool:
+        assert sum(pool.map(send, range(100))) == 99
+    with factory() as session:
+        service = ReportingService(session)
+        service.ingest(group_event("group-next", "group-a", "ai-a", 3, "completed"), token)
+        service.ingest(group_event("group-other-ai", "group-a", "ai-b", 1), token)
+        service.ingest(group_event("group-other-group", "group-b", "ai-a", 1), token)
+        assert service.ingest(first, token)[1]
+        with pytest.raises(ReportingConflict):
+            service.ingest(group_event("group-old-unknown", "group-a", "ai-a", 2), token)
+        rows, total = service.repository.latest_group_actors(source, "group-a", None, 1, 10)
+        assert total == 2 and {row.status for row in rows} == {"working", "completed"}
+        assert session.scalar(select(func.count()).select_from(ReportingEvent).where(
+            ReportingEvent.source == source, ReportingEvent.event_id == "group-old-unknown")) == 0

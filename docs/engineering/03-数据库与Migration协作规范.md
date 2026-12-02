@@ -1,5 +1,15 @@
 # 数据库与 Migration 协作规范
 
+## 2026-12-02 跨软件汇总（独立库 reporting_0001 active）
+
+- 原汇总候选已合入 Green dev `4e501cfa1d2841a975239a158f4e86a0605270d3`（CI `46806529708` 成功），尚未发布。继续使用同一汇总 Slot，为 `feat/group-ai-status-20261202` 预留 `reporting_0007`，down 为 `reporting_0006`：只在汇总库增加每个来源、分组、AI 实例的状态追踪；不改任何业务表、商品领取或预检。不同 AI 的状态独立，过期只标待确认，不推断整个分组完成。迁移升级测试另使用本机临时 PostgreSQL 的 `control_center_feat_ai_reporting_migration_v5_20261202`。
+- 新候选 `96abd92be68f58bbc680e1fd57f87152bae62558` 已在 Integration 升至 `reporting_0007`，同组多 AI、独立状态、重复事件、旧序号拒绝、来源隔离和测试记录回滚通过；已另取 pre-0007 可读备份。商品库新组状态候选的真实 HTTPS 联调尚待完成，生产仍未发布。
+- 双项目组状态 HTTPS 验收使用本机独立 PostgreSQL 的 `control_center_feat_ai_reporting_https_20261202_987654` 和 `control_center_feat_ai_reporting_pdc_20261202_987654`；兼容回归另使用相同库名前缀的 `987655`。均为空白模拟库，仅本次合成凭据和数据，不用于任何生产任务。
+- Green dev `eeb9a7baafede4620824625c87fe66212ff6a419` 的 CI `46744720498` 成功；生产只读核实中控迁移头为 `20261129_0061`，且 0061 已进入生产分支。旧 0061 状态以此事实更新，不改已应用文件。
+- `feat/ai-reporting-20261202` 在独立汇总数据库使用独立 Alembic 链和版本表 `reporting_alembic_version`，登记 `reporting_0001` 至 `reporting_0006`（工作及 AI 状态投影、分组完整快照、来源授权审计、生产者 Token ID 追溯）；不修改中控、商品库或运营中心的业务表与原迁移链。开发测试只使用本次临时 PostgreSQL 中的 `control_center_feat_ai_reporting_20261202`、`control_center_feat_ai_reporting_auth_20261202`、`control_center_feat_ai_reporting_pdc_20261202`、`control_center_feat_ai_reporting_https_20261202`、`control_center_feat_ai_reporting_migration[_v2|_v3|_v4]_20261202`、`control_center_feat_ai_reporting_gate2_smoke` 和 CI 同名验证库 `control_center_feat_ai_reporting_ci`；Integration 仅允许 `control_center_integration`。未完成 Gate 及发布前禁止写生产库。
+- 汇总事件不得包含 Token、Cookie、Session 或密码；重复回传需幂等，转组和业务结果分开。正式回退关闭新入口、保留汇总历史，不降级或清除已有业务记录。新库与角色的建立、权限及上线顺序需在 Release Gate 单独核对。
+- Integration 已取得可读备份并验证候选 `20b986da93543406057204f721638a23383815db`：原业务链仍为 `20261129_0061`，独立汇总链已在 `control_center_integration` 升至 `reporting_0006`；认证、来源隔离、幂等及事务回滚通过，模拟事件残留为 0。完整证据见 `ai-reporting-v1-gate2-20261202.md`。生产仍未启用汇总。
+
 ## 2026-11-29 设备与账号总览（0061 active）
 
 - 基线 Green `5b325bb4` 已包含 0060；本功能使用 `20261129_0061`，down 为 `20261129_0060`。

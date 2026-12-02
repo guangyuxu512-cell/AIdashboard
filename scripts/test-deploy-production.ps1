@@ -65,6 +65,7 @@ try {
         'committed-byte-content' | Set-Content -LiteralPath (Join-Path $repository $file)
     }
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'remote-deploy-production.sh') -Destination (Join-Path $repository 'scripts/remote-deploy-production.sh')
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'cleanup-production-attempt.sh') -Destination (Join-Path $repository 'scripts/cleanup-production-attempt.sh')
     Copy-Item -LiteralPath (Join-Path (Split-Path $PSScriptRoot) 'deploy/production/verify-active-release.sh') -Destination (Join-Path $repository 'deploy/production/verify-active-release.sh')
     'fixture-placeholder-not-a-secret' | Set-Content -LiteralPath (Join-Path $repository 'backend/.env.example')
     & $realCommand git @('-C', $repository, 'add', '.')
@@ -107,8 +108,10 @@ try {
     $script:transportCalls.Clear()
     $deployed = Invoke-ProductionDeployment @deployArguments -DeploymentMode Deploy -Backup 'fixture existing Release Gate backup record'
     Assert-Test ($deployed.result -eq 'DEPLOYED') 'shared entry executes complete transport and public health sequence'
+    Assert-Test ($deployed.remote_archive -match [regex]::Escape($script:sha) -and $deployed.remote_script_sha256 -match '^[0-9a-f]{64}$') 'receipt identifies exact later cleanup artifacts'
     Assert-Test (@($script:transportCalls | Where-Object { $_ -match '^scp ' }).Count -eq 2) 'source archive and reviewed remote script are uploaded'
-    Assert-Test (($script:transportCalls -join "`n") -match 'sha256sum -c -.*status=\$\?; rm -f .*exit \$status') 'archive hash and remote exit code are retained'
+    Assert-Test (($script:transportCalls -join "`n") -match 'sha256sum -c -.*control-center-production-deploy-') 'archive hash and reviewed remote deployment are retained'
+    Assert-Test (($script:transportCalls -join "`n") -notmatch 'rm -f') 'deployment transport does not remove files'
 
     $script:transportCalls.Clear()
     $script:activeRelease = "/opt/ecommerce-control-center/production/releases/$script:sha"

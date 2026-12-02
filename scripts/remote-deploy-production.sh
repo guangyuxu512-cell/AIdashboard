@@ -21,7 +21,6 @@ fi
 release_directory="$remote_root/releases/$release_sha"
 previous_release=""
 deployment_succeeded=false
-release_directory_created=false
 deployment_runtime_changed=false
 environment_file=""
 nginx_target=""
@@ -29,9 +28,7 @@ nginx_backup=""
 
 restore_previous_release() {
     if [[ -z "$environment_file" || -z "$previous_release" || ! -d "$previous_release" ]]; then
-        # This function is called from the EXIT trap after a failed deployment.
-        # Do not let a bare return reuse that failure status and short-circuit the
-        # remaining cleanup for the release created by this attempt.
+        # No previous release is available for an automatic rollback.
         return 0
     fi
     local previous_sha
@@ -44,27 +41,17 @@ restore_previous_release() {
     ln -sfn "$previous_release" "$remote_root/current"
 }
 
-release_directory_is_current() {
-    local active_release
-    active_release="$(readlink -f "$remote_root/current" 2>/dev/null || true)"
-    [[ "$active_release" == "$release_directory" ]]
-}
-
-cleanup() {
-    rm -f -- "$archive_path"
+rollback_if_failed() {
     if [[ "$deployment_succeeded" != "true" ]]; then
         if [[ "$deployment_runtime_changed" == "true" ]]; then
             restore_previous_release
         fi
-        if [[ "$release_directory_created" == "true" ]] && ! release_directory_is_current; then
-            rm -rf -- "$release_directory"
-        fi
     fi
 }
-trap cleanup EXIT
+trap rollback_if_failed EXIT
 
 # Shared by the local Codex caller and the GitHub emergency caller. Keep the
-# descriptor open through build, migration, activation and EXIT rollback/cleanup.
+# descriptor open through build, migration, activation and EXIT rollback.
 if ! command -v flock >/dev/null 2>&1; then
     echo "Production host requires flock for serialized deployment" >&2
     exit 2
@@ -87,7 +74,6 @@ if [[ -e "$release_directory" ]]; then
 fi
 
 install -d -m 0750 "$remote_root" "$remote_root/releases" "$release_directory"
-release_directory_created=true
 tar -xzf "$archive_path" -C "$release_directory"
 
 for required_path in \
@@ -99,15 +85,19 @@ for required_path in \
     backend/compose.yaml \
     backend/pyproject.toml \
     backend/alembic.ini \
+    backend/reporting-alembic.ini \
     backend/app \
     backend/migrations \
+    backend/reporting_migrations \
     frontend/Dockerfile \
     frontend/deploy/default.conf.template \
     deploy/production/compose.yaml \
     deploy/production/host-nginx.conf.template \
     deploy/production/pc-static-assets.sh \
+    deploy/production/pc-static-prune.sh \
     deploy/production/verify-active-release.sh \
-    scripts/production-env.sh; do
+    scripts/production-env.sh \
+    scripts/cleanup-production-attempt.sh; do
     if [[ ! -e "$release_directory/$required_path" ]]; then
         echo "Production release is missing $required_path" >&2
         exit 2
@@ -137,6 +127,7 @@ BACKEND_BIND_PORT="$(production_env_read BACKEND_BIND_PORT || printf '18001')"
 FRONTEND_BIND_PORT="$(production_env_read FRONTEND_BIND_PORT || printf '18080')"
 BACKEND_ASSET_STORAGE_MODE="$(production_env_read BACKEND_ASSET_STORAGE_MODE || printf 'local')"
 BACKEND_ASSET_STORAGE_VOLUME_SOURCE="$(production_env_read BACKEND_ASSET_STORAGE_VOLUME_SOURCE || true)"
+REPORTING_DATABASE_CONFIGURED="$(production_env_read BACKEND_REPORTING_DATABASE_URL || true)"
 PRODUCTION_BUILDX_BUILDER="$(production_env_read PRODUCTION_BUILDX_BUILDER || true)"
 # ProductDataCenter keeps its image bytes on NAS.  This fixed private-overlay
 # origin is rendered only into the host Nginx vhost; it is never exposed as an
@@ -237,7 +228,7 @@ if [[ ! -f "$static_store/.bootstrapped" ]]; then
         [[ "$historical_sha" =~ ^[0-9a-f]{40}$ && "$historical_sha" != "$release_sha" ]] || continue
         historical_image="ecommerce-control-center-frontend-prod:$historical_sha"
         if docker image inspect "$historical_image" >/dev/null 2>&1; then
-            pc_assets_capture_image "$static_store" "$historical_sha" "$historical_image"
+            pc_assets_capture_image "$static_store" "$historical_sha" "$historical_image" "$release_sha"
         else
             echo "Historical PC image unavailable for asset import: $historical_sha"
         fi
@@ -245,11 +236,14 @@ if [[ ! -f "$static_store/.bootstrapped" ]]; then
 fi
 if [[ -n "$previous_release" ]]; then
     previous_sha="$(basename "$previous_release")"
-    pc_assets_capture_image "$static_store" "$previous_sha" "ecommerce-control-center-frontend-prod:$previous_sha"
+    pc_assets_capture_image "$static_store" "$previous_sha" "ecommerce-control-center-frontend-prod:$previous_sha" "$release_sha"
 fi
-pc_assets_capture_image "$static_store" "$release_sha" "ecommerce-control-center-frontend-prod:$release_sha"
+pc_assets_capture_image "$static_store" "$release_sha" "ecommerce-control-center-frontend-prod:$release_sha" "$release_sha"
 deployment_runtime_changed=true
 "${compose[@]}" run --rm backend python -m alembic upgrade head
+if [[ -n "$REPORTING_DATABASE_CONFIGURED" ]]; then
+    "${compose[@]}" run --rm backend python -m alembic -c reporting-alembic.ini upgrade head
+fi
 
 ln -sfn "$release_directory" "$remote_root/current"
 "${compose[@]}" up -d backend frontend
@@ -297,7 +291,7 @@ if ! nginx -t; then
     if [[ -n "$nginx_backup" ]]; then
         install -m 0644 "$nginx_backup" "$nginx_target"
     else
-        rm -f -- "$nginx_target"
+        : > "$nginx_target"
     fi
     nginx -t >/dev/null 2>&1 || true
     echo "Production Nginx configuration validation failed; previous vhost was restored" >&2
@@ -308,7 +302,7 @@ if ! nginx -s reload; then
         install -m 0644 "$nginx_backup" "$nginx_target"
         nginx -s reload || true
     else
-        rm -f -- "$nginx_target"
+        : > "$nginx_target"
         nginx -s reload || true
     fi
     echo "Production Nginx reload failed; previous vhost was restored when available" >&2
@@ -318,10 +312,13 @@ fi
 "${compose[@]}" exec -T backend python -c \
     "from sqlalchemy import text; from app.core.database import get_database_engine; engine=get_database_engine(); connection=engine.connect(); print('database=' + connection.scalar(text('select current_database()'))); connection.close(); engine.dispose()"
 "${compose[@]}" exec -T backend python -m alembic current
+if [[ -n "$REPORTING_DATABASE_CONFIGURED" ]]; then
+    "${compose[@]}" exec -T backend python -m alembic -c reporting-alembic.ini current
+fi
 
 deployment_succeeded=true
-# Only successful activation advances retention/pruning. Failure cleanup never
-# removes shared assets, and same-SHA retries return before touching metadata.
+# Only successful activation advances retirement timestamps. File/container
+# cleanup is a separate operation; same-SHA retries do not touch metadata.
 pc_assets_activate "$static_store" "$release_sha" "${previous_release##*/}"
 touch "$static_store/.bootstrapped"
 echo "Production release $release_sha deployed"
