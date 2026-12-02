@@ -23,6 +23,12 @@ class WorkstationRepository:
         return self.session.scalar(select(WorkstationReadiness).where(
             WorkstationReadiness.device_id == device_id).with_for_update())
 
+    def get_many(self, device_ids: list[UUID]) -> list[WorkstationReadiness]:
+        if not device_ids:
+            return []
+        return list(self.session.scalars(select(WorkstationReadiness).where(
+            WorkstationReadiness.device_id.in_(device_ids))))
+
     def add(self, record: WorkstationReadiness) -> None:
         self.session.add(record)
 

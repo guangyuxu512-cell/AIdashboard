@@ -18,6 +18,7 @@ from app.modules.devices.models import Device
 from app.modules.devices.repository import DeviceRepository
 from app.modules.devices.schemas import (
     DeviceCreate, DeviceLocalShopInventoryRead, DeviceLocalShopRead, DeviceShopOverviewRead, DeviceUpdate,
+    DeviceWorkstationRuntimeRead,
 )
 from app.modules.tasks.repository import TaskRepository
 from app.modules.workers.repository import WorkerRepository
@@ -25,6 +26,7 @@ from app.modules.workers.precheck_models import WorkerRpaShopInventory
 from app.modules.workers.session_health import merge_session_observations, worker_session_observation
 from app.modules.workers.service import WorkerService
 from app.modules.workstations.models import WorkstationReadiness
+from app.modules.workstations.repository import WorkstationRepository
 from app.modules.workstations.service import HEARTBEAT_TIMEOUT_SECONDS, INVENTORY_TIMEOUT_SECONDS
 from app.modules.tasks.models import Task
 
@@ -69,6 +71,55 @@ class DeviceService:
         if device is None:
             raise DeviceNotFoundError()
         return device
+
+    @staticmethod
+    def _native_online(device: Device, record: WorkstationReadiness | None, now: datetime) -> bool:
+        return bool(device.enabled and record is not None and record.released_at is None
+            and record.last_seen_at is not None
+            and now - timedelta(seconds=HEARTBEAT_TIMEOUT_SECONDS) <= record.last_seen_at <= now)
+
+    def workstation_runtime_reads(self, devices: list[Device]) -> dict[UUID, DeviceWorkstationRuntimeRead]:
+        """Project only devices already selected under the caller's access scope."""
+        rows = {row.device_id: row for row in WorkstationRepository(self.session).get_many(
+            [device.device_id for device in devices])}
+        now = datetime.now(UTC)
+        return {device.device_id: DeviceWorkstationRuntimeRead(
+            device_id=device.device_id, app_version=record.app_version,
+            connection_status="online" if self._native_online(device, record, now) else "offline",
+            last_seen_at=record.last_seen_at, instance_id=record.instance_id, generation=record.generation,
+        ) for device in devices if (record := rows.get(device.device_id)) is not None}
+
+    def get_workstation_local_shops(self, actor: ActorContext, device_id: UUID) -> DeviceLocalShopInventoryRead:
+        device = self.get(actor, device_id)
+        record = self.session.get(WorkstationReadiness, device_id)
+        if record is None or record.last_inventory_at is None:
+            return DeviceLocalShopInventoryRead(device_id=device_id, available=False, last_discovered_at=None, shops=[])
+        now = datetime.now(UTC)
+        current = bool(self._native_online(device, record, now) and record.inventory_available
+            and now - timedelta(seconds=INVENTORY_TIMEOUT_SECONDS) <= record.last_inventory_at <= now)
+        snapshot = SimpleNamespace(available=current, last_discovered_at=record.last_inventory_at, shops=record.shops)
+        result = self._project_local_shops(device_id, snapshot)
+        if current:
+            return result
+        # Retain the last seen shops while ensuring an expired snapshot cannot
+        # be treated as an eligible session by a caller.
+        return result.model_copy(update={"available": False, "shops": [
+            shop.model_copy(update={"session_status": "unknown", "compass_session_status": "unknown",
+                                    "compass_session_verified": None}) for shop in result.shops]})
+
+    def get_workstation_capabilities(self, actor: ActorContext, device_id: UUID) -> list[dict]:
+        device = self.get(actor, device_id)
+        record = self.session.get(WorkstationReadiness, device_id)
+        if not self._native_online(device, record, datetime.now(UTC)):
+            return []
+        # Only capability IDs with a defined business contract are projected;
+        # no capability is invented when the workstation did not report it.
+        names = {"douyin.compass_selection": "罗盘选品", "douyin.merchant_products": "抖店商品管理"}
+        return [{"device_id": device_id, "skill_id": item["skill_id"],
+                 "display_name": names[item["skill_id"]], "runtime": "rpa", "provider": None,
+                 "version": item["version"], "classification": "business", "input_schema": None,
+                 "updated_at": record.last_seen_at}
+                for item in record.capabilities if item.get("skill_id") in names]
 
     def list_shop_overview(self, actor: ActorContext) -> list[DeviceShopOverviewRead]:
         devices = self.repository.list_all_for_actor(actor=actor)

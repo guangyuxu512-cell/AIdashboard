@@ -3,7 +3,7 @@ from typing import Annotated
 from typing import Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, Request, Response, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response, status
 from fastapi.security import HTTPAuthorizationCredentials
 from sqlalchemy.orm import Session
 
@@ -65,9 +65,17 @@ def _workstation_precheck_service(
 @router.get("/identity", response_model=DeviceIdentityRead)
 def identity(response: Response,
              principal: Annotated[WorkerPrincipal, Depends(get_worker_principal)],
-             service: Annotated[WorkstationService, Depends(get_workstation_service)]) -> DeviceIdentityRead:
+             service: Annotated[WorkstationService, Depends(get_workstation_service)],
+             instance_id: UUID | None = None,
+             generation: Annotated[int | None, Query(ge=1)] = None) -> DeviceIdentityRead:
     response.headers["Cache-Control"] = "no-store"
-    return service.identity(principal.device_id)
+    value = service.identity(principal.device_id)
+    if (instance_id is None) != (generation is None):
+        raise HTTPException(status_code=422, detail="工作站实例不完整")
+    if instance_id is not None and generation is not None:
+        service.require_live_instance(principal.device_id,
+            WorkstationIdentity(instance_id=instance_id, generation=generation))
+    return value
 
 
 @router.post("/register", response_model=RegistrationReceipt)

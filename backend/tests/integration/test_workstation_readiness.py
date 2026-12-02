@@ -466,6 +466,34 @@ def test_one_device_query_with_100000_synthetic_shop_mappings(devices):
         session.rollback()
 
 
+def test_operations_discovery_uses_live_workstation_report(devices):
+    engine, principal, _, device_id, _, installation = devices
+    now, instance = datetime.now(UTC), uuid4()
+    actor = ActorContext(user_id=principal.grant.authorized_by_user_id, user_display_name="synthetic",
+        team_id=None, membership_id=None, role_code="super", data_scope=DataScope.ALL, is_super_account=True)
+    with Session(engine) as session:
+        workstation = WorkstationService(session)
+        workstation.register(device_id, WorkstationRegistration(instance_id=instance, app_version="0.6.0-dev.111"), now=now)
+        inv = inventory(installation, status="valid", checked_at=now)
+        inv["shops"][0]["compassSessionVerified"] = True
+        request = WorkstationReport.model_validate({"instance_id": instance, "generation": 1, "sequence": 1,
+            "capabilities": [{"skill_id": "douyin.compass_selection", "version": "1.1.0"},
+                             {"skill_id": "douyin.merchant_products", "version": "1.1.0"}], "inventory": inv})
+        workstation.report(device_id, request, now=now)
+        devices_service = DeviceService(session)
+        device = session.get(Device, device_id)
+        assert devices_service.workstation_runtime_reads([device])[device_id].connection_status == "online"
+        assert devices_service.get_workstation_local_shops(actor, device_id).shops[0].compass_session_verified is True
+        assert {item["skill_id"] for item in devices_service.get_workstation_capabilities(actor, device_id)} == {
+            "douyin.compass_selection", "douyin.merchant_products"}
+        workstation.require_live_instance(device_id, WorkstationIdentity(instance_id=instance, generation=1))
+        with pytest.raises(WorkstationStaleReport):
+            workstation.require_live_instance(device_id, WorkstationIdentity(instance_id=uuid4(), generation=1))
+        workstation.release(device_id, WorkstationIdentity(instance_id=instance, generation=1))
+        assert devices_service.get_workstation_capabilities(actor, device_id) == []
+        assert not devices_service.get_workstation_local_shops(actor, device_id).available
+
+
 def test_downgrade_refuses_to_delete_existing_workstation_data(devices):
     engine, _, _, device_id, _, _ = devices
     with Session(engine) as session:
