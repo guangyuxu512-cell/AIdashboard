@@ -8,7 +8,7 @@ MANAGEMENT_TAGS = {
     "access", "access-management",
     "assets", "users", "devices",
     "notification-channels", "operating-dashboard",
-    "tasks", "schedules",
+    "tasks", "schedules", "reporting",
 }
 
 from app.modules.api_tokens.team_scope import TEAM_SCOPED_OPERATIONS
@@ -35,7 +35,7 @@ def install_openapi_security(app, cookie_name: str) -> None:
             for method, detail in operations.items():
                 if method in METHODS and _is_management_operation(path, method, detail):
                     detail["security"] = [{"CentralAiToken": []}, {"CentralHumanSession": []}]
-                elif method in METHODS and (detail.get("tags") or [""])[0] in {"api-tokens", "token-management"}:
+                elif method in METHODS and (detail.get("tags") or [""])[0] in {"api-tokens", "token-management", "reporting-admin"}:
                     detail["security"] = [{"CentralHumanSession": []}]
         return schema
 

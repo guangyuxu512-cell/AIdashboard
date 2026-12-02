@@ -17,6 +17,8 @@ class Settings(BaseSettings):
     )
 
     database_url: PostgresDsn | None = None
+    # Independent reporting database. Never fall back to the control database.
+    reporting_database_url: PostgresDsn | None = None
     encryption_key: SecretStr | None = None
     # Independent persistent key for voluntarily recoverable API tokens.
     api_token_recovery_key: SecretStr | None = None
