@@ -2,6 +2,7 @@
 set -euo pipefail
 repository_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$repository_root/deploy/production/pc-static-assets.sh"
+source "$repository_root/deploy/production/pc-static-prune.sh"
 test_root="$(mktemp -d)"
 trap 'rm -rf -- "$test_root"' EXIT
 store="$test_root/store"
@@ -50,13 +51,16 @@ test "$(cat "$store/releases/$a/retired-at")" = 2000
 test -f "$store/public/assets/old-12345678.js"
 pc_assets_import "$store" "$c" "$test_root/c"
 pc_assets_activate "$store" "$c" "$b" 700001
+# Pruning is an explicitly separate operation, never part of activation.
+test -e "$store/releases/$a"
+pc_assets_prune "$store" "$c" "$b" 700001
 test ! -e "$store/releases/$a"
 test ! -f "$store/public/assets/old-12345678.js"
 test -f "$store/public/assets/shared-12345678.js"
 test "$(cat "$store/releases/$b/retired-at")" = 700001
 # Reactivating a retained release starts a new service lifetime.
 pc_assets_activate "$store" "$b" "$c" 700002
-test ! -f "$store/releases/$b/retired-at"
+test "$(cat "$store/releases/$b/retired-at")" = active
 test -f "$store/public/assets/third-12345678.js"
 printf 'collision' > "$test_root/c/shared-12345678.js"
 if pc_assets_import "$store" "$c" "$test_root/c" 2>/dev/null; then

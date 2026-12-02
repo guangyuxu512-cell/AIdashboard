@@ -124,7 +124,7 @@ set -e
 grep -Fqx 'Production release is already active for this commit; skipping' "$test_root/active.out"
 [[ -d "$active_release" ]]
 [[ -f "$active_release/marker" ]]
-[[ ! -e "$active_archive" ]]
+[[ -f "$active_archive" ]]
 [[ "$(readlink -f "$remote_root/current")" == "$active_release" ]]
 [[ "$(grep -c '^inspect ' "$docker_log")" -eq 2 ]]
 ! grep -q '^unexpected' "$docker_log"
@@ -154,7 +154,7 @@ locked_status=$?
 set -e
 [[ "$locked_status" -eq 75 ]]
 grep -Fqx 'Another production deployment holds the server lock' "$test_root/locked.out"
-[[ ! -e "$locked_archive" && ! -e "$remote_root/releases/4444444444444444444444444444444444444444" && ! -s "$docker_log" ]]
+[[ -f "$locked_archive" && ! -e "$remote_root/releases/4444444444444444444444444444444444444444" && ! -s "$docker_log" ]]
 [[ "$(readlink -f "$remote_root/current")" == "$historical_release" ]]
 touch "$test_root/release-lock"
 wait "$lock_holder"
@@ -171,7 +171,7 @@ new_status=$?
 set -e
 
 [[ "$new_status" -ne 0 ]]
-[[ ! -e "$new_release" ]]
+[[ -d "$new_release" && -f "$new_archive" ]]
 [[ -d "$historical_release" ]]
 [[ -f "$historical_release/marker" ]]
 [[ "$(readlink -f "$remote_root/current")" == "$historical_release" ]]
@@ -280,7 +280,7 @@ migration_status=$?
 set -e
 
 [[ "$migration_status" -eq 61 ]]
-[[ ! -e "$migration_release" ]]
+[[ -d "$migration_release" && -f "$migration_archive" ]]
 [[ ! -e "$remote_root/current" ]]
 [[ -d "$historical_release" ]]
 [[ -f "$historical_release/marker" ]]
@@ -307,7 +307,7 @@ local_source_status=$?
 set -e
 
 [[ "$local_source_status" -ne 0 ]]
-[[ ! -e "$local_source_release" ]]
+[[ -d "$local_source_release" && -f "$local_source_archive" ]]
 grep -Fqx 'Mounted asset storage host source is not a supported network mount' "$test_root/local-source.out"
 ! grep -F ' build ' "$docker_log"
 ! grep -F ' run --rm' "$docker_log"
@@ -327,7 +327,7 @@ bare_autofs_status=$?
 set -e
 
 [[ "$bare_autofs_status" -ne 0 ]]
-[[ ! -e "$bare_autofs_release" ]]
+[[ -d "$bare_autofs_release" && -f "$bare_autofs_archive" ]]
 grep -Fqx 'Mounted asset storage host source is not a supported network mount' "$test_root/bare-autofs.out"
 ! grep -F ' build ' "$docker_log"
 ! grep -F ' run --rm' "$docker_log"
@@ -346,7 +346,7 @@ nfs_status=$?
 set -e
 
 [[ "$nfs_status" -eq 61 ]]
-[[ ! -e "$nfs_release" ]]
+[[ -d "$nfs_release" && -f "$nfs_archive" ]]
 grep -F -- 'run --rm --no-deps backend python -c' "$docker_log"
 grep -Fqx "compose --project-name control-center-production --env-file /opt/ecommerce-control-center/production/.env -f /opt/ecommerce-control-center/production/releases/$nfs_sha/deploy/production/compose.yaml run --rm backend python -m alembic upgrade head" "$docker_log"
 
@@ -368,7 +368,7 @@ assert_builder_build() {
     set -e
     # Reaching the fake migration failure proves only the mocked build call.
     [[ "$builder_status" -eq 61 ]]
-    [[ ! -e "$builder_release" && ! -e "$builder_archive" && ! -e "$remote_root/current" ]]
+    [[ -d "$builder_release" && -f "$builder_archive" && ! -e "$remote_root/current" ]]
     [[ -f "$historical_release/marker" ]]
     local expected_options=""
     if [[ -n "$expected_builder" ]]; then expected_options="--builder $expected_builder "; fi
@@ -385,8 +385,10 @@ assert_builder_build b '' ''
 assert_builder_build c '' '""'
 assert_builder_build d '' "''"
 
-builder_invalid_sha="eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+builder_invalid_counter=0
 for invalid_builder in 'with space' ' leading' 'trailing ' '-option-like' 'path/builder' $'tab\tvalue' $'line\rvalue' $'"line\nvalue"' '$(touch builder-must-not-evaluate)' 'name;echo unsafe'; do
+    builder_invalid_counter=$((builder_invalid_counter + 1))
+    printf -v builder_invalid_sha '%038d%02x' 0 "$builder_invalid_counter"
     sed -i '/^PRODUCTION_BUILDX_BUILDER=/d' "$remote_root/.env"
     printf 'PRODUCTION_BUILDX_BUILDER=%s\n' "$invalid_builder" >> "$remote_root/.env"
     invalid_archive="$test_root/invalid-builder.tar.gz"
@@ -397,7 +399,7 @@ for invalid_builder in 'with space' ' leading' 'trailing ' '-option-like' 'path/
     invalid_status=$?
     set -e
     [[ "$invalid_status" -eq 2 ]]
-    [[ ! -s "$docker_log" && ! -e "$invalid_archive" && ! -e "$remote_root/releases/$builder_invalid_sha" ]]
+    [[ ! -s "$docker_log" && -f "$invalid_archive" && -d "$remote_root/releases/$builder_invalid_sha" ]]
     grep -Fqx 'Production Buildx builder must be a single name containing only letters, digits, dots, underscores or hyphens' "$test_root/invalid-builder.out"
     ! grep -F -- "$invalid_builder" "$test_root/invalid-builder.out"
     [[ -f "$historical_release/marker" && ! -e "$remote_root/current" ]]
@@ -414,10 +416,10 @@ TEST_BUILD_FAILURE=62 PATH="$fake_bin:$PATH" bash "$deployment_script" "$remote_
 build_failed_status=$?
 set -e
 [[ "$build_failed_status" -eq 62 ]]
-[[ ! -e "$remote_root/releases/ffffffffffffffffffffffffffffffffffffffff" && ! -e "$build_failed_archive" ]]
+[[ -d "$remote_root/releases/ffffffffffffffffffffffffffffffffffffffff" && -f "$build_failed_archive" ]]
 [[ "$(readlink -f "$remote_root/current")" == "$historical_release" && -f "$historical_release/marker" ]]
 grep -F -- ' build --builder fixture-build-fails backend frontend' "$docker_log"
 [[ "$(grep -c ' build ' "$docker_log")" -eq 1 ]]
 ! grep -E ' run | up |buildx (use|create|rm|prune)' "$docker_log"
 
-echo 'Production release cleanup ownership and optional Buildx builder regressions passed'
+echo 'Production release rollback, retained artifacts and optional Buildx builder regressions passed'

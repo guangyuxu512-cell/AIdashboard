@@ -164,6 +164,7 @@ jobs:
         run: |
           bash -n scripts/production-env.sh
           bash -n scripts/remote-deploy-production.sh
+          bash -n scripts/cleanup-production-attempt.sh
           bash -n scripts/remote-deploy-signing-service.sh
           bash -n scripts/remote-provision-production-ip-tls.sh
           bash -n deploy/production/acme-auth-hook.sh
@@ -171,6 +172,8 @@ jobs:
           bash -n deploy/production/renew-production-ip-certificate.sh
       - name: Test production release cleanup ownership
         run: bash scripts/test-remote-deploy-production.sh
+      - name: Test separate production cleanup boundaries
+        run: bash scripts/test-cleanup-production-attempt.sh
       - name: Test PC static asset retention
         run: bash scripts/test-pc-static-assets.sh
       - name: Test local and emergency production deployment entry
@@ -232,7 +235,7 @@ jobs:
             .dockerignore \
             package.json pnpm-lock.yaml pnpm-workspace.yaml \
             backend frontend deploy/production \
-            scripts/production-env.sh scripts/remote-deploy-production.sh
+            scripts/production-env.sh scripts/remote-deploy-production.sh scripts/cleanup-production-attempt.sh
           mkdir -p "${release_dir}"
           tar -xzf "${archive_path}" -C "${release_dir}"
           test -f "${release_dir}/package.json"
