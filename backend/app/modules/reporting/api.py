@@ -131,6 +131,32 @@ def list_latest_actors(response: Response,
     return WorkPage(items=items, total=total, page=page, page_size=page_size)
 
 
+@router.get("/group-actors", tags=["reporting"], response_model=WorkPage)
+def list_latest_group_actors(response: Response,
+                             principal: Annotated[HumanPrincipal, Depends(get_reporting_principal)],
+                             service: Annotated[ReportingService, Depends(get_service)],
+                             source: str | None = Query(default=None, max_length=80),
+                             group_id: str | None = Query(default=None, alias="groupId", max_length=200),
+                             actor_id: str | None = Query(default=None, alias="actorId", max_length=200),
+                             page: int = Query(default=1, ge=1, le=10000),
+                             page_size: int = Query(default=20, alias="pageSize", ge=1, le=100)) -> WorkPage:
+    # A producer can reconcile its own source, but cannot read another source.
+    if principal.api_token_id is not None and (
+        source is None or not service.repository.authorized(source, principal.api_token_id)
+    ):
+        raise ReportingForbidden()
+    rows, total = service.repository.latest_group_actors(source, group_id, actor_id, page, page_size)
+    response.headers["Cache-Control"] = "no-store"
+    items = []
+    for row in rows:
+        event = EventCreate.model_validate(row.payload)
+        lease_until = TypeAdapter(AwareDatetime).validate_python(event.detail["leaseUntil"])
+        lease_state = "expired" if lease_until <= datetime.now(UTC) else "active"
+        items.append(WorkEventRead(event=event, accepted_at=row.accepted_at, lease_state=lease_state,
+                                   producer_token_id=str(row.producer_token_id) if row.producer_token_id else None))
+    return WorkPage(items=items, total=total, page=page, page_size=page_size)
+
+
 @router.get("/summary", tags=["reporting"], response_model=DailySummary)
 def get_daily_summary(response: Response,
                       _principal: Annotated[HumanPrincipal, Depends(get_reporting_principal)],

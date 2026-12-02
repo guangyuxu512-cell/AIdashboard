@@ -170,6 +170,7 @@ def test_permissions_catalog_and_source_binding(store):
     catalog = {entry["id"] for entry in permissions_catalog(create_app())}
     assert WRITE_PERMISSION in catalog
     assert "GET /api/v1/reporting/work" in catalog
+    assert "GET /api/v1/reporting/group-actors" in catalog
     assert "PUT /api/v1/reporting/sources/{source}/tokens/{token_id}" not in catalog
     token = SimpleNamespace(enabled=True, revoked_at=None, expires_at=None, team_ids=None, permissions=[WRITE_PERMISSION])
     central = SimpleNamespace(get=lambda model, value: token)
@@ -238,6 +239,76 @@ def test_ai_presence_is_separate_from_product_work_and_cannot_go_backwards(store
         with pytest.raises(ValidationError):
             EventCreate.model_validate(event(eventType="actor.status", subject={"type": "actor", "id": "a"},
                 actor={"id": "different"}, status="idle"))
+
+
+def group_actor_event(group_id="group-a", actor_id="ai-a", sequence=1, status="working", event_id=None):
+    return EventCreate.model_validate(event(
+        eventId=event_id or str(uuid4()), eventType="group.status", status=status,
+        subject={"type": "group", "id": group_id}, group={"id": group_id, "name": "测试组"},
+        actor={"id": actor_id, "name": "自报 AI"}, taskId=None, attemptId=None,
+        occurredAt="2026-12-02T00:01:00+08:00",
+        detail={"stateSequence": sequence, "leaseUntil": "2026-12-02T00:03:00+08:00"},
+    ))
+
+
+def test_group_actor_state_is_explicit_and_lease_is_bounded():
+    data = group_actor_event()
+    body = data.model_dump(mode="json", by_alias=True, exclude_unset=True)
+    for change in (
+        {"actor": None},
+        {"group": {"id": "different"}},
+        {"subject": {"type": "product", "id": "group-a"}},
+        {"detail": {"stateSequence": 1}},
+        {"detail": {"stateSequence": True, "leaseUntil": "2026-12-02T00:03:00+08:00"}},
+        {"detail": {"stateSequence": 1, "leaseUntil": "2026-12-02T00:01:29+08:00"}},
+        {"detail": {"stateSequence": 1, "leaseUntil": "2026-12-02T01:01:01+08:00"}},
+    ):
+        with pytest.raises(ValidationError):
+            EventCreate.model_validate({**body, **change})
+
+
+def test_group_actor_states_are_independent_and_old_unknown_events_conflict(store):
+    factory, token = store
+    with factory() as session:
+        service = ReportingService(session)
+        first = group_actor_event(sequence=1)
+        service.ingest(first, token)
+        service.ingest(group_actor_event(sequence=4, status="completed"), token)
+        service.ingest(group_actor_event(actor_id="ai-b"), token)
+        service.ingest(group_actor_event(group_id="group-b"), token)
+        # A lost acknowledgement can be retried after a newer status arrived.
+        assert service.ingest(first, token)[1] is True
+        with pytest.raises(ReportingConflict):
+            service.ingest(group_actor_event(sequence=2), token)
+        with pytest.raises(ReportingConflict):
+            service.ingest(group_actor_event(sequence=4, status="failed"), token)
+        group_rows, total = service.repository.latest_group_actors("product-library", "group-a", None, 1, 20)
+        assert total == 2 and {row.status for row in group_rows} == {"completed", "working"}
+        ai_rows, total = service.repository.latest_group_actors("product-library", None, "ai-a", 1, 20)
+        assert total == 2 and {row.group_id for row in ai_rows} == {"group-a", "group-b"}
+
+
+def test_group_actor_api_requires_source_scope_and_keeps_expired_status(store):
+    factory, token = store
+    app = create_app()
+    app.dependency_overrides[get_reporting_principal] = lambda: HumanPrincipal(
+        user_id=uuid4(), display_name="test", api_token_id=token,
+    )
+    def session_override():
+        with factory() as session:
+            yield session
+    app.dependency_overrides[get_reporting_session] = session_override
+    with TestClient(app) as client:
+        payload = group_actor_event().model_dump(mode="json", by_alias=True, exclude_unset=True)
+        assert client.post("/api/v1/reporting/events", json=payload).status_code == 201
+        assert client.get("/api/v1/reporting/group-actors").status_code == 403
+        assert client.get("/api/v1/reporting/group-actors", params={"source": "other"}).status_code == 403
+        result = client.get("/api/v1/reporting/group-actors", params={
+            "source": "product-library", "groupId": "group-a", "actorId": "ai-a",
+        })
+        assert result.status_code == 200
+        assert result.json()["total"] == 1 and result.json()["items"][0]["leaseState"] == "expired"
+        assert result.json()["items"][0]["event"]["status"] == "working"
 
 
 def snapshot(snapshot_id, sequence, part, count, groups, event_id=None):

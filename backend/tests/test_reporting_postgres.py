@@ -36,7 +36,7 @@ def factory():
                            connect_args={"connect_timeout": 15})
     with engine.connect() as connection:
         assert connection.scalar(text("select current_database()")) == DB_NAME
-        assert connection.scalar(text("select version_num from reporting_alembic_version")) == "reporting_0006"
+        assert connection.scalar(text("select version_num from reporting_alembic_version")) == "reporting_0007"
     yield sessionmaker(bind=engine, expire_on_commit=False)
     engine.dispose()
 

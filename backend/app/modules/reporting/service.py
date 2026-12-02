@@ -35,7 +35,8 @@ class ReportingService:
         row = ReportingEvent(
             source=data.source, event_id=data.event_id, producer_token_id=token_id, event_type=data.event_type,
             occurred_at=data.occurred_at.astimezone(UTC), subject_type=data.subject.type, subject_id=data.subject.id,
-            group_id=data.group.id if data.group else None, task_id=data.task_id,
+            group_id=data.group.id if data.group else None,
+            group_actor_id=data.actor.id if data.event_type == "group.status" else None, task_id=data.task_id,
             attempt_id=data.attempt_id, state_sequence=data.detail.get("stateSequence"),
             status=data.status, digest=digest, payload=payload,
         )
@@ -44,6 +45,7 @@ class ReportingService:
             self.session.flush()
             self.repository.update_current_work(row)
             self.repository.update_current_actor(row)
+            self.repository.update_current_group_actor(row)
             accept_snapshot_part(self.session, data)
             self.session.commit()
             # PostgreSQL/SQLite upserts bypass ORM identity synchronization.

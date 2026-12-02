@@ -1,5 +1,5 @@
 """Run on the integration DB; a fixed disposable DB is allowed for self-test."""
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 import logging
 import secrets
 import sys
@@ -46,7 +46,8 @@ def main():
             if admin is None:
                 raise RuntimeError("Integration needs an existing active super account for authentication smoke")
             session.add(ApiToken(token_id=token_id, owner_user_id=admin.user_id, name="synthetic gate2",
-                token_hash=ApiTokenService._hash(raw), permissions=["POST /api/v1/reporting/events", "GET /api/v1/reporting/events"],
+                token_hash=ApiTokenService._hash(raw), permissions=["POST /api/v1/reporting/events", "GET /api/v1/reporting/events",
+                    "GET /api/v1/reporting/group-actors"],
                 team_ids=None, enabled=True))
             session.add(ReportingSourceToken(source=source, token_id=token_id))
             session.commit()
@@ -64,6 +65,26 @@ def main():
             assert client.post("/api/v1/reporting/events", json=body, headers=headers).status_code == 200
             assert client.post("/api/v1/reporting/events", json={**body, "source": "other"}, headers=headers).status_code == 403
             assert client.get("/api/v1/reporting/events", headers=headers, params={"source": source}).json()["total"] == 1
+            now = datetime.now(UTC)
+            group_body = {"schemaVersion": "1.0", "eventId": str(uuid4()), "eventType": "group.status",
+                "source": source, "occurredAt": now.isoformat(), "subject": {"type": "group", "id": "synthetic-group"},
+                "group": {"id": "synthetic-group"}, "actor": {"id": "synthetic-ai-a"}, "status": "working",
+                "detail": {"stateSequence": 1, "leaseUntil": (now + timedelta(seconds=120)).isoformat()}}
+            assert client.post("/api/v1/reporting/events", json=group_body, headers=headers).status_code == 201
+            other_actor = {**group_body, "eventId": str(uuid4()), "actor": {"id": "synthetic-ai-b"}}
+            assert client.post("/api/v1/reporting/events", json=other_actor, headers=headers).status_code == 201
+            finished = {**group_body, "eventId": str(uuid4()), "status": "completed",
+                        "detail": {**group_body["detail"], "stateSequence": 2}}
+            assert client.post("/api/v1/reporting/events", json=finished, headers=headers).status_code == 201
+            assert client.post("/api/v1/reporting/events", json=group_body, headers=headers).status_code == 200
+            stale = {**group_body, "eventId": str(uuid4())}
+            assert client.post("/api/v1/reporting/events", json=stale, headers=headers).status_code == 409
+            group_list = client.get("/api/v1/reporting/group-actors", headers=headers,
+                                    params={"source": source, "groupId": "synthetic-group"})
+            assert group_list.status_code == 200 and group_list.json()["total"] == 2
+            assert {item["event"]["status"] for item in group_list.json()["items"]} == {"working", "completed"}
+            assert client.get("/api/v1/reporting/group-actors", headers=headers,
+                              params={"source": "other"}).status_code == 403
             client.close()
         finally:
             session.close()
@@ -75,7 +96,7 @@ def main():
         if count != 0 or tokens != 0 or bindings != 0:
             raise RuntimeError("Synthetic Gate 2 records were not rolled back")
     engine.dispose()
-    print("integration authenticated API, source scope, idempotency and transaction rollback: PASS")
+    print("integration authenticated API, source scope, group actor status, idempotency and transaction rollback: PASS")
 
 
 if __name__ == "__main__":

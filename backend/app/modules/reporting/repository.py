@@ -6,7 +6,8 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
-from app.modules.reporting.models import ReportingActorCurrent, ReportingEvent, ReportingSourceToken, ReportingWorkCurrent
+from app.modules.reporting.models import ReportingActorCurrent, ReportingEvent, ReportingGroupActorCurrent, ReportingSourceToken, ReportingWorkCurrent
+from app.modules.reporting.exceptions import ReportingConflict
 from app.modules.reporting.snapshot_models import GroupSnapshot, GroupSnapshotCurrent, GroupSnapshotEntry, GroupSnapshotPart
 
 
@@ -52,6 +53,26 @@ class ReportingRepository:
     def update_current_actor(self, event: ReportingEvent) -> None:
         if event.event_type == "actor.status":
             self._update_latest(ReportingActorCurrent, "actor_id", event.subject_id, event)
+
+    def update_current_group_actor(self, event: ReportingEvent) -> None:
+        if event.event_type != "group.status":
+            return
+        model = ReportingGroupActorCurrent
+        insert_fn = sqlite_insert if self.session.get_bind().dialect.name == "sqlite" else pg_insert
+        statement = insert_fn(model).values(source=event.source, group_id=event.group_id,
+            actor_id=event.group_actor_id, event_id=event.event_id, state_sequence=event.state_sequence,
+            occurred_at=event.occurred_at, accepted_at=event.accepted_at)
+        new = statement.excluded
+        statement = statement.on_conflict_do_update(
+            index_elements=[model.source, model.group_id, model.actor_id],
+            set_={"event_id": new.event_id, "state_sequence": new.state_sequence,
+                  "occurred_at": new.occurred_at, "accepted_at": new.accepted_at},
+            where=new.state_sequence > model.state_sequence,
+        ).returning(model.event_id)
+        # Unknown older events indicate a restored sender or out-of-order producer.
+        # Duplicate eventIds are checked before this projection is updated.
+        if self.session.scalar(statement) is None:
+            raise ReportingConflict()
 
     def events(self, *, source: str | None, group_id: str | None, event_type: str | None,
                action: str | None, shop_id: str | None,
@@ -134,6 +155,25 @@ class ReportingRepository:
     def latest_actors(self, source: str | None, page: int, page_size: int):
         current = ReportingActorCurrent
         filters = [] if source is None else [current.source == source]
+        total = self.session.scalar(select(func.count()).select_from(current).where(*filters))
+        page_rows = select(current.source, current.event_id, current.occurred_at).where(*filters).order_by(
+            current.occurred_at.desc(), current.source, current.event_id,
+        ).offset((page - 1) * page_size).limit(page_size).subquery()
+        query = select(ReportingEvent).join(
+            page_rows, (page_rows.c.source == ReportingEvent.source) & (page_rows.c.event_id == ReportingEvent.event_id),
+        ).order_by(page_rows.c.occurred_at.desc(), page_rows.c.source, page_rows.c.event_id)
+        return self.session.scalars(query).all(), total or 0
+
+    def latest_group_actors(self, source: str | None, group_id: str | None, actor_id: str | None,
+                            page: int, page_size: int):
+        current = ReportingGroupActorCurrent
+        filters = []
+        if source is not None:
+            filters.append(current.source == source)
+        if group_id is not None:
+            filters.append(current.group_id == group_id)
+        if actor_id is not None:
+            filters.append(current.actor_id == actor_id)
         total = self.session.scalar(select(func.count()).select_from(current).where(*filters))
         page_rows = select(current.source, current.event_id, current.occurred_at).where(*filters).order_by(
             current.occurred_at.desc(), current.source, current.event_id,
