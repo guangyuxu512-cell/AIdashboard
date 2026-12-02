@@ -1,4 +1,4 @@
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Response, status
@@ -59,9 +59,10 @@ def get_worker_service(
 def to_device_read(
     device: Device,
     runtime: DeviceRuntimeRead | None,
+    workstation_runtime=None,
 ) -> DeviceRead:
     return DeviceRead.model_validate(device).model_copy(
-        update={"worker_runtime": runtime},
+        update={"worker_runtime": runtime, "workstation_runtime": workstation_runtime},
     )
 
 
@@ -71,7 +72,9 @@ def list_devices(
     pagination: Annotated[PaginationParams, Depends()],
     service: Annotated[DeviceService, Depends(get_device_service)],
     worker_service: Annotated[WorkerService, Depends(get_worker_service)],
+    response: Response,
     q: Annotated[str | None, Query(min_length=1, max_length=100)] = None,
+    include_workstation: bool = False,
 ) -> Page[DeviceRead]:
     devices, total = service.list(
         actor=actor,
@@ -82,9 +85,12 @@ def list_devices(
     runtimes = worker_service.get_runtime_reads(
         [device.device_id for device in devices],
     )
+    workstations = service.workstation_runtime_reads(devices) if include_workstation else {}
+    if include_workstation:
+        response.headers['Cache-Control'] = 'no-store'
     return Page[DeviceRead](
         items=[
-            to_device_read(device, runtimes.get(device.device_id))
+            to_device_read(device, runtimes.get(device.device_id), workstations.get(device.device_id))
             for device in devices
         ],
         total=total,
@@ -155,7 +161,12 @@ def get_device_local_shops(
     device_id: UUID,
     actor: Annotated[ActorContext, Depends(get_device_authorized_actor)],
     service: Annotated[DeviceService, Depends(get_device_service)],
+    response: Response,
+    executor_kind: Literal["worker", "workstation"] = "worker",
 ) -> DeviceLocalShopInventoryRead:
+    if executor_kind == "workstation":
+        response.headers['Cache-Control'] = 'no-store'
+        return service.get_workstation_local_shops(actor, device_id)
     return service.get_local_shops(actor, device_id)
 
 
@@ -168,7 +179,12 @@ def get_device_skill_capabilities(
     actor: Annotated[ActorContext, Depends(get_device_authorized_actor)],
     service: Annotated[DeviceService, Depends(get_device_service)],
     worker_service: Annotated[WorkerService, Depends(get_worker_service)],
+    response: Response,
+    executor_kind: Literal["worker", "workstation"] = "worker",
 ) -> list[DeviceSkillCapabilityRead]:
+    if executor_kind == "workstation":
+        response.headers['Cache-Control'] = 'no-store'
+        return service.get_workstation_capabilities(actor, device_id)
     service.get(actor, device_id)
     return worker_service.get_skill_capability_reads(device_id)
 

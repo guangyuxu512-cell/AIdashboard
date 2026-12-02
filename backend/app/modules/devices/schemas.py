@@ -34,6 +34,15 @@ class DeviceUpdate(BaseModel):
         return self
 
 
+class DeviceWorkstationRuntimeRead(BaseModel):
+    device_id: UUID
+    app_version: str
+    connection_status: Literal["online", "offline"]
+    last_seen_at: datetime | None
+    instance_id: UUID
+    generation: int
+
+
 class DeviceRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -44,6 +53,7 @@ class DeviceRead(BaseModel):
     note: str | None
     deleted_at: datetime | None
     worker_runtime: DeviceRuntimeRead | None = None
+    workstation_runtime: DeviceWorkstationRuntimeRead | None = None
     created_at: datetime
     updated_at: datetime
 
