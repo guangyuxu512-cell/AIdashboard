@@ -183,6 +183,7 @@ migration_source="$test_root/migration-source"
 mkdir -p \
     "$migration_source/backend/app" \
     "$migration_source/backend/migrations" \
+    "$migration_source/backend/reporting_migrations" \
     "$migration_source/frontend/deploy" \
     "$migration_source/deploy/production" \
     "$migration_source/scripts"
@@ -195,6 +196,7 @@ touch \
     "$migration_source/backend/compose.yaml" \
     "$migration_source/backend/pyproject.toml" \
     "$migration_source/backend/alembic.ini" \
+    "$migration_source/backend/reporting-alembic.ini" \
     "$migration_source/frontend/Dockerfile" \
     "$migration_source/frontend/deploy/default.conf.template" \
     "$migration_source/deploy/production/compose.yaml" \
