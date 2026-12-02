@@ -83,6 +83,14 @@ jobs:
           python -m alembic -c reporting-alembic.ini upgrade head
           python -m pytest -q -o addopts='' -m integration tests/integration/test_postgresql_reporting_v1.py
 
+      - name: Verify native workstation readiness in an isolated PostgreSQL database
+        working-directory: backend
+        run: |
+          python -c "import psycopg; c=psycopg.connect('postgresql://control_center_ci:control_center_ci@127.0.0.1:5432/control_center_ci', autocommit=True); c.execute('CREATE DATABASE control_center_feat_rpa_native_readiness'); c.close()"
+          export BACKEND_DATABASE_URL='postgresql+psycopg://control_center_ci:control_center_ci@127.0.0.1:5432/control_center_feat_rpa_native_readiness'
+          export BACKEND_ENCRYPTION_KEY="$(python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())')"
+          python -m pytest -q -o addopts='' -m integration tests/integration/test_workstation_readiness.py
+
       - name: Verify watchdog reporting in an isolated PostgreSQL database
         working-directory: backend
         run: |

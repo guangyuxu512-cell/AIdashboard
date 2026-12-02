@@ -57,6 +57,10 @@ class Settings(BaseSettings):
     application_shop_session_clients_file: Path | None = None
     application_worker_precheck_enabled: bool = False
     application_worker_precheck_clients_file: Path | None = None
+    # A workstation can outlive the legacy Worker switch. None preserves the
+    # existing deployment behavior until the independent setting is configured.
+    application_workstation_precheck_enabled: bool | None = None
+    application_workstation_precheck_clients_file: Path | None = None
     worker_capability_package_dir: Path | None = None
     # Destination is configured centrally; devices never accept a task-supplied URL.
     operations_selection_origin: str | None = None

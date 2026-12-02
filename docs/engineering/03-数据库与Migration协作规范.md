@@ -1,5 +1,11 @@
 # 数据库与 Migration 协作规范
 
+## 2026-12-02 RPA 原生执行器状态（0062 reserved）
+
+- 为 `feat/rpa-native-readiness-20261202` 预留业务库唯一 Slot `20261202_0062`，down 为 `20261129_0061`。仅新增独立工作站实例、能力、无敏感会话的店铺快照和服务端 fencing；不改旧 Worker、现有店铺映射或任何任务租约。
+- Feature 使用可重建的 `control_center_feat_rpa_native_readiness`，禁止在生产、Main 或 Integration 开发 DDL；Integration 验收另用 `control_center_integration` 并先备份。上线前需完成商品库新版本契约、混合执行器路由、真实设备和旧在途任务排空验证。
+- 应用回退关闭新入口并保留新表及事实；降级仅允许经过核对的空 Feature 库，不得清理生产记录。
+
 ## 2026-12-02 跨软件汇总（独立库 reporting_0001 active）
 
 - 原汇总候选已合入 Green dev `4e501cfa1d2841a975239a158f4e86a0605270d3`（CI `46806529708` 成功），尚未发布。继续使用同一汇总 Slot，为 `feat/group-ai-status-20261202` 预留 `reporting_0007`，down 为 `reporting_0006`：只在汇总库增加每个来源、分组、AI 实例的状态追踪；不改任何业务表、商品领取或预检。不同 AI 的状态独立，过期只标待确认，不推断整个分组完成。迁移升级测试另使用本机临时 PostgreSQL 的 `control_center_feat_ai_reporting_migration_v5_20261202`。
