@@ -7,6 +7,15 @@ export interface DeviceRuntimeReadDto {
   updated_at: string
 }
 
+export interface DeviceWorkstationRuntimeReadDto {
+  device_id: string
+  app_version: string
+  connection_status: 'online' | 'offline'
+  last_seen_at: string | null
+  instance_id: string
+  generation: number
+}
+
 export interface WatchdogItemDto {
   id: string
   name: string
@@ -32,6 +41,7 @@ export interface DeviceReadDto {
   note: string | null
   deleted_at: string | null
   worker_runtime: DeviceRuntimeReadDto | null
+  workstation_runtime?: DeviceWorkstationRuntimeReadDto | null
   created_at: string
   updated_at: string
 }

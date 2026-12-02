@@ -44,6 +44,17 @@ class WorkstationService:
             raise DeviceNotFoundError()
         return DeviceIdentityRead(device_id=device.device_id, device_enabled=True)
 
+    def require_live_instance(self, device_id: UUID, identity: WorkstationIdentity, *,
+                              now: datetime | None = None) -> None:
+        """Fence a native claim to the device's currently reporting process."""
+        now = now or datetime.now(UTC)
+        records = self.repository.get_many([device_id])
+        record = records[0] if records else None
+        self._check_identity(record, identity)
+        if (record is None or record.last_seen_at is None
+                or not now - timedelta(seconds=HEARTBEAT_TIMEOUT_SECONDS) <= record.last_seen_at <= now):
+            raise WorkstationStaleReport()
+
     def register(self, device_id: UUID, data: WorkstationRegistration, *, now: datetime | None = None) -> RegistrationReceipt:
         now = now or datetime.now(UTC)
         self._lock_enabled_device(device_id)

@@ -156,6 +156,30 @@ jobs:
           [System.IO.File]::WriteAllText($publicKey, [Convert]::ToBase64String([byte[]]::new(32)))
           ./scripts/build-worker.ps1 -SkipTests -CapabilityPublicKeyFile $publicKey
           ./scripts/test-worker-package.ps1
+      - name: Build and verify the signed workstation capability host
+        shell: pwsh
+        run: |
+          $python = Join-Path $env:RUNNER_TEMP 'verify-worker/Scripts/python.exe'
+          $keyScript = @'
+          import base64, os
+          from pathlib import Path
+          from cryptography.hazmat.primitives import serialization
+          from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+          root = Path(os.environ['RUNNER_TEMP'])
+          key = Ed25519PrivateKey.generate()
+          root.joinpath('native-synthetic-key.pem').write_bytes(key.private_bytes(
+              serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+          public = key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+          root.joinpath('capability-public-key.txt').write_text(base64.b64encode(public).decode(), encoding='ascii')
+          '@
+          $keyScript | & $python -
+          if ($LASTEXITCODE -ne 0) { throw 'Synthetic signing key generation failed' }
+          $output = Join-Path $PWD 'dist/native-capability-ci'
+          ./scripts/build-workstation-capability-host.ps1 -Python $python -CapabilityPublicKeyFile (Join-Path $env:RUNNER_TEMP 'capability-public-key.txt') -OutputRoot $output
+          $env:NATIVE_SYNTHETIC_HOST = Join-Path $output 'packages/capability-host/capability-host.exe'
+          $env:NATIVE_SYNTHETIC_KEY = Join-Path $env:RUNNER_TEMP 'native-synthetic-key.pem'
+          & $python -m pytest worker/tests/packaged_native_capability.py -q
+          if ($LASTEXITCODE -ne 0) { throw 'Packaged capability verification failed' }
       - name: Upload scoped verification report
         if: always()
         uses: actions/upload-artifact@v4
