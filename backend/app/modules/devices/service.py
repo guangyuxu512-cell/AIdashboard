@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from uuid import UUID
 
 from sqlalchemy import and_, or_, select
@@ -23,6 +24,8 @@ from app.modules.workers.repository import WorkerRepository
 from app.modules.workers.precheck_models import WorkerRpaShopInventory
 from app.modules.workers.session_health import merge_session_observations, worker_session_observation
 from app.modules.workers.service import WorkerService
+from app.modules.workstations.models import WorkstationReadiness
+from app.modules.workstations.service import HEARTBEAT_TIMEOUT_SECONDS, INVENTORY_TIMEOUT_SECONDS
 from app.modules.tasks.models import Task
 
 
@@ -72,12 +75,37 @@ class DeviceService:
         runtimes = WorkerService(self.session, repository=self.worker_repository).get_runtime_reads(
             [device.device_id for device in devices],
         )
+        workstations = {row.device_id: row for row in self.session.scalars(
+            select(WorkstationReadiness).where(WorkstationReadiness.device_id.in_(
+                [device.device_id for device in devices])))} if devices else {}
+        now = datetime.now(UTC)
         result = []
         for device in devices:
-            inventory = self.get_local_shops(actor, device.device_id)
+            runtime = runtimes.get(device.device_id)
+            workstation = workstations.get(device.device_id)
+            legacy_current = bool(runtime and runtime.connection_status == "online"
+                                  and now - timedelta(seconds=HEARTBEAT_TIMEOUT_SECONDS) <= runtime.last_seen_at <= now)
+            # The overview may show the native workstation's own snapshot once
+            # the old Worker is offline. The legacy per-device API remains
+            # Worker-only, so existing operations callers are not re-routed.
+            if not legacy_current and workstation and workstation.last_inventory_at:
+                native_current = bool(device.enabled and workstation.released_at is None and workstation.last_seen_at
+                    and now - timedelta(seconds=HEARTBEAT_TIMEOUT_SECONDS) <= workstation.last_seen_at <= now)
+                inventory_current = bool(native_current and workstation.inventory_available
+                    and now - timedelta(seconds=INVENTORY_TIMEOUT_SECONDS) <= workstation.last_inventory_at <= now)
+                snapshot = SimpleNamespace(available=inventory_current,
+                    last_discovered_at=workstation.last_inventory_at, shops=workstation.shops)
+                inventory = self._project_local_shops(device.device_id, snapshot)
+                if not inventory_current:
+                    inventory = inventory.model_copy(update={"available": False, "shops": [
+                        shop.model_copy(update={"session_status": "unknown", "compass_session_status": "unknown",
+                                                "compass_session_verified": None})
+                        for shop in inventory.shops]})
+            else:
+                inventory = self.get_local_shops(actor, device.device_id)
             result.append(DeviceShopOverviewRead(
                 **inventory.model_dump(), device_name=device.display_name,
-                device_enabled=device.enabled, worker_runtime=runtimes.get(device.device_id),
+                device_enabled=device.enabled, worker_runtime=runtime,
             ))
         return result
 
@@ -103,6 +131,9 @@ class DeviceService:
         # Check the existing device/team authorization before reading inventory.
         self.get(actor, device_id)
         inventory = self.session.get(WorkerRpaShopInventory, device_id)
+        return self._project_local_shops(device_id, inventory)
+
+    def _project_local_shops(self, device_id: UUID, inventory) -> DeviceLocalShopInventoryRead:
         if inventory is None:
             return DeviceLocalShopInventoryRead(
                 device_id=device_id, available=False, last_discovered_at=None, shops=[],

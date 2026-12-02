@@ -189,6 +189,7 @@ def test_overview_uses_only_actor_scoped_devices():
         "sessionStored": True, "sessionRevision": "a" * 64,
     }])
     session.execute.return_value.all.return_value = []
+    session.scalars.return_value = []
     with patch("app.modules.devices.service.WorkerService") as workers:
         workers.return_value.get_runtime_reads.return_value = {}
         result = DeviceService(session, repository=repository).list_shop_overview(actor)

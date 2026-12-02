@@ -35,6 +35,8 @@ from app.modules.workers.precheck_api import application_router as application_w
 from app.modules.workers.precheck_api import worker_router as worker_precheck_router
 from app.modules.workers.selection_delivery_api import router as worker_selection_delivery_router
 from app.modules.workers.reconcile import reconcile_offline_devices_forever
+from app.modules.workstations.api import router as workstations_router
+from app.modules.workstations.api import application_router as application_workstations_router
 
 
 @asynccontextmanager
@@ -106,12 +108,14 @@ def create_app() -> FastAPI:
     application.include_router(reporting_router)
     application.include_router(operating_dashboard_router)
     application.include_router(application_worker_precheck_router)
+    application.include_router(application_workstations_router)
     application.include_router(tasks_router)
     if not settings.central_schedules_retired:
         application.include_router(schedules_router)
         from app.modules.schedules.operations_api import router as operations_schedule_router
         application.include_router(operations_schedule_router)
     application.include_router(workers_router)
+    application.include_router(workstations_router)
     application.include_router(build_capability_package_router(get_settings().worker_capability_package_dir))
     application.include_router(build_base_update_router(get_settings().worker_capability_package_dir))
     application.include_router(build_rpa_update_router(get_settings().worker_capability_package_dir))
