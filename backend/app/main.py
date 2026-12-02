@@ -19,7 +19,6 @@ from app.modules.assets.api import router as assets_router
 from app.modules.devices.api import router as devices_router
 from app.modules.human_auth.api import router as human_auth_router
 from app.modules.notifications.api import router as notifications_router
-from app.modules.reporting.api import router as reporting_router
 from app.modules.operating_dashboard.api import router as operating_dashboard_router
 from app.modules.schedules.api import router as schedules_router
 from app.modules.schedules.scheduler import trigger_due_schedules_forever
@@ -103,7 +102,6 @@ def create_app() -> FastAPI:
     application.include_router(users_router)
     application.include_router(devices_router)
     application.include_router(notifications_router)
-    application.include_router(reporting_router)
     application.include_router(operating_dashboard_router)
     application.include_router(application_worker_precheck_router)
     application.include_router(tasks_router)

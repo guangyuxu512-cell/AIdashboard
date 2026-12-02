@@ -99,10 +99,8 @@ for required_path in \
     backend/compose.yaml \
     backend/pyproject.toml \
     backend/alembic.ini \
-    backend/reporting-alembic.ini \
     backend/app \
     backend/migrations \
-    backend/reporting_migrations \
     frontend/Dockerfile \
     frontend/deploy/default.conf.template \
     deploy/production/compose.yaml \
@@ -139,7 +137,6 @@ BACKEND_BIND_PORT="$(production_env_read BACKEND_BIND_PORT || printf '18001')"
 FRONTEND_BIND_PORT="$(production_env_read FRONTEND_BIND_PORT || printf '18080')"
 BACKEND_ASSET_STORAGE_MODE="$(production_env_read BACKEND_ASSET_STORAGE_MODE || printf 'local')"
 BACKEND_ASSET_STORAGE_VOLUME_SOURCE="$(production_env_read BACKEND_ASSET_STORAGE_VOLUME_SOURCE || true)"
-REPORTING_DATABASE_CONFIGURED="$(production_env_read BACKEND_REPORTING_DATABASE_URL || true)"
 PRODUCTION_BUILDX_BUILDER="$(production_env_read PRODUCTION_BUILDX_BUILDER || true)"
 # ProductDataCenter keeps its image bytes on NAS.  This fixed private-overlay
 # origin is rendered only into the host Nginx vhost; it is never exposed as an
@@ -253,9 +250,6 @@ fi
 pc_assets_capture_image "$static_store" "$release_sha" "ecommerce-control-center-frontend-prod:$release_sha"
 deployment_runtime_changed=true
 "${compose[@]}" run --rm backend python -m alembic upgrade head
-if [[ -n "$REPORTING_DATABASE_CONFIGURED" ]]; then
-    "${compose[@]}" run --rm backend python -m alembic -c reporting-alembic.ini upgrade head
-fi
 
 ln -sfn "$release_directory" "$remote_root/current"
 "${compose[@]}" up -d backend frontend
@@ -324,9 +318,6 @@ fi
 "${compose[@]}" exec -T backend python -c \
     "from sqlalchemy import text; from app.core.database import get_database_engine; engine=get_database_engine(); connection=engine.connect(); print('database=' + connection.scalar(text('select current_database()'))); connection.close(); engine.dispose()"
 "${compose[@]}" exec -T backend python -m alembic current
-if [[ -n "$REPORTING_DATABASE_CONFIGURED" ]]; then
-    "${compose[@]}" exec -T backend python -m alembic -c reporting-alembic.ini current
-fi
 
 deployment_succeeded=true
 # Only successful activation advances retention/pruning. Failure cleanup never
