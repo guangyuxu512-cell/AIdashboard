@@ -24,7 +24,7 @@ Feature Gate 1
 - 归档只由 `git archive --format=tar.gz --output=... <sha>` 从提交生成。完整 Backend、PC、
   Compose 与原远程脚本沿用原白名单；上传的脚本也从同一归档提取，不读取本地未提交源码或 `.env`。
 - 本地与应急入口在服务器同一 `.deploy.lock` 上互斥；`flock` 不可用或已有部署持锁时失败，不并行迁移、
-  切换 `current` 或回滚。锁覆盖读取旧 current 到 EXIT 清理，退出码 75 表示有部署正在进行。
+  切换 `current` 或回滚。锁覆盖读取旧 current 到退出时必要的回滚，退出码 75 表示有部署正在进行。
 - current 已为目标 SHA 时，在相同锁下调用 `deploy/production/verify-active-release.sh`，核三个容器的
   实际 image tag 等于目标 SHA、均 running/未暂停、Backend/Signer 均 healthy；Frontend 沿用仅 running
   标准。全部匹配才跳过上传/迁移，再核公网 health。混版、缺失或不健康会失败并保留现场，不能仅凭
@@ -44,7 +44,11 @@ Gate/CI 与本次备份证据核齐后，Main 才执行同一命令并加 `-Mode
 备份引用应指向包含路径、大小、SHA-256 和可读性验证的现有 Release Gate 记录；该参数只登记证据引用，
 不创建或验证备份，不取代备份步骤。不能因为本地可 SSH 就跳过失败的 main CI。
 本地收据/归档在 ignored `.dev-runtime/production-deploy/<sha>-<attempt>/`；支持显式指定不存在的
-输出目录。`receipt.json` 记录目标 SHA、CI Run、归档 SHA-256、attempt、备份引用与最终结果。
+输出目录。`receipt.json` 记录目标 SHA、CI Run、归档 SHA-256、远端临时脚本 SHA-256、attempt、备份引用与最终结果。
+部署及失败回滚不删除归档、临时脚本、失败目录或导出材料。确认线上状态后，在独立操作中使用该收据和
+`scripts/cleanup-production-attempt.sh` 清理本次的精确临时文件、带本次标记的导出容器与临时目录；
+脚本校验 SHA、文件哈希、目标路径、容器标签及同一部署锁，不会删除当前 release 或业务数据。
+清理失败或被执行策略拒绝时保留现场，报告残留，不影响已完成的发布或擅自绕过策略。
 
 本地断线、关机或 SSH 非零退出后，结果按 `FAILED_REQUIRES_SITE_CHECK` 处理，不能直接判定已回滚或重试。
 Main 先核同一锁有无持有者、服务器 current、三个容器实际 SHA/健康、Migration Head、Nginx 和静态资产；
@@ -87,19 +91,22 @@ Compose 的共享路径禁止自动创建；部署脚本在启动容器前准备
 
 `deploy/production/pc-static-assets.sh` 只保留 Vite 带哈希的 JS/MJS、CSS、字体与图片，支持含 `.vue_...`
 的依赖名称；不导出历史 index.html、sourcemap、API 数据、环境文件、日志或 symlink。
-相同路径但字节不同必须中止发布，不能覆盖旧窗口依赖。新文件完成复制后才原子移入公开目录。
+相同路径但字节不同必须中止发布，不能覆盖旧窗口依赖。新文件完成复制后使用同一存储内的硬链接原子公开，
+不在部署步骤移动或删除文件；release 与公开资源必须处于同一文件系统，无法建立硬链接时安全失败。
 helper 放在现有 `deploy/production` 归档范围内，远程必需文件预检和 CI 真实归档解包都检查它。
 
 保留策略为退出 active 后至少 7 天（604800 秒），当前和最近一份回滚 release 始终保护。
 成功切换才记录旧 active 的 `retired-at`；后续部署不会刷新已经 retired 的时钟。首次安装没有可证明的
 历史退出时间，因此将仍有本地镜像的历史 release 导入，并从首次成功启用给予 7 天宽限。
 已被回收的旧镜像无法凭空恢复：发布前必须核对已确认受影响的 f625 资产实际导入清单，缺少则暂停发布。
-当前旧镜像与新镜像的提取必须成功后才替换服务。每次提取用未启动的临时容器，结束时仅删除该容器。
+当前旧镜像与新镜像的提取必须成功后才替换服务。每次提取用未启动、带本次 SHA 标签的临时容器；
+容器及其临时目录记录在 `.cleanup-pending-<sha>`，由独立清理步骤核验后处理。
 
 同 SHA 跳过在资源处理之前完成，不续期。失败候选不触发 pruning，原 current/历史文件保持；失败期间
-已导入的哈希文件可保留，到下次成功激活再计时。只有不再被任何保留 release 使用的文件才删除。
-激活/健康校验已经成功之后若 retention/pruning 失败，命令仍失败并要求 Main 核对现场，但不会撤销健康
-current 或删除共享历史目录；此时不得把“工作流失败”直接等同于服务已回滚，也不得盲目重建同 SHA。
+已导入的哈希文件可保留，到下次成功激活再计时。成功部署只记录退役时间，七天后的资源裁剪通过独立
+维护动作调用 `deploy/production/pc-static-prune.sh`，不得与部署放在同一个命令或脚本中；只有不再被
+任何保留 release 使用的文件才删除，当前和最近回滚版本始终保留。旧的数值 `retired-at` 格式保持兼容，
+重新启用版本采用独立代次记录，下一次退役重新计时。
 
 回滚到支持此机制的版本时保留共享目录/只读挂载，旧静态引用继续可用。回滚到本修复之前的 Frontend
 镜像/Compose 会失去 archive fallback 和更新提示；Main 必须同时保留本修复的 Nginx 模板及只读挂载

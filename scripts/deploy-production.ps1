@@ -79,7 +79,7 @@ function Invoke-ProductionDeployment {
     $archivePaths = @(
         '.dockerignore', 'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml',
         'backend', 'frontend', 'deploy/production',
-        'scripts/production-env.sh', 'scripts/remote-deploy-production.sh'
+        'scripts/production-env.sh', 'scripts/remote-deploy-production.sh', 'scripts/cleanup-production-attempt.sh'
     )
     $archiveExclusions = @(':(exclude)**/.env', ':(exclude)**/.env.*')
     Invoke-ProductionCommand git (@('-C', $RepositoryRoot, 'archive', '--format=tar.gz', "--output=$archive", $Sha, '--') + $archivePaths + $archiveExclusions)
@@ -90,6 +90,7 @@ function Invoke-ProductionDeployment {
         throw 'The target release does not contain the shared production deployment lock; complete the reviewed CD transition first.'
     }
     $archiveHash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+    $remoteScriptHash = (Get-FileHash -LiteralPath $remoteScript -Algorithm SHA256).Hash.ToLowerInvariant()
     $remoteRoot = '/opt/ecommerce-control-center/production'
     $remoteArchive = "/tmp/control-center-production-$Sha-$attempt.tar.gz"
     $remoteScriptPath = "/tmp/control-center-production-deploy-$Sha-$attempt.sh"
@@ -98,6 +99,7 @@ function Invoke-ProductionDeployment {
         mode = $DeploymentMode; deploy_sha = $Sha; ci_run_id = $ci.RunId; ci_run_url = $ci.RunUrl
         created_at_utc = [DateTimeOffset]::UtcNow.ToString('o'); attempt = $attempt
         archive = $archive; archive_sha256 = $archiveHash; archive_paths = $archivePaths; archive_exclusions = $archiveExclusions
+        remote_archive = $remoteArchive; remote_script = $remoteScriptPath; remote_script_sha256 = $remoteScriptHash
         ssh_target = $Target; public_health = "https://$PublicAddress/health"; backup_reference = $Backup
         result = 'PLAN_ONLY'; server_contacted = $false
     }
@@ -120,7 +122,7 @@ function Invoke-ProductionDeployment {
             Invoke-ProductionCommand ssh ($sshOptions + @($Target, "install -d -m 0750 $remoteRoot"))
             Invoke-ProductionCommand scp ($sshOptions + @($archive, "${Target}:$remoteArchive"))
             Invoke-ProductionCommand scp ($sshOptions + @($remoteScript, "${Target}:$remoteScriptPath"))
-            $deployCommand = "printf '%s  %s\n' '$archiveHash' '$remoteArchive' | sha256sum -c - && chmod 0700 '$remoteScriptPath' && '$remoteScriptPath' '$remoteRoot' '$remoteArchive' '$Sha'; status=`$?; rm -f -- '$remoteScriptPath'; exit `$status"
+            $deployCommand = "printf '%s  %s\n' '$archiveHash' '$remoteArchive' | sha256sum -c - && chmod 0700 '$remoteScriptPath' && '$remoteScriptPath' '$remoteRoot' '$remoteArchive' '$Sha'"
             Invoke-ProductionCommand ssh ($sshOptions + @($Target, $deployCommand))
             $receipt.result = 'DEPLOYED_PENDING_PUBLIC_HEALTH'
         }
