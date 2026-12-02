@@ -202,7 +202,9 @@ touch \
     "$migration_source/deploy/production/compose.yaml" \
     "$migration_source/deploy/production/host-nginx.conf.template"
 cp "$repository_root/scripts/production-env.sh" "$migration_source/scripts/production-env.sh"
+cp "$repository_root/scripts/cleanup-production-attempt.sh" "$migration_source/scripts/cleanup-production-attempt.sh"
 cp "$repository_root/deploy/production/pc-static-assets.sh" "$migration_source/deploy/production/pc-static-assets.sh"
+cp "$repository_root/deploy/production/pc-static-prune.sh" "$migration_source/deploy/production/pc-static-prune.sh"
 cp "$repository_root/deploy/production/verify-active-release.sh" "$migration_source/deploy/production/verify-active-release.sh"
 
 test_certificate="$test_root/fullchain.pem"

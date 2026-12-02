@@ -10,7 +10,8 @@ a=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 b=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 c=cccccccccccccccccccccccccccccccccccccccc
 d=dddddddddddddddddddddddddddddddddddddddd
-mkdir -p "$test_root/a" "$test_root/b" "$test_root/c" "$test_root/d"
+e=eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
+mkdir -p "$test_root/a" "$test_root/b" "$test_root/c" "$test_root/d" "$test_root/e"
 printf 'old chunk' > "$test_root/a/old-12345678.js"
 printf 'old style' > "$test_root/a/old-12345678.css"
 printf 'font' > "$test_root/a/font-12345678.woff2"
@@ -30,6 +31,7 @@ printf 'new chunk' > "$test_root/b/new-12345678.js"
 cp "$test_root/a/shared-12345678.js" "$test_root/b/"
 printf 'third chunk' > "$test_root/c/third-12345678.js"
 printf 'failed chunk' > "$test_root/d/failed-12345678.js"
+printf 'new isolated chunk' > "$test_root/e/isolated-12345678.js"
 
 pc_assets_import "$store" "$a" "$test_root/a"
 pc_assets_activate "$store" "$a" '' 1000
@@ -60,10 +62,22 @@ test -f "$store/public/assets/shared-12345678.js"
 test "$(cat "$store/releases/$b/retired-at")" = 700001
 # Reactivating a retained release starts a new service lifetime.
 pc_assets_activate "$store" "$b" "$c" 700002
-test "$(cat "$store/releases/$b/retired-at")" = active
+test "$(cat "$store/releases/$b/retired-at")" = 700001
+test "$(cat "$store/releases/$b/activation-generation")" -gt 0
 test -f "$store/public/assets/third-12345678.js"
+# A subsequent retirement starts a new timer without deleting the old marker.
+pc_assets_activate "$store" "$c" "$b" 700003
+test "$(cat "$store/releases/$b/retired-at")" = 700003
 printf 'collision' > "$test_root/c/shared-12345678.js"
 if pc_assets_import "$store" "$c" "$test_root/c" 2>/dev/null; then
     echo 'Expected collision rejection' >&2; exit 1
 fi
+mkdir -p "$test_root/no-hardlinks"
+printf '#!/bin/sh\nexit 1\n' > "$test_root/no-hardlinks/ln"
+chmod 0700 "$test_root/no-hardlinks/ln"
+if PATH="$test_root/no-hardlinks:$PATH" pc_assets_import "$store" "$e" "$test_root/e" 2>/dev/null; then
+    echo 'Expected hard-link failure to stop publishing' >&2; exit 1
+fi
+test ! -e "$store/public/assets/isolated-12345678.js"
+test -f "$store/public/assets/shared-12345678.js"
 printf 'PASS: static asset filtering, byte integrity, seven-day retirement, shared hashes, current/rollback protection and failed candidate preservation\n'

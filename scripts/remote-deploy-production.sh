@@ -94,8 +94,10 @@ for required_path in \
     deploy/production/compose.yaml \
     deploy/production/host-nginx.conf.template \
     deploy/production/pc-static-assets.sh \
+    deploy/production/pc-static-prune.sh \
     deploy/production/verify-active-release.sh \
-    scripts/production-env.sh; do
+    scripts/production-env.sh \
+    scripts/cleanup-production-attempt.sh; do
     if [[ ! -e "$release_directory/$required_path" ]]; then
         echo "Production release is missing $required_path" >&2
         exit 2
