@@ -3,14 +3,16 @@ from typing import Annotated
 from typing import Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Response, status
+from fastapi import APIRouter, Depends, Header, Request, Response, status
+from fastapi.security import HTTPAuthorizationCredentials
 from sqlalchemy.orm import Session
 
+from app.core.config import Settings, get_settings
 from app.core.database import get_database_session
-from app.modules.sessions.application_auth import ApplicationPrincipal
+from app.modules.sessions.application_auth import ApplicationAuthenticator, ApplicationPrincipal
 from app.modules.workers.auth import get_worker_principal
-from app.modules.workers.precheck_api import _enabled, _service, require_precheck_application
-from app.modules.workers.precheck_service import WorkerPrecheckService
+from app.modules.workers.precheck_api import bearer, require_precheck_application
+from app.modules.workers.precheck_service import PrecheckUnavailable, WorkerPrecheckService
 from app.modules.workers.service import WorkerPrincipal
 from app.modules.workstations.precheck import WorkstationPrecheckView
 from app.modules.workstations.schemas import (DeviceIdentityRead, ExecutorDeviceShop, RegistrationReceipt, ReportReceipt,
@@ -24,6 +26,40 @@ application_router = APIRouter(prefix="/internal/applications/v1/workstations", 
 
 def get_workstation_service(session: Annotated[Session, Depends(get_database_session)]) -> WorkstationService:
     return WorkstationService(session)
+
+
+def _workstation_enabled(settings: Settings) -> bool:
+    value = settings.application_workstation_precheck_enabled
+    return settings.application_worker_precheck_enabled if value is None else value
+
+
+def _require_workstation_enabled(settings: Annotated[Settings, Depends(get_settings)]) -> None:
+    if not _workstation_enabled(settings):
+        raise PrecheckUnavailable()
+
+
+def _workstation_authenticator(settings: Annotated[Settings, Depends(get_settings)]) -> ApplicationAuthenticator:
+    return ApplicationAuthenticator(enabled=_workstation_enabled(settings), path=(
+        settings.application_workstation_precheck_clients_file
+        or settings.application_worker_precheck_clients_file
+        or settings.application_shop_session_clients_file))
+
+
+def require_workstation_application(
+    request: Request,
+    auth: Annotated[ApplicationAuthenticator, Depends(_workstation_authenticator)],
+    authorization: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
+    client_id: Annotated[str | None, Header(alias="X-Application-ID")] = None,
+) -> ApplicationPrincipal:
+    return require_precheck_application(request, auth, authorization, client_id)
+
+
+def _workstation_precheck_service(
+    session: Annotated[Session, Depends(get_database_session)],
+    auth: Annotated[ApplicationAuthenticator, Depends(_workstation_authenticator)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> WorkerPrecheckService:
+    return WorkerPrecheckService(session, auth, settings)
 
 
 @router.get("/identity", response_model=DeviceIdentityRead)
@@ -59,11 +95,11 @@ def release(data: WorkstationIdentity,
 
 
 @application_router.get("/precheck-device-shops", response_model=list[ExecutorDeviceShop],
-                        dependencies=[Depends(_enabled)])
+                        dependencies=[Depends(_require_workstation_enabled)])
 def precheck_device_shops(response: Response,
-                          principal: Annotated[ApplicationPrincipal, Depends(require_precheck_application)],
+                          principal: Annotated[ApplicationPrincipal, Depends(require_workstation_application)],
                           session: Annotated[Session, Depends(get_database_session)],
-                          legacy: Annotated[WorkerPrecheckService, Depends(_service)],
+                          legacy: Annotated[WorkerPrecheckService, Depends(_workstation_precheck_service)],
                           device_id: UUID, executor_kind: Literal["worker", "workstation"]) -> list[dict]:
     response.headers["Cache-Control"] = "no-store"
     return WorkstationPrecheckView(session, legacy).list(principal, device_id=device_id, executor_kind=executor_kind)

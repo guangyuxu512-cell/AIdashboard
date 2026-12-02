@@ -29,6 +29,7 @@ from app.modules.workers.precheck_api import _precheck_authenticator
 from app.modules.workers.precheck_models import WorkerRpaShopInventory
 from app.modules.workers.precheck_service import WorkerPrecheckService
 from app.modules.workers.security import hash_worker_token
+from app.modules.workstations.api import _workstation_authenticator
 from app.modules.workstations.models import WorkstationReadiness
 from app.modules.workstations.precheck import WorkstationPrecheckView
 from app.modules.workstations.schemas import WorkstationIdentity, WorkstationRegistration, WorkstationReport
@@ -330,8 +331,10 @@ def test_http_authentication_contract_and_scoped_view(devices):
         with Session(engine) as session:
             yield session
     app.dependency_overrides[get_database_session] = db
-    app.dependency_overrides[get_settings] = lambda: Settings(application_worker_precheck_enabled=True)
+    config = {"settings": Settings(_env_file=None, application_worker_precheck_enabled=True)}
+    app.dependency_overrides[get_settings] = lambda: config["settings"]
     app.dependency_overrides[_precheck_authenticator] = lambda: authorizer
+    app.dependency_overrides[_workstation_authenticator] = lambda: authorizer
     instance = uuid4()
     headers = {"Authorization": f"Bearer {fixture_token(device_id)}", "X-Device-ID": str(device_id)}
     with TestClient(app, base_url="https://testserver") as client:
@@ -373,6 +376,19 @@ def test_http_authentication_contract_and_scoped_view(devices):
             assert "sessionStored" not in result.text and "cookie" not in result.text.lower()
         assert client.get(path, headers=application_headers,
                           params={"device_id": str(other_id), "executor_kind": "workstation"}).json() == []
+        params = {"device_id": str(device_id), "executor_kind": "workstation"}
+        config["settings"] = Settings(_env_file=None, application_worker_precheck_enabled=False,
+                                      application_workstation_precheck_enabled=True)
+        assert client.get(legacy_path, headers=application_headers).status_code == 503
+        assert len(client.get(path, headers=application_headers, params=params).json()) == 1
+        config["settings"] = Settings(_env_file=None, application_worker_precheck_enabled=True,
+                                      application_workstation_precheck_enabled=False)
+        assert client.get(legacy_path, headers=application_headers).status_code == 200
+        assert client.get(path, headers=application_headers, params=params).status_code == 503
+        config["settings"] = Settings(_env_file=None, application_worker_precheck_enabled=False)
+        assert client.get(path, headers=application_headers, params=params).status_code == 503
+        config["settings"] = Settings(_env_file=None, application_worker_precheck_enabled=True)
+        assert len(client.get(path, headers=application_headers, params=params).json()) == 1
         with Session(engine) as session:
             session.get(DeviceRuntime, device_id).last_seen_at = datetime.now(UTC) - timedelta(minutes=2)
             session.commit()
@@ -403,6 +419,7 @@ def test_one_device_maximum_inventory_has_bounded_http_response(devices):
     app.dependency_overrides[get_database_session] = db
     app.dependency_overrides[get_settings] = lambda: Settings(application_worker_precheck_enabled=True)
     app.dependency_overrides[_precheck_authenticator] = lambda: authorizer
+    app.dependency_overrides[_workstation_authenticator] = lambda: authorizer
     with TestClient(app, base_url="https://testserver") as client:
         device_headers = {"Authorization": f"Bearer {fixture_token(device_id)}", "X-Device-ID": str(device_id)}
         registration = client.post("/api/v1/workstations/register", headers=device_headers,
