@@ -1,12 +1,15 @@
 """Exercise the pinned ProductDataCenter outbox over real loopback HTTPS."""
 import importlib.util
+import io
 import ipaddress
+import json
 import os
 import re
 import secrets
 import socket
 import subprocess
 import sys
+import tarfile
 import threading
 import time
 import types
@@ -233,4 +236,157 @@ def test_pdc_outbox_real_https_and_lost_ack(tmp_path):
         listener.close()
         central_engine.dispose()
         reporting_engine.dispose()
+        assert not thread.is_alive()
+
+
+def test_pdc_group_status_real_https_order_ack_loss_and_restore(tmp_path):
+    """Pinned PDC code runs in its own process against a real reporting API."""
+    required = ("BACKEND_DATABASE_URL", "BACKEND_REPORTING_DATABASE_URL", "PDC_TEST_DATABASE_URL",
+                "PDC_REPORTING_WORKTREE", "PDC_REPORTING_COMMIT")
+    if not all(os.environ.get(name) for name in required):
+        pytest.skip("pinned PDC source and three isolated PostgreSQL databases are required")
+    central, reporting, pdc = (make_url(os.environ[name]) for name in required[:3])
+    assert all(u.host == "127.0.0.1" and u.port == 55499 for u in (central, reporting, pdc))
+    assert central.database == "control_center_feat_ai_reporting_auth_20261202"
+    assert re.fullmatch(r"control_center_feat_ai_reporting_https_20261202(?:_[0-9]+)?", reporting.database or "")
+    assert re.fullmatch(r"control_center_feat_ai_reporting_pdc_20261202(?:_[0-9]+)?", pdc.database or "")
+    commit = os.environ["PDC_REPORTING_COMMIT"]
+    assert re.fullmatch(r"[0-9a-f]{40}", commit)
+    archive = subprocess.run(["git", "-C", os.environ["PDC_REPORTING_WORKTREE"], "archive", "--format=tar",
+                              commit, "--", "backend/app"], capture_output=True, check=True).stdout
+    source = tmp_path / "pdc-source"
+    source.mkdir()
+    with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+        tar.extractall(source, filter="data")
+
+    central_engine, reporting_engine, pdc_engine = (create_engine(url) for url in (central, reporting, pdc))
+    token, token_id = "ccai_" + secrets.token_urlsafe(40), uuid4()
+    group_a, group_b = str(uuid4()), str(uuid4())
+    with Session(central_engine) as session:
+        user = session.scalar(select(User).where(User.is_super_account.is_(True)))
+        assert user is not None
+        session.add(ApiToken(token_id=token_id, owner_user_id=user.user_id, name="isolated pdc group sender",
+            token_hash=ApiTokenService._hash(token), permissions=["POST /api/v1/reporting/events",
+                "GET /api/v1/reporting/group-actors"], team_ids=None, enabled=True))
+        session.commit()
+    with Session(reporting_engine) as session:
+        session.add(ReportingSourceToken(source="product-library", token_id=token_id))
+        session.commit()
+    with pdc_engine.begin() as connection:
+        assert connection.scalar(text("select current_database()")) == pdc.database
+        connection.execute(text("CREATE TABLE IF NOT EXISTS product_groups (group_id uuid PRIMARY KEY, group_name text NOT NULL)"))
+        connection.execute(text("INSERT INTO product_groups(group_id,group_name) VALUES (:id,:name)"),
+                           [{"id": group_a, "name": "隔离组 A"}, {"id": group_b, "name": "隔离组 B"}])
+
+    token_path = tmp_path / "sender-token"
+    token_path.write_text(token, encoding="utf-8")
+    cert_file, key_file = _test_certificate(tmp_path)
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(128)
+    port = listener.getsockname()[1]
+    server = uvicorn.Server(uvicorn.Config(create_app(), host="127.0.0.1", port=port, log_level="error",
+                                           ssl_certfile=str(cert_file), ssl_keyfile=str(key_file)))
+    thread = threading.Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
+    child = r'''
+import json,sys,types
+from pathlib import Path
+from uuid import uuid4
+import httpx
+from sqlalchemy import create_engine
+from app.core.security.scoped_tokens import Principal
+from app.modules.ai_workflow.group_status import GroupStatusService
+from app.modules.ai_workflow.reporting import ReportingClient,ReportingOutbox
+from app.modules.ai_workflow.service import WorkflowError
+from app.modules.ai_workflow.store import WorkflowStore
+p=json.load(sys.stdin)
+engine=create_engine(p["pdc_url"])
+principal=Principal("synthetic",frozenset({"group.read","ai.group_status.write"}),frozenset({p["group_a"],p["group_b"]}))
+store=WorkflowStore(Path(p["root"])/"group.sqlite3",reporting_enabled=True)
+service=GroupStatusService(engine,store)
+def accept(group,actor,status):
+    return service.accept(event_id=str(uuid4()),group_id=group,actor_id=actor,actor_name=None,
+                          status=status,ttl_seconds=120,principal=principal)
+a1=accept(p["group_a"],"ai-a","working")
+a2=accept(p["group_a"],"ai-a","waiting")
+a3=accept(p["group_a"],"ai-a","completed")
+b1=accept(p["group_a"],"ai-b","working")
+c1=accept(p["group_b"],"ai-a","working")
+assert [a1["stateSequence"],a2["stateSequence"],a3["stateSequence"]]==[1,2,3]
+settings=types.SimpleNamespace(reporting_base_url=p["base"],reporting_token_file=Path(p["token_path"]))
+client=ReportingClient(settings,transport=httpx.HTTPTransport(verify=p["cert"]))
+q1=ReportingOutbox(store);q2=ReportingOutbox(WorkflowStore(store.path,reporting_enabled=True))
+first=q1.reserve(100);assert first["eventId"]==a1["eventId"]
+accepted,error=client.send(first);assert accepted and error is None
+assert q1.finish(first,error="receiver_unavailable",current=100)
+for expected in (b1,c1):
+    independent=q2.reserve(100);assert independent["eventId"]==expected["eventId"]
+    accepted,error=client.send(independent);assert accepted and error is None
+    assert q2.finish(independent,accepted_at=accepted,current=100)
+assert q2.reserve(101) is None
+retry=q1.reserve(103);assert retry["eventId"]==a1["eventId"]
+accepted,error=client.send(retry);assert accepted and error is None
+assert q1.finish(retry,accepted_at=accepted,current=103)
+second=q2.reserve(104);assert second["eventId"]==a2["eventId"]
+assert q1.reserve(104) is None
+accepted,error=client.send(second);assert accepted and error is None
+assert q2.finish(second,accepted_at=accepted,current=104)
+third=q1.reserve(105);assert third["eventId"]==a3["eventId"]
+accepted,error=client.send(third);assert accepted and error is None
+assert q1.finish(third,accepted_at=accepted,current=105)
+assert q2.reserve(106) is None
+restored=WorkflowStore(Path(p["root"])/"restored.sqlite3",reporting_enabled=True)
+restored_service=GroupStatusService(engine,restored)
+old=restored_service.accept(event_id=str(uuid4()),group_id=p["group_a"],actor_id="ai-a",actor_name=None,
+                            status="working",ttl_seconds=120,principal=principal)
+assert old["stateSequence"]==1
+restore_queue=ReportingOutbox(restored)
+entry=restore_queue.reserve(200);accepted,error=client.send(entry)
+assert accepted is None and error=="conflict"
+assert restore_queue.finish(entry,error=error,current=200)
+assert restored_service.read(group_id=p["group_a"],actor_id="ai-a",principal=principal)["delivery"]=="conflict"
+try:
+    restored_service.accept(event_id=str(uuid4()),group_id=p["group_a"],actor_id="ai-a",actor_name=None,
+                            status="working",ttl_seconds=120,principal=principal)
+    raise AssertionError("conflicting key did not pause")
+except WorkflowError as exc:
+    assert exc.status==409
+independent=restored_service.accept(event_id=str(uuid4()),group_id=p["group_a"],actor_id="ai-c",actor_name=None,
+                                    status="working",ttl_seconds=120,principal=principal)
+entry=restore_queue.reserve(203);assert entry["eventId"]==independent["eventId"]
+accepted,error=client.send(entry);assert accepted and error is None
+assert restore_queue.finish(entry,accepted_at=accepted,current=203)
+headers={"Authorization":"Bearer "+Path(p["token_path"]).read_text(encoding="utf-8")}
+response=client.client.get(p["base"]+"/api/v1/reporting/group-actors",headers=headers,
+                           params={"source":"product-library","groupId":p["group_a"]})
+assert response.status_code==200 and response.json()["total"]==3
+states={item["event"]["actor"]["id"]:item["event"]["status"] for item in response.json()["items"]}
+assert states=={"ai-a":"completed","ai-b":"working","ai-c":"working"}
+client.close();engine.dispose()
+print("PDC group state, ordered outbox, HTTPS lost acknowledgement and restored conflict: PASS")
+'''
+    try:
+        thread.start()
+        for _ in range(100):
+            if server.started:
+                break
+            time.sleep(0.05)
+        assert server.started
+        request = {"pdc_url": str(pdc), "group_a": group_a, "group_b": group_b, "root": str(tmp_path),
+                   "base": f"https://127.0.0.1:{port}", "token_path": str(token_path), "cert": str(cert_file)}
+        result = subprocess.run([sys.executable, "-c", child], cwd=source / "backend", input=json.dumps(request),
+                                capture_output=True, text=True, timeout=120)
+        assert result.returncode == 0, result.stderr.replace(token, "[redacted]")[-3000:]
+        with Session(reporting_engine) as session:
+            events = session.scalars(select(ReportingEvent).where(ReportingEvent.source == "product-library",
+                ReportingEvent.group_id.in_([group_a, group_b]), ReportingEvent.event_type == "group.status")).all()
+            assert len(events) == 6
+    finally:
+        server.should_exit = True
+        if thread.ident is not None:
+            thread.join(timeout=10)
+        listener.close()
+        central_engine.dispose()
+        reporting_engine.dispose()
+        pdc_engine.dispose()
         assert not thread.is_alive()
