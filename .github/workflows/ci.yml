@@ -113,10 +113,13 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: Typecheck and build frontend in Real mode
         run: pnpm --filter @control-center/frontend build
+      - name: Build the standalone MirgeAgent renderer
+        run: pnpm --filter @control-center/frontend build:overview
       - name: Verify execution navigation in the Real production bundle
         run: |
           pnpm --filter @control-center/frontend exec playwright install --with-deps chromium
           pnpm --filter @control-center/frontend exec playwright test --config playwright.execution-navigation.config.ts
+          pnpm --filter @control-center/frontend exec playwright test --config playwright.overview.config.ts
 
   verify-offline:
     # Worker has three Windows-only unit cases; do not hide them as Linux skips.

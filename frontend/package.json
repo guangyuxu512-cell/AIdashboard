@@ -7,6 +7,7 @@
     "dev": "cross-env VITE_API_MODE=mock vite --host 127.0.0.1 --mode mock",
     "dev:real": "cross-env VITE_API_MODE=real vite --host 127.0.0.1 --mode real",
     "build": "pnpm run typecheck && cross-env VITE_API_MODE=real vite build --mode production",
+    "build:overview": "pnpm run typecheck && cross-env VITE_API_MODE=real vite build --config vite.overview.config.ts --mode production",
     "build:visual-mock": "pnpm run typecheck && cross-env VITE_API_MODE=mock vite build --mode mock",
     "preview": "vite preview --host 127.0.0.1",
     "lint": "eslint .",
