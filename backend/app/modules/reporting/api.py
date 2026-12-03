@@ -18,6 +18,7 @@ from app.modules.api_tokens.models import ApiToken
 from app.modules.reporting.database import get_reporting_session
 from app.modules.reporting.exceptions import ReportingCursorInvalid, ReportingForbidden, ReportingSnapshotNotFound, ReportingTokenInvalid
 from app.modules.reporting.models import ReportingSourceToken, ReportingSourceTokenAudit
+from app.modules.reporting.overview import OverviewRange, OverviewRead, read_overview
 from app.modules.reporting.pagination import decode_cursor, encode_cursor
 from app.modules.reporting.schemas import (DailySummary, EventCreate, EventPage, EventRead, GroupCollectionPage,
     GroupCollectionRead, GroupSnapshotPage, GroupSnapshotRead, Receipt, ReceivedSnapshotPart, SnapshotStatus, SnapshotWatermark,
@@ -69,6 +70,7 @@ def list_events(response: Response,
                 event_type: str | None = Query(default=None, alias="eventType", max_length=32),
                 action: str | None = Query(default=None, max_length=128),
                 shop_id: str | None = Query(default=None, alias="shopId", max_length=200),
+                result_status: str | None = Query(default=None, alias="status", max_length=32),
                 start: AwareDatetime | None = Query(default=None),
                 end: AwareDatetime | None = Query(default=None),
                 page: int = Query(default=1, ge=1, le=10000),
@@ -78,7 +80,8 @@ def list_events(response: Response,
         raise ReportingCursorInvalid()
     rows, total = service.repository.events(source=source, group_id=group_id, event_type=event_type, action=action, shop_id=shop_id,
                                             start=start, end=end, page=page, page_size=page_size,
-                                            cursor=decode_cursor(cursor) if cursor is not None else None)
+                                            cursor=decode_cursor(cursor) if cursor is not None else None,
+                                            result_status=result_status)
     response.headers["Cache-Control"] = "no-store"
     return EventPage(items=[EventRead(event=EventCreate.model_validate(r.payload), accepted_at=r.accepted_at,
                                      producer_token_id=str(r.producer_token_id) if r.producer_token_id else None)
@@ -170,6 +173,18 @@ def get_daily_summary(response: Response,
     return DailySummary(date=day.isoformat(), items=[SummaryItem(source=r[0], group_id=r[1], action=r[2], shop_id=r[3],
         subject_type=r[4], status=r[5], distinct_subjects=r[6], results=r[7]) for r in rows],
         total=total, page=page, page_size=page_size)
+
+
+@router.get("/overview", tags=["reporting"], response_model=OverviewRead)
+def get_overview(response: Response,
+                 principal: Annotated[HumanPrincipal, Depends(get_reporting_principal)],
+                 service: Annotated[ReportingService, Depends(get_service)],
+                 period: OverviewRange = "today") -> OverviewRead:
+    if principal.api_token_id is not None:
+        raise ReportingForbidden()
+    _consistent_snapshot_read(service.session)
+    response.headers["Cache-Control"] = "no-store"
+    return read_overview(service.session, period)
 
 
 @router.get("/group-collections/watermark", tags=["reporting"], response_model=SnapshotWatermark)

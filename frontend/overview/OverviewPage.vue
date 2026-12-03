@@ -1,0 +1,447 @@
+<script setup lang="ts">
+import { keepPreviousData, useQuery } from '@tanstack/vue-query'
+import { useFullscreen, useTimestamp } from '@vueuse/core'
+import { Maximize, Minimize, Settings2 } from '@lucide/vue'
+import { NButtonGroup, NIcon, NResult, NSelect, useMessage } from 'naive-ui'
+import { computed, ref } from 'vue'
+
+import { deviceOverviewDataSource } from '@/entities/device/api/device-overview-data-source'
+import ErrorState from '@/shared/components/ErrorState.vue'
+import LoadingState from '@/shared/components/LoadingState.vue'
+import StatusTag from '@/shared/components/StatusTag.vue'
+import { ApiError, getErrorMessage } from '@/shared/api'
+import AppButton from '@/shared/ui/AppButton.vue'
+import { useAuthStore } from '@/stores/auth'
+
+import { overviewThemeOptions, useOverviewTheme } from './design/theme'
+import {
+  getOverview,
+  readActors,
+  readGroupCards,
+  type DetailFilter,
+} from './model/api'
+import type {
+  Board,
+  BoardMetric,
+  GroupSnapshot,
+  OverviewPeriod,
+  ReportingEvent,
+  TrackCard,
+} from './model/contracts'
+import {
+  createActorCards,
+  createBoards,
+  displayCount,
+  displayTime,
+  orderedCards,
+  periodOptions,
+  reportTitle,
+  useOverviewPreferences,
+} from './model/display'
+import AiRail from './ui/AiRail.vue'
+import BusinessPanel from './ui/BusinessPanel.vue'
+import DisplaySettings from './ui/DisplaySettings.vue'
+import ReportDetails from './ui/ReportDetails.vue'
+
+const auth = useAuthStore()
+const theme = useOverviewTheme()
+const message = useMessage()
+const { isSupported, isFullscreen, toggle } = useFullscreen()
+const period = ref<OverviewPeriod>('today')
+const now = useTimestamp({ interval: 5000 })
+const settingsOpen = ref(false)
+const { preferences, update } = useOverviewPreferences(
+  auth.currentUser?.userId ?? 'local',
+)
+const detailOpen = ref(false)
+const detail = ref<{
+  title: string
+  note?: string
+  event?: ReportingEvent
+  filter?: DetailFilter
+  link?: { label: string; href: string }
+}>({ title: '' })
+const interval = 30_000
+const overview = useQuery({
+  queryKey: computed(() => ['overview-report', period.value] as const),
+  queryFn: ({ queryKey, signal }) => getOverview(queryKey[1], signal),
+  placeholderData: keepPreviousData,
+  refetchInterval: interval,
+  retry: 1,
+})
+const deviceQuery = useQuery({
+  queryKey: ['overview-guard-health'],
+  queryFn: () => deviceOverviewDataSource.getWatchdogOverview(),
+  refetchInterval: interval,
+  retry: 1,
+})
+const actorQuery = useQuery({
+  queryKey: ['overview-actors'],
+  queryFn: ({ signal }) => readActors(signal),
+  refetchInterval: interval,
+  retry: 1,
+})
+const snapshot = (source: string) =>
+  computed(() =>
+    overview.data.value?.groups.find((item) => item.source === source),
+  )
+const operationsSnapshot = snapshot('operations-center')
+const librarySnapshot = snapshot('product-library')
+
+function groupQuery(current: { readonly value: GroupSnapshot | undefined }) {
+  return useQuery({
+    queryKey: computed(
+      () =>
+        [
+          'overview-groups',
+          current.value?.source,
+          current.value?.snapshotId,
+        ] as const,
+    ),
+    queryFn: ({ signal }) =>
+      current.value ? readGroupCards(current.value, signal) : [],
+    enabled: computed(() => !!current.value),
+    staleTime: Infinity,
+    retry: 1,
+  })
+}
+
+const operationGroups = groupQuery(operationsSnapshot)
+const libraryGroups = groupQuery(librarySnapshot)
+const boards = computed(() =>
+  createBoards(
+    overview.data.value,
+    operationGroups.data.value ?? [],
+    libraryGroups.data.value ?? [],
+  ).map((board) => ({
+    ...board,
+    empty:
+      (board.id === 'operations' && operationGroups.isError.value) ||
+      (board.id === 'library' && libraryGroups.isError.value)
+        ? '分组快照暂不可读'
+        : board.empty,
+  })),
+)
+const upper = computed(() => boards.value.slice(0, 2))
+const lower = computed(() => boards.value.slice(2))
+const actors = computed(() =>
+  createActorCards(
+    actorQuery.data.value ?? [],
+    actorQuery.isError.value,
+    now.value,
+  ),
+)
+const visibleActors = computed(() =>
+  orderedCards(actors.value, preferences.value.actors),
+)
+const actorCount = computed(
+  () => actors.value.filter((actor) => actor.acceptedAt).length,
+)
+const devices = computed(() =>
+  (deviceQuery.data.value ?? []).filter((device) => device.device_enabled),
+)
+const online = computed(() =>
+  devices.value.filter((device) => device.connection_status === 'online'),
+)
+const incidents = computed(
+  () =>
+    devices.value.filter((device) => device.connection_status === 'offline')
+      .length +
+    online.value.reduce(
+      (sum, device) =>
+        sum +
+        device.items.filter(
+          (item) => item.state === 'offline' || item.state === 'error',
+        ).length,
+      0,
+    ),
+)
+const permissionDenied = computed(
+  () =>
+    overview.error.value instanceof ApiError &&
+    overview.error.value.status === 403,
+)
+const rangeLabel = computed(() => {
+  const data = overview.data.value
+  if (!data) return ''
+  return data.startDate === data.endDate
+    ? data.startDate
+    : data.startDate + ' 至 ' + data.endDate
+})
+const sources = {
+  operations: 'operations-center',
+  library: 'product-library',
+  listing: 'listing-tool',
+} as const
+const operationActions: Record<string, string> = {
+  candidates: 'candidate.created',
+  collected: 'collection.saved',
+  sourced: 'sourcing.ready',
+  transferred: 'product.transferred',
+}
+const listingActions: Record<string, string> = {
+  published: 'listing.published',
+  warehouse: 'listing.warehouse_saved',
+  draft: 'listing.draft_saved',
+}
+
+function filter(extra: Partial<DetailFilter> = {}): DetailFilter | undefined {
+  const data = overview.data.value
+  if (!data) return undefined
+  return {
+    start: data.startDate + 'T00:00:00+08:00',
+    end: data.generatedAt,
+    ...extra,
+  }
+}
+function showDetails(value: typeof detail.value) {
+  detail.value = value
+  detailOpen.value = true
+}
+function metricDetails(board: Board, value: BoardMetric) {
+  const title = board.label + ' · ' + value.label
+  const note =
+    displayCount(value.value) + (board.id === 'listing' ? ' 条逐店结果' : ' 个')
+  if (board.id === 'library' && ['stock', 'groups'].includes(value.id)) {
+    showDetails({
+      title,
+      note: note + ' · ' + board.status,
+      link: { label: '打开商品库', href: 'https://pdc.mysiyuai.top/' },
+    })
+    return
+  }
+  if (board.id === 'listing' && value.id === 'pending') {
+    showDetails({ title, note: note + '等待平台核实' })
+    return
+  }
+  if (board.id === 'afterSales') return
+  const action =
+    board.id === 'operations'
+      ? operationActions[value.id]
+      : board.id === 'listing'
+        ? listingActions[value.id]
+        : undefined
+  const status = value.id === 'failed' ? 'failed' : 'completed'
+  showDetails({
+    title,
+    note,
+    filter: filter({ source: sources[board.id], action, status }),
+  })
+}
+function cardDetails(board: Board, card: TrackCard) {
+  if (board.id === 'afterSales') return
+  const title = board.label + ' · ' + card.label
+  const note = card.metrics
+    ? '已上架 ' +
+      card.metrics.published +
+      ' · 已入仓 ' +
+      card.metrics.warehouse +
+      ' · 草稿 ' +
+      card.metrics.draft +
+      ' · 待确认 ' +
+      card.metrics.pending +
+      ' · 失败 ' +
+      card.metrics.failed
+    : card.detail
+  showDetails({
+    title,
+    note,
+    filter: filter({
+      source: sources[board.id],
+      ...(card.snapshotGroup ? { groupId: card.id } : { shopId: card.id }),
+    }),
+  })
+}
+function eventDetails(event: ReportingEvent) {
+  showDetails({ title: reportTitle(event), event })
+}
+function showIssues() {
+  showDetails({
+    title: '异常与追溯',
+    note: '守护异常 ' + incidents.value + ' 项',
+    filter: filter({ status: 'failed' }),
+  })
+}
+async function fullscreen() {
+  if (!isSupported.value) {
+    message.info('可按 F11 进入浏览器全屏')
+    return
+  }
+  try {
+    await toggle()
+  } catch {
+    message.info('可按 F11 进入浏览器全屏')
+  }
+}
+</script>
+
+<template>
+  <div class="overview-shell">
+    <header class="overview-panel overview-header">
+      <div class="overview-actions">
+        <StatusTag label="MirgeAgent" tone="success" appearance="dot" />
+        <h1>MirgeAgent</h1>
+        <StatusTag
+          v-if="overview.data.value"
+          :label="'更新 ' + displayTime(overview.data.value.generatedAt)"
+          tone="info"
+        />
+      </div>
+      <div class="overview-actions overview-header-actions">
+        <NSelect
+          :value="theme.theme"
+          :options="overviewThemeOptions"
+          size="small"
+          class="overview-theme-picker"
+          aria-label="主题"
+          @update:value="theme.select"
+        />
+        <NButtonGroup aria-label="日期范围">
+          <AppButton
+            v-for="option in periodOptions"
+            :key="option.value"
+            size="small"
+            :tone="period === option.value ? 'primary' : 'secondary'"
+            :aria-pressed="period === option.value"
+            @click="period = option.value"
+            >{{ option.label }}</AppButton
+          >
+        </NButtonGroup>
+        <AppButton size="small" @click="settingsOpen = true">
+          <NIcon :component="Settings2" aria-hidden="true" /> 卡片设置
+        </AppButton>
+        <AppButton size="small" @click="fullscreen">
+          <NIcon
+            :component="isFullscreen ? Minimize : Maximize"
+            aria-hidden="true"
+          />
+          {{ isFullscreen ? '退出全屏' : '全屏' }}
+        </AppButton>
+      </div>
+    </header>
+    <div v-if="overview.isPending.value" class="overview-initial">
+      <LoadingState />
+    </div>
+    <div v-else-if="!overview.data.value" class="overview-initial">
+      <NResult
+        v-if="permissionDenied"
+        status="403"
+        title="没有经营总览权限"
+        description="请使用有汇总读取权限的中控账号。"
+      />
+      <ErrorState
+        v-else
+        :description="getErrorMessage(overview.error.value)"
+        retryable
+        @retry="overview.refetch()"
+      />
+    </div>
+    <div v-else class="overview-grid">
+      <main class="overview-main">
+        <div class="overview-board-row">
+          <BusinessPanel
+            v-for="board in upper"
+            :key="board.id"
+            :board="board"
+            :preference="preferences[board.id]"
+            @metric="metricDetails(board, $event)"
+            @card="cardDetails(board, $event)"
+          />
+        </div>
+        <section class="overview-control-bar" aria-label="中控设备状态">
+          <div class="overview-actions">
+            <StatusTag label="中控" tone="success" />
+            <strong class="overview-tone--success">{{
+              deviceQuery.data.value
+                ? online.length + ' / ' + devices.length
+                : '—'
+            }}</strong>
+            <span class="overview-muted">{{
+              deviceQuery.isError.value ? '设备状态暂不可读' : '设备在线'
+            }}</span>
+          </div>
+          <div class="overview-devices">
+            <StatusTag
+              v-for="device in devices"
+              :key="device.device_id"
+              :label="
+                device.device_name +
+                ' · ' +
+                (device.connection_status === 'online'
+                  ? '守护在线'
+                  : device.connection_status === 'offline'
+                    ? '守护离线'
+                    : '待接入')
+              "
+              :tone="
+                device.connection_status === 'online' ? 'success' : 'neutral'
+              "
+            />
+          </div>
+          <div class="overview-actions">
+            <StatusTag
+              v-if="deviceQuery.data.value"
+              :label="incidents + ' 项守护异常'"
+              :tone="incidents ? 'warning' : 'success'"
+            />
+            <a
+              href="https://center.mysiyuai.top/#/devices"
+              target="_blank"
+              rel="noopener noreferrer"
+              >中控明细 ›</a
+            >
+          </div>
+        </section>
+        <div class="overview-board-row">
+          <BusinessPanel
+            v-for="board in lower"
+            :key="board.id"
+            :board="board"
+            :preference="preferences[board.id]"
+            @metric="metricDetails(board, $event)"
+            @card="cardDetails(board, $event)"
+          />
+        </div>
+        <footer class="overview-panel overview-footer">
+          <div class="overview-actions">
+            <strong>异常与追溯</strong>
+            <StatusTag
+              v-if="overview.data.value.library"
+              :label="'商品库处理失败 ' + overview.data.value.library.failed"
+              :tone="overview.data.value.library.failed ? 'warning' : 'neutral'"
+            />
+            <StatusTag
+              v-if="!overview.data.value.listing"
+              label="上架结果待回传"
+            />
+            <StatusTag
+              v-if="overview.isError.value"
+              label="更新失败，显示最近快照"
+              tone="warning"
+            />
+          </div>
+          <div class="overview-actions">
+            <span class="overview-muted">{{ rangeLabel }}</span>
+            <AppButton tone="text" size="small" @click="showIssues"
+              >查看明细 ›</AppButton
+            >
+          </div>
+        </footer>
+      </main>
+      <AiRail
+        :actors="visibleActors"
+        :events="overview.data.value.recent"
+        :actor-count="actorCount"
+        @event="eventDetails"
+      />
+    </div>
+    <DisplaySettings
+      v-model:show="settingsOpen"
+      :boards="boards"
+      :actors="actors"
+      :preferences="preferences"
+      @update="update"
+    />
+    <ReportDetails v-model:show="detailOpen" v-bind="detail" />
+  </div>
+</template>
