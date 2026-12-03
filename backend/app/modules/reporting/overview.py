@@ -1,0 +1,215 @@
+"""Read-only business overview projections over the reporting store."""
+from datetime import UTC, date, datetime, time, timedelta
+from typing import Literal
+from zoneinfo import ZoneInfo
+
+from sqlalchemy import and_, func, or_, select
+from sqlalchemy.orm import Session
+
+from app.modules.reporting.models import ReportingEvent, ReportingWorkCurrent
+from app.modules.reporting.schemas import Contract
+from app.modules.reporting.snapshot_models import (
+    GroupSnapshot, GroupSnapshotCurrent, GroupSnapshotEntry,
+)
+
+OverviewRange = Literal["today", "week", "month"]
+OPERATIONS, LIBRARY, LISTING = "operations-center", "product-library", "listing-tool"
+SOURCES = (OPERATIONS, LIBRARY, LISTING)
+OPERATIONS_ACTIONS = {
+    "candidate.created": "candidates",
+    "collection.saved": "collected",
+    "sourcing.ready": "sourced",
+    "product.transferred": "transferred",
+}
+LISTING_ACTIONS = {
+    "listing.published": "published",
+    "listing.warehouse_saved": "warehouse",
+    "listing.draft_saved": "draft",
+    "listing.publish_failed": "failed",
+    "listing.warehouse_failed": "failed",
+    "listing.draft_failed": "failed",
+    "listing.run": "pending",
+}
+BUSINESS_TIMEZONE = ZoneInfo("Asia/Shanghai")
+
+
+class OverviewGroups(Contract):
+    source: str
+    collection: str
+    snapshot_id: str
+    observed_at: datetime
+    completed_at: datetime
+    group_count: int
+    product_count: int
+
+
+class OverviewListingCounts(Contract):
+    published: int = 0
+    warehouse: int = 0
+    draft: int = 0
+    pending: int = 0
+    failed: int = 0
+
+
+class OverviewListingShop(OverviewListingCounts):
+    id: str
+
+
+class OverviewEvent(Contract):
+    id: str
+    source: str
+    action: str | None
+    status: str
+    accepted_at: datetime
+    product_id: str
+    shop_id: str | None
+    group_id: str | None
+    product_library_id: str | None
+    platform_product_id: str | None
+    platform_shop_id: str | None
+    reason_code: str | None
+
+
+class OverviewRead(Contract):
+    start_date: date
+    end_date: date
+    generated_at: datetime
+    operations: dict[str, int] | None
+    library: dict[str, int] | None
+    listing: OverviewListingCounts | None
+    listing_shops: list[OverviewListingShop]
+    groups: list[OverviewGroups]
+    recent: list[OverviewEvent]
+
+
+def _start_date(day: date, period: OverviewRange) -> date:
+    if period == "week":
+        return day - timedelta(days=6)
+    return day.replace(day=1) if period == "month" else day
+
+
+def _received(session: Session, source: str) -> bool:
+    event = ReportingEvent
+    types = ("item.result", "work.status") if source == LISTING else ("item.result",)
+    return session.scalar(select(event.event_id).where(
+        event.source == source, event.event_type.in_(types),
+    ).limit(1)) is not None
+
+
+def _product_counts(session: Session, start: datetime, end: datetime):
+    event = ReportingEvent
+    action = event.payload["action"].as_string()
+    base = (event.event_type == "item.result", event.occurred_at >= start, event.occurred_at < end)
+    operations = dict.fromkeys(OPERATIONS_ACTIONS.values(), 0) if _received(session, OPERATIONS) else None
+    library = dict.fromkeys(("completed", "failed"), 0) if _received(session, LIBRARY) else None
+    if operations is not None:
+        rows = session.execute(select(action, func.count(func.distinct(event.subject_id))).where(
+            *base, event.source == OPERATIONS, event.status == "completed", action.in_(OPERATIONS_ACTIONS),
+        ).group_by(action))
+        operations.update({OPERATIONS_ACTIONS[key]: count for key, count in rows})
+    if library is not None:
+        rows = session.execute(select(event.status, func.count(func.distinct(event.subject_id))).where(
+            *base, event.source == LIBRARY, event.status.in_(library),
+        ).group_by(event.status))
+        library.update(dict(rows.all()))
+    return operations, library
+
+
+def _listing_counts(session: Session, start: datetime, end: datetime):
+    if not _received(session, LISTING):
+        return None, []
+    event, current = ReportingEvent, ReportingWorkCurrent
+    action = event.payload["action"].as_string()
+    shop = event.payload["shopId"].as_string()
+    library = event.payload["detail"]["libraryBase"].as_string()
+    result_actions = tuple(key for key in LISTING_ACTIONS if key != "listing.run")
+    # A retry replaces the outcome for the same library product and shop.
+    # A pending attempt must still be the latest work state at read time.
+    ranked = select(action.label("action"), shop.label("shop"), func.row_number().over(
+        partition_by=(library, event.subject_id, shop),
+        order_by=(event.occurred_at.desc(), event.accepted_at.desc(), event.event_id.desc()),
+    ).label("rank")).where(
+        event.source == LISTING, event.subject_type == "product", shop.is_not(None),
+        event.occurred_at >= start, event.occurred_at < end,
+        or_(
+            and_(event.event_type == "item.result", action.in_(result_actions)),
+            and_(event.event_type == "work.status", action == "listing.run", event.status == "paused",
+                 select(current.task_id).where(
+                     current.source == event.source, current.task_id == event.task_id,
+                     current.event_id == event.event_id,
+                 ).exists()),
+        ),
+    ).subquery()
+    rows = session.execute(select(ranked.c.shop, ranked.c.action, func.count()).where(
+        ranked.c.rank == 1,
+    ).group_by(ranked.c.shop, ranked.c.action).order_by(ranked.c.shop))
+    total = OverviewListingCounts()
+    shops: dict[str, OverviewListingShop] = {}
+    for shop_id, result, count in rows:
+        card = shops.setdefault(shop_id, OverviewListingShop(id=shop_id))
+        key = LISTING_ACTIONS[result]
+        setattr(card, key, getattr(card, key) + count)
+        setattr(total, key, getattr(total, key) + count)
+    return total, list(shops.values())
+
+
+def _group_counts(session: Session) -> list[OverviewGroups]:
+    current, header, entry = GroupSnapshotCurrent, GroupSnapshot, GroupSnapshotEntry
+    rows = session.execute(select(
+        header.source, header.collection, header.snapshot_id, header.occurred_at,
+        header.completed_at, header.entry_count, func.coalesce(func.sum(entry.product_count), 0),
+    ).select_from(current).join(header, and_(
+        current.source == header.source, current.collection == header.collection,
+        current.snapshot_id == header.snapshot_id,
+    )).outerjoin(entry, and_(
+        current.source == entry.source, current.collection == entry.collection,
+        current.snapshot_id == entry.snapshot_id,
+    )).where(or_(
+        and_(header.source == OPERATIONS, header.collection == "candidate-groups"),
+        and_(header.source == LIBRARY, header.collection == "product-groups"),
+    )).group_by(
+        header.source, header.collection, header.snapshot_id, header.occurred_at,
+        header.completed_at, header.entry_count,
+    ).order_by(header.source))
+    return [OverviewGroups(
+        source=source, collection=collection, snapshot_id=snapshot, observed_at=observed,
+        completed_at=completed, group_count=count, product_count=int(products),
+    ) for source, collection, snapshot, observed, completed, count, products in rows]
+
+
+def _recent_results(session: Session, start: datetime, end: datetime) -> list[OverviewEvent]:
+    event = ReportingEvent
+    rows = session.scalars(select(event).where(
+        event.source.in_(SOURCES), event.event_type == "item.result",
+        event.occurred_at >= start, event.occurred_at < end,
+    ).order_by(event.accepted_at.desc(), event.source, event.event_id).limit(16))
+    return [overview_event(row) for row in rows]
+
+
+def overview_event(row: ReportingEvent) -> OverviewEvent:
+    detail = row.payload.get("detail") or {}
+
+    def field(key: str) -> str | None:
+        value = detail.get(key)
+        return value if isinstance(value, str) and len(value) <= 200 else None
+
+    return OverviewEvent(
+        id=row.event_id, source=row.source, action=row.payload.get("action"), status=row.status,
+        accepted_at=row.accepted_at, product_id=row.subject_id, shop_id=row.payload.get("shopId"),
+        group_id=row.group_id, product_library_id=field("productLibraryId"),
+        platform_product_id=field("platformProductId"), platform_shop_id=field("platformShopId"),
+        reason_code=field("reasonCode"),
+    )
+
+
+def read_overview(session: Session, period: OverviewRange, *, now: datetime | None = None) -> OverviewRead:
+    end = now or datetime.now(UTC)
+    today = end.astimezone(BUSINESS_TIMEZONE).date()
+    first_day = _start_date(today, period)
+    start = datetime.combine(first_day, time.min, tzinfo=BUSINESS_TIMEZONE).astimezone(UTC)
+    operations, library = _product_counts(session, start, end)
+    listing, shops = _listing_counts(session, start, end)
+    return OverviewRead(
+        start_date=first_day, end_date=today, generated_at=end, operations=operations, library=library,
+        listing=listing, listing_shops=shops, groups=_group_counts(session), recent=_recent_results(session, start, end),
+    )

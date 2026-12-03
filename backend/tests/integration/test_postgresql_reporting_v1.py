@@ -1,5 +1,6 @@
 """CI regression for reporting migrations, concurrent writes and snapshot ordering."""
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
 from uuid import uuid4
 
 import pytest
@@ -9,6 +10,7 @@ from sqlalchemy.orm import sessionmaker
 from app.core.config import get_settings
 from app.modules.reporting.models import ReportingEvent, ReportingSourceToken
 from app.modules.reporting.exceptions import ReportingConflict
+from app.modules.reporting.overview import read_overview
 from app.modules.reporting.schemas import EventCreate
 from app.modules.reporting.service import ReportingService
 
@@ -89,3 +91,26 @@ def test_group_actor_concurrent_retry_is_ordered_and_isolated(store):
         assert total == 2 and {row.status for row in rows} == {"working", "completed"}
         assert session.scalar(select(func.count()).select_from(ReportingEvent).where(
             ReportingEvent.source == source, ReportingEvent.event_id == "group-old-unknown")) == 0
+
+
+def test_overview_reads_large_reporting_history_with_product_deduplication(store):
+    factory, _, _ = store
+    with factory() as session:
+        session.execute(text("""
+            INSERT INTO reporting_events (
+                source, event_id, event_type, occurred_at, subject_type,
+                subject_id, status, digest, payload
+            )
+            SELECT 'operations-center', 'overview-volume-' || n, 'item.result',
+                CASE WHEN n <= 60000 THEN TIMESTAMPTZ '2026-12-04 00:01:00+08'
+                     ELSE TIMESTAMPTZ '2026-12-03 23:59:00+08' END,
+                'product', 'overview-product-' || ((n - 1) / 2), 'completed',
+                repeat('0', 64), json_build_object('action', 'candidate.created')
+            FROM generate_series(1, 100000) AS n
+        """))
+        now = datetime(2026, 12, 4, 5, tzinfo=UTC)
+        today = read_overview(session, "today", now=now)
+        week = read_overview(session, "week", now=now)
+        assert today.operations == {"candidates": 30000, "collected": 0, "sourced": 0, "transferred": 0}
+        assert week.operations == {"candidates": 50000, "collected": 0, "sourced": 0, "transferred": 0}
+        assert len(today.recent) == len(week.recent) == 16

@@ -77,7 +77,7 @@ class ReportingRepository:
     def events(self, *, source: str | None, group_id: str | None, event_type: str | None,
                action: str | None, shop_id: str | None,
                start: datetime | None, end: datetime | None, page: int, page_size: int,
-               cursor: tuple[datetime, str, str] | None = None):
+               cursor: tuple[datetime, str, str] | None = None, result_status: str | None = None):
         query = select(ReportingEvent)
         conditions = []
         if source is not None:
@@ -86,6 +86,8 @@ class ReportingRepository:
             conditions.append(ReportingEvent.group_id == group_id)
         if event_type is not None:
             conditions.append(ReportingEvent.event_type == event_type)
+        if result_status is not None:
+            conditions.append(ReportingEvent.status == result_status)
         if action is not None:
             conditions.append(ReportingEvent.payload["action"].as_string() == action)
         if shop_id is not None:
