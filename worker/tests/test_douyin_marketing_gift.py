@@ -45,6 +45,7 @@ class Host:
         self.timeout = False
         self.corrupt = False
         self.incomplete = False
+        self.mutate_after_write = None
 
     async def read_session(self, local, platform):
         assert (local, platform) == ('local-a', '123')
@@ -80,6 +81,10 @@ class Host:
                 item['allowance_info']['coupon_value'] = value['shop_deduction_credit']
                 items.append(item)
             self.current['apply_products'] = items[1:] if self.corrupt else items
+            if self.mutate_after_write == 'shop_deduction':
+                self.current['shop_deduction'] = 999
+            if self.mutate_after_write == 'full_shop_black_products':
+                self.current['full_shop_black_products'] = []
             return 200, {'code': 0, 'data': {}}
         raise AssertionError('unexpected endpoint')
 
@@ -167,6 +172,28 @@ def test_gift_unknown_write_or_lost_original_never_retries_or_claims_success():
         result = execute(host)
         assert result.error_code == 'MARKETING_RESULT_UNKNOWN'
         assert [op for op, _ in host.calls].count('gift_update') == 1
+
+
+@pytest.mark.parametrize('field,original', [
+    ('shop_deduction', 100),
+    ('full_shop_black_products', [{'product_id': '9001'}]),
+])
+def test_changed_activity_controls_after_write_are_unknown(field, original):
+    host = Host()
+    host.current[field] = deepcopy(original)
+    host.mutate_after_write = field
+    result = execute(host)
+    assert result.error_code == 'MARKETING_RESULT_UNKNOWN'
+    assert [op for op, _ in host.calls].count('gift_update') == 1
+
+
+def test_invalid_excluded_products_fail_before_write():
+    for value in ({'product_id': '9001'}, [{'product_id': 'invalid'}], ['9001', '9001']):
+        host = Host()
+        host.current['full_shop_black_products'] = value
+        result = execute(host)
+        assert result.error_code == 'PLATFORM_READ_FAILED'
+        assert 'gift_update' not in [op for op, _ in host.calls]
 
 
 def test_signed_gift_entry_uses_real_host_and_returns_no_credentials():

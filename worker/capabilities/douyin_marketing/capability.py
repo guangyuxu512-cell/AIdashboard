@@ -285,9 +285,25 @@ async def _gift_list(host, session, params):
     return {'items': items, 'page': params.page, 'page_size': params.page_size, 'total': total}
 
 
+def _gift_exclusions(detail):
+    rows = detail.get('full_shop_black_products')
+    if rows is None:
+        return []
+    if not isinstance(rows, list):
+        _fail('PLATFORM_READ_FAILED', '活动排除商品信息不完整')
+    try:
+        identifiers = [_id(row.get('product_id') if isinstance(row, dict) else row) for row in rows]
+        if len(identifiers) != len(set(identifiers)):
+            raise ValueError('duplicate excluded product')
+    except (ValueError, TypeError):
+        _fail('PLATFORM_READ_FAILED', '活动排除商品信息不完整')
+    return sorted(identifiers)
+
+
 async def _gift_add(host, session, params):
     _, original = await _gift_detail(host, session, params.activity_id)
     rule, products = original['basic_rule'], original['apply_products']
+    exclusions = _gift_exclusions(original)
     start, end = _number(rule.get('activity_start_time')), _number(rule.get('activity_end_time'))
     if (start is None or end is None or start > end or not isinstance(rule.get('activity_name'), str)
             or _number(rule.get('deduction_discount_type')) is None):
@@ -347,11 +363,13 @@ async def _gift_add(host, session, params):
     if current != original:
         _fail('ACTIVITY_CHANGED', '活动已变化，请重新读取')
     await _request(host, session, 'gift_update', {**common, 'apply_id': params.activity_id,
-                   'full_shop_black_products': [_id(row['product_id']) for row in original.get('full_shop_black_products', [])]})
+                   'full_shop_black_products': exclusions})
     try:
         _, final = await _gift_detail(host, session, params.activity_id)
         final_rows = {_id(row['product_id']): row for row in final['apply_products']}
         if (final['basic_rule'] != rule or final['participate_type'] != original['participate_type']
+                or final.get('shop_deduction') != original.get('shop_deduction')
+                or _gift_exclusions(final) != exclusions
                 or len(final_rows) != len(existing) + len(added) or not set(existing).issubset(final_rows)
                 or any(identifier not in final_rows or _number(final_rows[identifier]['allowance_info']['coupon_value']) != amount
                        for identifier, amount in desired.items())
