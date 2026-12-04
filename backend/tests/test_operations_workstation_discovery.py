@@ -51,6 +51,17 @@ def test_native_inventory_and_capability_are_reported_without_forging_worker_ver
     assert 'worker_version' not in runtimes[device.device_id].model_dump()
 
 
+def test_marketing_is_exposed_only_when_the_workstation_reports_it():
+    device, record, service, _ = fixture()
+    assert all(item['skill_id'] != 'douyin.marketing'
+               for item in service.get_workstation_capabilities(Mock(), device.device_id))
+    record.capabilities.extend([{'skill_id': 'douyin.marketing', 'version': '1.0.0'},
+                                {'skill_id': 'douyin.unknown', 'version': '1.0.0'}])
+    capabilities = service.get_workstation_capabilities(Mock(), device.device_id)
+    assert [(item['skill_id'], item['version'], item['runtime']) for item in capabilities] == [
+        ('douyin.compass_selection', '1.1.0', 'rpa'), ('douyin.marketing', '1.0.0', 'rpa')]
+
+
 @pytest.mark.parametrize('options', [dict(age=91), dict(released=True), dict(enabled=False), dict(inventory_age=301)])
 def test_native_stale_state_cannot_be_allocated(options):
     device, _, service, _ = fixture(**options)

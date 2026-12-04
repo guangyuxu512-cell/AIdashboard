@@ -29,7 +29,7 @@ MAX_REQUEST_BYTES = 128 * 1024
 MAX_RESULT_BYTES = 10 * 1024 * 1024
 MAX_REPLY_BYTES = 14 * 1024 * 1024
 MAX_IN_FLIGHT = 5
-SKILLS = frozenset({'douyin.compass_selection', 'douyin.merchant_products'})
+SKILLS = frozenset({'douyin.compass_selection', 'douyin.merchant_products', 'douyin.marketing'})
 _REQUEST_ID = re.compile(r'^[A-Za-z0-9_-]{1,80}$')
 
 
@@ -101,7 +101,8 @@ class NativeCapabilityHost:
                     return {'id': identifier, 'ok': False, 'error': 'CAPABILITY_HOST_BUSY'}
                 self.running += 1
                 try:
-                    result = await asyncio.wait_for(self.runtime.execute(task), timeout=120)
+                    # Marketing performs several verified reads around one write.
+                    result = await asyncio.wait_for(self.runtime.execute(task), timeout=300 if task.skill_id == 'douyin.marketing' else 120)
                     body = result.model_dump_json().encode('utf-8')
                     if len(body) > MAX_RESULT_BYTES:
                         raise ValueError('result too large')

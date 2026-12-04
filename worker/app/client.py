@@ -336,7 +336,7 @@ class WorkerApiClient:
         self._raise_for_error(response)
 
     async def sign_raw(self, query: str, user_agent: str, *, body: bytes = b'',
-                       aid: int, page_id: int) -> str:
+                       aid: int, page_id: int, timeout_seconds: float | None = None) -> str:
         if self.signing_client is None or self._signing_origin is None:
             raise WorkerApiError('SIGNER_UNCONFIGURED', '签名服务未配置', 0)
         payload = {'query': query, 'user_agent': user_agent,
@@ -344,8 +344,9 @@ class WorkerApiClient:
         last_status = 0
         for attempt in range(3):
             try:
+                options = {} if timeout_seconds is None else {'timeout': timeout_seconds}
                 response = await self.signing_client.post(self._signing_origin + '/v1/sign', json=payload,
-                                                           headers=self._direct_headers(), follow_redirects=False)
+                                                           headers=self._direct_headers(), follow_redirects=False, **options)
                 last_status = response.status_code
                 if response.status_code in (401, 403):
                     raise WorkerApiError('SIGNER_AUTH_FAILED', '签名服务设备认证失败', response.status_code)

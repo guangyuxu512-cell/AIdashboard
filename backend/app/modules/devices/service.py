@@ -114,7 +114,8 @@ class DeviceService:
             return []
         # Only capability IDs with a defined business contract are projected;
         # no capability is invented when the workstation did not report it.
-        names = {"douyin.compass_selection": "罗盘选品", "douyin.merchant_products": "抖店商品管理"}
+        names = {"douyin.compass_selection": "罗盘选品", "douyin.merchant_products": "抖店商品管理",
+                 "douyin.marketing": "抖店营销"}
         return [{"device_id": device_id, "skill_id": item["skill_id"],
                  "display_name": names[item["skill_id"]], "runtime": "rpa", "provider": None,
                  "version": item["version"], "classification": "business", "input_schema": None,

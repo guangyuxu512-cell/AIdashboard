@@ -75,7 +75,7 @@ def test_frozen_helper_executes_only_signed_skill_and_preserves_large_numbers(tm
         # including dynamic imports that static packaging cannot infer.
         source_root = Path(__file__).resolve().parents[1] / 'capabilities'
         packages = []
-        for skill in ('douyin.compass_selection', 'douyin.merchant_products'):
+        for skill in ('douyin.compass_selection', 'douyin.merchant_products', 'douyin.marketing'):
             source = (source_root / skill.replace('.', '_') / 'capability.py').read_bytes()
             path = tmp_path / f'{skill}.zip'
             with zipfile.ZipFile(path, 'w') as output:
@@ -94,7 +94,7 @@ def test_frozen_helper_executes_only_signed_skill_and_preserves_large_numbers(tm
             'signature': base64.b64encode(key.sign(raw)).decode()}), encoding='utf-8')
         capabilities = exchange({'id': 'real-list', 'action': 'list'})
         assert {item['skill_id'] for item in capabilities['skills']} == {
-            'douyin.compass_selection', 'douyin.merchant_products'}
+            'douyin.compass_selection', 'douyin.merchant_products', 'douyin.marketing'}
         unavailable = exchange({'id': 'health', 'action': 'health', 'task': {
             'local_shop_id': 'a', 'platform_shop_id': '1', 'revision': 'a' * 64}})
         assert unavailable == {'id': 'health', 'ok': False, 'error': 'CAPABILITY_UNAVAILABLE'}
@@ -102,6 +102,10 @@ def test_frozen_helper_executes_only_signed_skill_and_preserves_large_numbers(tm
         terminal = json.loads(base64.b64decode(real['body_base64']))
         assert terminal['status'] == 'failed' and terminal['error_code'] in {
             'RPA_NOT_READY', 'RPA_HELPER_UNTRUSTED', 'RPA_SESSION_UNAVAILABLE'}
+        marketing = exchange({'id': 'marketing-run', 'action': 'run', 'task': {**task,
+            'skill_id': 'douyin.marketing', 'input': {'correlation_id': str(uuid4()), 'operation': 'list'}}})
+        terminal = json.loads(base64.b64decode(marketing['body_base64']))
+        assert terminal['status'] == 'failed' and terminal['error_code'] == 'SESSION_INVALID'
         # A changed capability is rejected even when its manifest was signed.
         real_path = root / 'packages' / packages[0]['sha256'] / 'capability.py'
         real_path.write_bytes(real_path.read_bytes() + b'# tampered\n')
