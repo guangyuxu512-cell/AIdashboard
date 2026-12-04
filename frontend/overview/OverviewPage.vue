@@ -1,8 +1,15 @@
 <script setup lang="ts">
 import { keepPreviousData, useQuery } from '@tanstack/vue-query'
-import { useFullscreen, useTimestamp } from '@vueuse/core'
-import { Maximize, Minimize, Settings2 } from '@lucide/vue'
-import { NButtonGroup, NIcon, NResult, NSelect, useMessage } from 'naive-ui'
+import { useFullscreen, useTimestamp, useWindowSize } from '@vueuse/core'
+import { Maximize, Minimize, Settings2, TriangleAlert } from '@lucide/vue'
+import {
+  NButton,
+  NButtonGroup,
+  NIcon,
+  NResult,
+  NTag,
+  useMessage,
+} from 'naive-ui'
 import { computed, ref } from 'vue'
 
 import { deviceOverviewDataSource } from '@/entities/device/api/device-overview-data-source'
@@ -13,7 +20,11 @@ import { ApiError, getErrorMessage } from '@/shared/api'
 import AppButton from '@/shared/ui/AppButton.vue'
 import { useAuthStore } from '@/stores/auth'
 
-import { overviewThemeOptions, useOverviewTheme } from './design/theme'
+import {
+  overviewReferenceSize,
+  overviewThemeOptions,
+  useOverviewTheme,
+} from './design/theme'
 import {
   getOverview,
   readActors,
@@ -31,6 +42,8 @@ import type {
 import {
   createActorCards,
   createBoards,
+  createGroupStates,
+  displayClock,
   displayCount,
   displayTime,
   orderedCards,
@@ -40,15 +53,25 @@ import {
 } from './model/display'
 import AiRail from './ui/AiRail.vue'
 import BusinessPanel from './ui/BusinessPanel.vue'
+import ControlStatusBar from './ui/ControlStatusBar.vue'
 import DisplaySettings from './ui/DisplaySettings.vue'
+import OverviewIcon from './ui/OverviewIcon.vue'
 import ReportDetails from './ui/ReportDetails.vue'
 
 const auth = useAuthStore()
 const theme = useOverviewTheme()
 const message = useMessage()
 const { isSupported, isFullscreen, toggle } = useFullscreen()
+const { width, height } = useWindowSize()
+const screenScale = computed(() =>
+  Math.min(
+    width.value / overviewReferenceSize.width,
+    height.value / overviewReferenceSize.height,
+  ),
+)
 const period = ref<OverviewPeriod>('today')
 const now = useTimestamp({ interval: 5000 })
+const liveClock = computed(() => displayClock(now.value))
 const settingsOpen = ref(false)
 const { preferences, update } = useOverviewPreferences(
   auth.currentUser?.userId ?? 'local',
@@ -113,6 +136,7 @@ const boards = computed(() =>
     overview.data.value,
     operationGroups.data.value ?? [],
     libraryGroups.data.value ?? [],
+    createGroupStates(actorQuery.data.value ?? [], now.value),
   ).map((board) => ({
     ...board,
     empty:
@@ -276,26 +300,45 @@ async function fullscreen() {
 </script>
 
 <template>
-  <div class="overview-shell">
+  <div class="overview-shell" :style="{ '--overview-scale': screenScale }">
     <header class="overview-panel overview-header">
-      <div class="overview-actions">
+      <div class="overview-actions overview-brand">
         <StatusTag label="MirgeAgent" tone="success" appearance="dot" />
         <h1>MirgeAgent</h1>
-        <StatusTag
+        <NTag
           v-if="overview.data.value"
-          :label="'更新 ' + displayTime(overview.data.value.generatedAt)"
-          tone="info"
-        />
+          class="overview-status overview-mono"
+          data-tone="blue"
+          size="small"
+          >更新 {{ displayTime(overview.data.value.generatedAt) }}</NTag
+        >
       </div>
       <div class="overview-actions overview-header-actions">
-        <NSelect
-          :value="theme.theme"
-          :options="overviewThemeOptions"
-          size="small"
+        <div
           class="overview-theme-picker"
-          aria-label="主题"
-          @update:value="theme.select"
-        />
+          role="group"
+          aria-label="界面主题切换"
+        >
+          <NButton
+            v-for="option in overviewThemeOptions"
+            :key="option.value"
+            size="tiny"
+            quaternary
+            class="overview-theme-option"
+            :aria-pressed="theme.theme === option.value"
+            @click="theme.select(option.value)"
+          >
+            <span
+              class="overview-theme-dot"
+              :style="{
+                '--theme-dot': option.dot,
+                '--theme-dot-border': option.dotBorder,
+              }"
+              aria-hidden="true"
+            />
+            {{ option.label }}
+          </NButton>
+        </div>
         <NButtonGroup aria-label="日期范围">
           <AppButton
             v-for="option in periodOptions"
@@ -307,6 +350,24 @@ async function fullscreen() {
             >{{ option.label }}</AppButton
           >
         </NButtonGroup>
+        <time class="overview-clock overview-mono" aria-label="北京时间">
+          <span class="overview-clock-dot" aria-hidden="true" />
+          {{ liveClock }}
+        </time>
+        <NButton
+          v-if="overview.data.value"
+          class="overview-hub-issue"
+          :data-tone="incidents ? 'amber' : 'emerald'"
+          size="small"
+          secondary
+          @click="showIssues"
+        >
+          <OverviewIcon
+            :glyph="TriangleAlert"
+            :tone="incidents ? 'amber' : 'emerald'"
+          />
+          异常排查
+        </NButton>
         <AppButton size="small" @click="settingsOpen = true">
           <NIcon :component="Settings2" aria-hidden="true" /> 卡片设置
         </AppButton>
@@ -348,50 +409,14 @@ async function fullscreen() {
             @card="cardDetails(board, $event)"
           />
         </div>
-        <section class="overview-control-bar" aria-label="中控设备状态">
-          <div class="overview-actions">
-            <StatusTag label="中控" tone="success" />
-            <strong class="overview-tone--success">{{
-              deviceQuery.data.value
-                ? online.length + ' / ' + devices.length
-                : '—'
-            }}</strong>
-            <span class="overview-muted">{{
-              deviceQuery.isError.value ? '设备状态暂不可读' : '设备在线'
-            }}</span>
-          </div>
-          <div class="overview-devices">
-            <StatusTag
-              v-for="device in devices"
-              :key="device.device_id"
-              :label="
-                device.device_name +
-                ' · ' +
-                (device.connection_status === 'online'
-                  ? '守护在线'
-                  : device.connection_status === 'offline'
-                    ? '守护离线'
-                    : '待接入')
-              "
-              :tone="
-                device.connection_status === 'online' ? 'success' : 'neutral'
-              "
-            />
-          </div>
-          <div class="overview-actions">
-            <StatusTag
-              v-if="deviceQuery.data.value"
-              :label="incidents + ' 项守护异常'"
-              :tone="incidents ? 'warning' : 'success'"
-            />
-            <a
-              href="https://center.mysiyuai.top/#/devices"
-              target="_blank"
-              rel="noopener noreferrer"
-              >中控明细 ›</a
-            >
-          </div>
-        </section>
+        <ControlStatusBar
+          :devices="devices"
+          :online="online.length"
+          :incidents="incidents"
+          :loading="deviceQuery.isPending.value"
+          :failed="deviceQuery.isError.value"
+          @issues="showIssues"
+        />
         <div class="overview-board-row">
           <BusinessPanel
             v-for="board in lower"
@@ -404,7 +429,10 @@ async function fullscreen() {
         </div>
         <footer class="overview-panel overview-footer">
           <div class="overview-actions">
-            <strong>异常与追溯</strong>
+            <strong class="overview-footer-title">
+              <OverviewIcon :glyph="TriangleAlert" tone="amber" />
+              待处理异常
+            </strong>
             <StatusTag
               v-if="overview.data.value.library"
               :label="'商品库处理失败 ' + overview.data.value.library.failed"
@@ -432,6 +460,7 @@ async function fullscreen() {
         :actors="visibleActors"
         :events="overview.data.value.recent"
         :actor-count="actorCount"
+        :refresh-seconds="interval / 1000"
         @event="eventDetails"
       />
     </div>

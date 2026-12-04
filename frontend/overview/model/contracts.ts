@@ -84,7 +84,9 @@ export interface TrackCard {
   label: string
   detail: string
   snapshotGroup?: boolean
+  productCount?: number
   metrics?: ListingCounts
+  activity?: { label: string; tone: MetricTone; active: boolean }
 }
 
 export interface Board {
