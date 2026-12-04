@@ -27,15 +27,24 @@ def app_client(tmp_path):
         "product": "synthetic-product-credential",
         "operations": "synthetic-operations-credential",
         "collector": "synthetic-collector-credential",
+        "listing": "synthetic-listing-admin-key",
     }), encoding="utf-8")
     calls = []
 
     def handler(request):
         calls.append(request)
+        if request.url.path == '/listing/admin/workers':
+            return httpx.Response(200, json={"workers": [
+                {"workerId": IDENTIFIER, "name": "窗口 A", "paired": True, "online": True,
+                 "lastSeen": 1, "aiToken": "synthetic-window-a-token"},
+                {"workerId": "b" * 32, "name": "窗口 B", "paired": True, "online": False,
+                 "lastSeen": 2, "aiToken": "synthetic-window-b-token"},
+            ]})
         return httpx.Response(200, json={"items": []}, headers={"Set-Cookie": "private=ignored"})
 
     settings = Settings(_env_file=None, runtime_environment="test")
-    bridge = TokenManagementService("http://127.0.0.1:18080", credentials, transport=httpx.MockTransport(handler))
+    bridge = TokenManagementService("http://127.0.0.1:18080", credentials,
+                                    listing_origin="http://127.0.0.1:18328", transport=httpx.MockTransport(handler))
     app = create_app()
     app.dependency_overrides[get_settings] = lambda: settings
     app.dependency_overrides[get_token_management_service] = lambda: bridge
@@ -70,6 +79,51 @@ def test_sourcing_overview_reuses_operations_credential_without_exposing_it(app_
     assert 'set-cookie' not in response.headers
 
 
+def test_listing_list_does_not_disclose_tokens_and_reveal_returns_only_requested_window(app_client):
+    client, calls, _, _ = app_client
+    target = f"{BASE}/listing/listing/admin/workers"
+    response = client.get(target)
+    assert response.status_code == 200
+    assert [row['name'] for row in response.json()['workers']] == ['窗口 A', '窗口 B']
+    assert 'synthetic-window' not in response.text
+    assert 'aiToken' not in response.text
+    assert calls[-1].headers['x-listing-admin-key'] == 'synthetic-listing-admin-key'
+    assert calls[-1].headers['origin'] == 'https://pdc.mysiyuai.top'
+    assert str(calls[-1].url).startswith('http://127.0.0.1:18328/')
+    assert 'authorization' not in calls[-1].headers
+    assert 'cookie' not in calls[-1].headers
+    assert response.headers['cache-control'] == 'no-store'
+
+    assert client.post(f'{target}/{IDENTIFIER}/reveal-ai', json={}).status_code == 403
+    response = client.post(f'{target}/{IDENTIFIER}/reveal-ai', json={}, headers={'Origin': 'http://testserver'})
+    assert response.status_code == 200
+    assert response.json() == {'aiToken': 'synthetic-window-a-token'}
+    assert 'synthetic-window-b-token' not in response.text
+    assert calls[-1].method == 'GET'
+    assert calls[-1].url.path == '/listing/admin/workers'
+    assert client.post(f'{target}/{"c" * 32}/reveal-ai', json={}, headers={'Origin': 'http://testserver'}).status_code == 404
+    assert client.get(f'{target}/{IDENTIFIER}/rotate-ai').status_code == 404
+    assert client.get(f'{BASE}/listing/listing/admin/tasks').status_code == 404
+
+
+def test_listing_mutations_are_explicit_same_origin_and_restricted_to_window_routes(app_client):
+    client, calls, _, _ = app_client
+    target = f"{BASE}/listing/listing/admin/workers"
+    headers = {'Origin': 'http://testserver'}
+    assert client.post(target, json={'name': '窗口 C'}, headers=headers).status_code == 200
+    assert calls[-1].method == 'POST'
+    assert json.loads(calls[-1].content) == {'name': '窗口 C'}
+    assert calls[-1].headers['x-listing-admin-key'] == 'synthetic-listing-admin-key'
+    for operation in ('pair', 'rotate-ai'):
+        assert client.post(f'{target}/{IDENTIFIER}/{operation}', json={}, headers=headers).status_code == 200
+        assert calls[-1].url.path.endswith(f'/{IDENTIFIER}/{operation}')
+    before = len(calls)
+    assert client.post(f'{target}/{IDENTIFIER}/pair', json={}, headers={'Origin': 'https://other.example'}).status_code == 403
+    assert client.delete(f'{target}/{IDENTIFIER}', headers=headers).status_code == 404
+    assert client.post(f'{target}/{IDENTIFIER}/other', json={}, headers=headers).status_code == 404
+    assert len(calls) == before
+
+
 def test_cross_origin_mutations_and_unlisted_paths_never_reach_upstream(app_client):
     client, calls, _, _ = app_client
     target = f"{BASE}/product/api/v1/tokens"
@@ -102,6 +156,7 @@ def test_missing_human_session_is_denied_and_bridge_is_not_an_ai_permission(app_
     client, calls, app, _ = app_client
     del app.dependency_overrides[require_human_administrator]
     assert client.get(f"{BASE}/product/api/v1/tokens").status_code == 401
+    assert client.get(f"{BASE}/listing/listing/admin/workers").status_code == 401
     assert client.get('/api/v1/devices/sourcing-account-overview').status_code == 401
     assert not any("/token-management/" in item["id"] for item in permissions_catalog(app))
     assert calls == []
@@ -113,6 +168,7 @@ def test_api_token_and_non_super_account_are_denied(app_client):
     app.dependency_overrides[get_human_principal] = lambda: SimpleNamespace(api_token_id="synthetic-token")
     app.dependency_overrides[get_super_account] = lambda: SimpleNamespace()
     assert client.get(f"{BASE}/product/api/v1/tokens").status_code == 403
+    assert client.get(f"{BASE}/listing/listing/admin/workers").status_code == 403
     assert client.get('/api/v1/devices/sourcing-account-overview').status_code == 403
     app.dependency_overrides[get_human_principal] = lambda: SimpleNamespace(api_token_id=None)
 
@@ -121,6 +177,7 @@ def test_api_token_and_non_super_account_are_denied(app_client):
 
     app.dependency_overrides[get_super_account] = deny_member
     assert client.get(f"{BASE}/product/api/v1/tokens").status_code == 403
+    assert client.get(f"{BASE}/listing/listing/admin/workers").status_code == 403
     assert client.get('/api/v1/devices/sourcing-account-overview').status_code == 403
     assert calls == []
 
@@ -128,3 +185,5 @@ def test_api_token_and_non_super_account_are_denied(app_client):
 def test_proxy_configuration_cannot_point_at_nonlocal_host():
     with pytest.raises(ValueError):
         Settings(_env_file=None, token_manager_proxy_origin="https://example.com")
+    with pytest.raises(ValueError):
+        Settings(_env_file=None, token_manager_listing_origin="https://example.com")

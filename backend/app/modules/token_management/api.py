@@ -15,7 +15,10 @@ _MAX_REQUEST_BYTES = 65536
 
 
 def get_token_management_service(settings: Annotated[Settings, Depends(get_settings)]) -> TokenManagementService:
-    return TokenManagementService(settings.token_manager_proxy_origin, settings.token_manager_credentials_file)
+    return TokenManagementService(
+        settings.token_manager_proxy_origin, settings.token_manager_credentials_file,
+        listing_origin=settings.token_manager_listing_origin,
+    )
 
 
 def require_same_origin(request: Request, settings: Settings) -> None:

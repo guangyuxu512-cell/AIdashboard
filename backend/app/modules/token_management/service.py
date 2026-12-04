@@ -24,6 +24,12 @@ _COLLECTOR_RULES = (
     ("POST", rf"collector-api/v1/admin/browsers/{_ID}/submit-token/reveal"),
     ("PATCH", rf"collector-api/v1/admin/browsers/{_ID}/submit-token/permissions"),
 )
+_LISTING_WORKERS = "listing/admin/workers"
+_LISTING_RULES = (
+    ("GET", _LISTING_WORKERS),
+    ("POST", _LISTING_WORKERS),
+    ("POST", rf"{_LISTING_WORKERS}/{_ID}/(reveal-ai|pair|rotate-ai)"),
+)
 _MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 
 
@@ -31,14 +37,15 @@ def allowed_path(service: str, method: str, path: str) -> bool:
     if service == 'operations' and method == 'GET' and path == 'api/v1/sourcing/worker/overview':
         return True
     rules = _SCOPED_RULES if service in {"product", "operations"} else (
-        _COLLECTOR_RULES if service == "collector" else ()
+        _COLLECTOR_RULES if service == "collector" else _LISTING_RULES if service == "listing" else ()
     )
     return any(method == verb and re.fullmatch(pattern, path) for verb, pattern in rules)
 
 
 class TokenManagementService:
-    def __init__(self, origin: str | None, credentials_file: Path | None, *, transport=None):
+    def __init__(self, origin: str | None, credentials_file: Path | None, *, listing_origin: str | None = None, transport=None):
         self._origin = origin
+        self._listing_origin = listing_origin
         self._credentials_file = credentials_file
         self._transport = transport
 
@@ -59,11 +66,22 @@ class TokenManagementService:
     async def forward(self, service: str, method: str, path: str, body: bytes) -> Response:
         if not allowed_path(service, method, path):
             raise HTTPException(404, "接口不存在")
-        if not self._origin:
+        origin = self._listing_origin if service == "listing" else self._origin
+        if not origin:
             raise HTTPException(503, "该服务暂不可用，请检查服务连接")
         credential = self._credential(service)
-        url = f"{self._origin}/token-admin/_{service}/{path}"
-        headers = {"Authorization": f"Bearer {credential}", "Accept": "application/json"}
+        reveal = re.fullmatch(rf"{_LISTING_WORKERS}/({_ID})/reveal-ai", path) if service == "listing" else None
+        if reveal:
+            if body and json.loads(body) != {}:
+                raise HTTPException(400, "请求格式不正确")
+            method, path, body = "GET", _LISTING_WORKERS, b""
+        url = f"{origin}/{path}" if service == "listing" else f"{origin}/token-admin/_{service}/{path}"
+        headers = {"Accept": "application/json"}
+        if service == "listing":
+            headers["X-Listing-Admin-Key"] = credential
+            headers["Origin"] = "https://pdc.mysiyuai.top"
+        else:
+            headers["Authorization"] = f"Bearer {credential}"
         if body:
             headers["Content-Type"] = "application/json"
         try:
@@ -90,9 +108,34 @@ class TokenManagementService:
                         data.extend(chunk)
                         if len(data) > _MAX_RESPONSE_BYTES:
                             raise HTTPException(502, "服务返回数据过大")
+                    if service == "listing" and method == "GET" and path == _LISTING_WORKERS:
+                        data = _listing_workers_response(bytes(data), reveal.group(1) if reveal else None)
                     return Response(
                         content=bytes(data), status_code=code, media_type="application/json",
                         headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
                     )
         except httpx.HTTPError:
             raise HTTPException(502, "该服务暂时无法连接") from None
+
+
+def _listing_workers_response(data: bytes, reveal_id: str | None) -> bytes:
+    """Expose credentials only for the one window explicitly requested by an administrator."""
+    try:
+        payload = json.loads(data)
+        workers = payload["workers"]
+        if not isinstance(workers, list) or any(not isinstance(item, dict) for item in workers):
+            raise ValueError
+        if reveal_id:
+            worker = next((item for item in workers if item.get("workerId") == reveal_id), None)
+            if worker is None:
+                raise HTTPException(404, "窗口不存在")
+            token = worker.get("aiToken")
+            if not isinstance(token, str) or not token:
+                raise HTTPException(409, "该窗口的令牌无法查看")
+            result = {"aiToken": token}
+        else:
+            fields = ("workerId", "name", "paired", "online", "lastSeen")
+            result = {"workers": [{key: item.get(key) for key in fields} for item in workers]}
+        return json.dumps(result, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    except (KeyError, TypeError, ValueError, UnicodeDecodeError):
+        raise HTTPException(502, "服务返回格式不正确") from None
