@@ -99,6 +99,8 @@ def test_listing_windows_and_token_reveal_use_admin_bridge_without_exposing_admi
     assert response.json() == {'token': 'synthetic-scoped-ai-token'}
     assert calls[-1].method == 'POST'
     assert calls[-1].url.path == f'/listing/admin/ai-tokens/{IDENTIFIER}/reveal'
+    assert client.get(f'{BASE}/listing/listing/admin/legacy-ai-tokens').status_code == 200
+    assert client.post(f'{BASE}/listing/listing/admin/legacy-ai-tokens/{IDENTIFIER}/reveal', json={}, headers={'Origin': 'http://testserver'}).status_code == 200
     assert client.get(f'{target}/{IDENTIFIER}/reveal').status_code == 404
     assert client.get(f'{BASE}/listing/listing/admin/workers').status_code == 404
     assert client.get(f'{BASE}/listing/listing/admin/tasks').status_code == 404

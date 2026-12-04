@@ -7,6 +7,7 @@
 中转负责保存加密的 AI 令牌、权限和窗口范围。每个 AI 令牌可以授权指定的多个窗口，
 或明确选择全部窗口（包括将来新接入的窗口）；有权限的管理员可以再次查看令牌。
 原来的单窗口 AI 令牌、接收端凭据、窗口绑定和任务不变，旧接口继续有效。
+旧单窗口令牌也可在统一页面查看，标记为旧令牌，不在新页面改写或重置它。
 
 | 操作 | 桥接路径（相对 `/api/v1/token-management/listing/`） |
 | --- | --- |
@@ -14,6 +15,7 @@
 | 令牌和权限 | `GET listing/admin/ai-tokens`、`GET listing/admin/ai-tokens/permissions` |
 | 创建令牌 | `POST listing/admin/ai-tokens` |
 | 查看令牌 | `POST listing/admin/ai-tokens/{id}/reveal` |
+| 查看旧令牌 | `GET listing/admin/legacy-ai-tokens`、`POST listing/admin/legacy-ai-tokens/{id}/reveal` |
 | 修改或撤销 | `PATCH` 或 `DELETE listing/admin/ai-tokens/{id}` |
 
 人员超级账号才可管理，写操作需要同源检查，响应不缓存。独立上架中转的数据库

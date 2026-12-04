@@ -27,11 +27,13 @@ _COLLECTOR_RULES = (
 _LISTING_RULES = (
     ("GET", r"listing/admin/ai-tokens"),
     ("GET", r"listing/admin/ai-tokens/permissions"),
+    ("GET", r"listing/admin/legacy-ai-tokens"),
     ("GET", r"listing/admin/windows"),
     ("POST", r"listing/admin/ai-tokens"),
     ("PATCH", rf"listing/admin/ai-tokens/{_ID}"),
     ("DELETE", rf"listing/admin/ai-tokens/{_ID}"),
     ("POST", rf"listing/admin/ai-tokens/{_ID}/reveal"),
+    ("POST", rf"listing/admin/legacy-ai-tokens/{_ID}/reveal"),
 )
 _MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 
