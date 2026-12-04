@@ -31,6 +31,7 @@ async function stubBuiltSite(
     actorCount?: number
     reportCount?: number
     overview?: (report: OverviewReport) => OverviewReport
+    actors?: () => ActorReport[]
     groupActors?: () => ActorReport[]
     operationSnapshot?: () => {
       snapshotId: string
@@ -123,12 +124,15 @@ async function stubBuiltSite(
       return json({ items: rows, total: rows.length })
     }
     if (path === '/api/v1/reporting/actors') {
+      const reports = options.actors?.()
+      if (reports) return json({ items: reports, total: reports.length })
       const status = options.actor ?? 'working'
       return json({
         items: Array.from({ length: options.actorCount ?? 1 }, (_, i) => ({
           acceptedAt: stamp,
           leaseState: 'active',
           event: {
+            eventType: 'actor.status',
             source: 'operations-center',
             actor: { id: 'test-ai-' + i, name: i ? '岗位 AI ' + i : '选品 AI' },
             group: i ? null : { id: '2', name: '找货源' },
@@ -643,7 +647,7 @@ test.describe('live overview in a hidden tab', () => {
     await page.clock.install({ time: new Date('2026-12-04T15:59:55Z') })
     await page.clock.pauseAt(new Date('2026-12-04T16:00:00Z'))
     await page.emulateMedia({ reducedMotion: 'no-preference' })
-    const working = (id: string, leaseUntil: string) => ({
+    const working = (id: string, leaseUntil: string): ActorReport => ({
       acceptedAt: '2026-12-05T00:00:00+08:00',
       leaseState: 'active' as const,
       event: {
@@ -670,7 +674,15 @@ test.describe('live overview in a hidden tab', () => {
       },
     }
     let reports = [secondActorFinished, expiring, supplier]
-    await stubBuiltSite(page, { actorCount: 0, groupActors: () => reports })
+    let actorStatus: ActorReport = {
+      ...supplier,
+      acceptedAt: '2026-12-04T23:59:57+08:00',
+      event: { ...supplier.event, eventType: 'actor.status' },
+    }
+    await stubBuiltSite(page, {
+      actors: () => [actorStatus],
+      groupActors: () => reports,
+    })
     await page.goto('/')
     const operations = page.locator('[data-board=operations] .overview-track-card')
     const names = operations.locator('.overview-card-copy__heading strong')
@@ -685,6 +697,7 @@ test.describe('live overview in a hidden tab', () => {
     await expect(supplierCard).toContainText('处理中')
 
     await hideOverviewTab(page)
+    actorStatus = { ...actorStatus, acceptedAt: '2026-12-05T00:00:30+08:00' }
     reports = [
       expiring,
       secondActorFinished,
