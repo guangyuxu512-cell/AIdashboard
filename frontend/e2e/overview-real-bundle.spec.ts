@@ -31,6 +31,7 @@ async function stubBuiltSite(
     actorCount?: number
     reportCount?: number
     overview?: (report: OverviewReport) => OverviewReport
+    actors?: () => ActorReport[]
     groupActors?: () => ActorReport[]
     operationSnapshot?: () => {
       snapshotId: string
@@ -123,12 +124,15 @@ async function stubBuiltSite(
       return json({ items: rows, total: rows.length })
     }
     if (path === '/api/v1/reporting/actors') {
+      const reports = options.actors?.()
+      if (reports) return json({ items: reports, total: reports.length })
       const status = options.actor ?? 'working'
       return json({
         items: Array.from({ length: options.actorCount ?? 1 }, (_, i) => ({
           acceptedAt: stamp,
           leaseState: 'active',
           event: {
+            eventType: 'actor.status',
             source: 'operations-center',
             actor: { id: 'test-ai-' + i, name: i ? '岗位 AI ' + i : '选品 AI' },
             group: i ? null : { id: '2', name: '找货源' },
@@ -372,6 +376,9 @@ test('date changes, real reported motion, card visibility, pinning, and reload',
     '待采集',
   )
   const pin = board.locator('.overview-track-card--pinned')
+  await expect(
+    board.locator('.overview-track__viewport .overview-track-card').first(),
+  ).toContainText(operationsGroups[1].name)
   const left = await pin.evaluate((el) => el.getBoundingClientRect().left)
   await board.getByRole('button', { name: '当前候选分组向右滚动' }).click()
   await expect
@@ -640,7 +647,7 @@ test.describe('live overview in a hidden tab', () => {
     await page.clock.install({ time: new Date('2026-12-04T15:59:55Z') })
     await page.clock.pauseAt(new Date('2026-12-04T16:00:00Z'))
     await page.emulateMedia({ reducedMotion: 'no-preference' })
-    const working = (id: string, leaseUntil: string) => ({
+    const working = (id: string, leaseUntil: string): ActorReport => ({
       acceptedAt: '2026-12-05T00:00:00+08:00',
       leaseState: 'active' as const,
       event: {
@@ -652,12 +659,36 @@ test.describe('live overview in a hidden tab', () => {
         detail: { leaseUntil, stateSequence: 1 },
       },
     })
-    const supplier = working('2', '2026-12-05T00:10:00+08:00')
+    const supplier = {
+      ...working('2', '2026-12-05T00:10:00+08:00'),
+      acceptedAt: '2026-12-04T23:59:58+08:00',
+    }
     const expiring = working('3', '2026-12-05T00:00:45+08:00')
-    let reports = [supplier, expiring]
-    await stubBuiltSite(page, { actorCount: 0, groupActors: () => reports })
+    const secondActorFinished = {
+      ...supplier,
+      acceptedAt: '2026-12-04T23:59:59+08:00',
+      event: {
+        ...supplier.event,
+        actor: { id: 'second-worker', name: 'Second AI' },
+        status: 'completed',
+      },
+    }
+    let reports = [secondActorFinished, expiring, supplier]
+    let actorStatus: ActorReport = {
+      ...supplier,
+      acceptedAt: '2026-12-04T23:59:57+08:00',
+      event: { ...supplier.event, eventType: 'actor.status' },
+    }
+    await stubBuiltSite(page, {
+      actors: () => [actorStatus],
+      groupActors: () => reports,
+    })
     await page.goto('/')
     const operations = page.locator('[data-board=operations] .overview-track-card')
+    const names = operations.locator('.overview-card-copy__heading strong')
+    await expect(names).toHaveText(
+      [1, 2, 0, 3, 4, 5, 6].map((index) => operationsGroups[index].name),
+    )
     const supplierCard = operations.filter({ hasText: '找货源' })
     const manualCard = operations.filter({ hasText: '待人工' })
     await expect(supplierCard).toHaveAttribute('data-active', 'true')
@@ -666,8 +697,10 @@ test.describe('live overview in a hidden tab', () => {
     await expect(supplierCard).toContainText('处理中')
 
     await hideOverviewTab(page)
+    actorStatus = { ...actorStatus, acceptedAt: '2026-12-05T00:00:30+08:00' }
     reports = [
       expiring,
+      secondActorFinished,
       {
         ...supplier,
         acceptedAt: '2026-12-05T00:00:29+08:00',
@@ -697,11 +730,15 @@ test.describe('live overview in a hidden tab', () => {
     await expect(supplierCard).toHaveCSS('animation-name', 'none')
     await expect(supplierCard).toContainText('已完成')
     await expect(manualCard).toHaveAttribute('data-active', 'true')
+    await expect(names).toHaveText(
+      [2, 0, 1, 3, 4, 5, 6].map((index) => operationsGroups[index].name),
+    )
 
     // No new report is needed to stop a lease that expires between polls.
     await page.clock.runFor(15_000)
     await expect(manualCard).toHaveAttribute('data-active', 'false')
     await expect(manualCard).toHaveCSS('animation-name', 'none')
+    await expect(names).toHaveText(operationsGroups.map((group) => group.name))
     await expect(manualCard).toContainText('待确认')
   })
 })
