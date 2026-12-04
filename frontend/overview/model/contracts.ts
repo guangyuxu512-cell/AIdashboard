@@ -54,6 +54,11 @@ export interface GroupRecord {
   snapshotId: string
 }
 
+export interface LoadedGroupSnapshot {
+  snapshot: GroupSnapshot
+  rows: GroupRecord[]
+}
+
 export interface ActorReport {
   acceptedAt: string
   leaseState: 'active' | 'expired' | 'unknown' | 'not_applicable'

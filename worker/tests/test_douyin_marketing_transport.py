@@ -72,6 +72,42 @@ def test_update_timeout_is_unknown_and_never_repeated():
     assert len(seen) == 1
 
 
+def test_newcomer_gift_uses_observed_routes_and_signs_exact_write_bytes():
+    seen, signer = [], Signer()
+    transport = httpx.MockTransport(lambda request: (seen.append(request), httpx.Response(200, json={'code': 0}))[1])
+    async def run():
+        await exchange(fixture_session(), signer, 'gift_list', {'page': 1, 'page_size': 20}, transport=transport)
+        await exchange(fixture_session(), signer, 'gift_record', {'activity_id': '456'}, transport=transport)
+        await exchange(fixture_session(), signer, 'gift_detail', {'activity_id': '456'}, transport=transport)
+        await exchange(fixture_session(), signer, 'gift_product', {'product_id': '1001', 'activity_id': '777',
+            'apply_id': '456', 'start_time': 1, 'end_time': 2}, transport=transport)
+        common = {'product_deductions': [{'product_id': '1001', 'shop_deduction_credit': 200}],
+                  'apply_name': '新人礼金', 'activity_start_time': 1, 'activity_end_time': 2,
+                  'deduction_discount_type': 0, 'participate_type': 1}
+        await exchange(fixture_session(), signer, 'gift_check', {**common, 'activity_id': ''}, transport=transport)
+        await exchange(fixture_session(), signer, 'gift_update', {**common, 'apply_id': '456',
+            'full_shop_black_products': []}, transport=transport)
+    asyncio.run(run())
+    assert [r.url.path.rsplit('/', 1)[-1] for r in seen] == [
+        'list_record', 'list_record', 'get_record_detail', 'search_product', 'check_deduction_create', 'edit_apply']
+    assert parse_qs(seen[2].url.query.decode())['apply_id'] == ['456']
+    assert parse_qs(seen[3].url.query.decode())['keyword'] == ['1001']
+    assert all(signer.calls[index][2]['body'] == seen[index].content for index in (4, 5))
+    assert json.loads(seen[5].content)['product_deductions'][0]['shop_deduction_credit'] == 200
+
+
+def test_gift_unknown_update_is_never_repeated():
+    seen = []
+    def lost(request):
+        seen.append(request)
+        raise httpx.ReadTimeout('synthetic timeout', request=request)
+    body = {'apply_id': '456', 'product_deductions': [], 'apply_name': '测试', 'activity_start_time': 1,
+            'activity_end_time': 2, 'deduction_discount_type': 0, 'participate_type': 1}
+    with pytest.raises(RuntimeError, match='MARKETING_RESULT_UNKNOWN'):
+        asyncio.run(exchange(fixture_session(), Signer(), 'gift_update', body, transport=httpx.MockTransport(lost)))
+    assert len(seen) == 1
+
+
 def test_identity_must_match_the_expected_local_shop():
     session = fixture_session()
     good = httpx.MockTransport(lambda _request: httpx.Response(200, json={'code': 0, 'data': {'id': 123}}))

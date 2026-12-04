@@ -10,7 +10,7 @@ import {
   NTag,
   useMessage,
 } from 'naive-ui'
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 
 import { deviceOverviewDataSource } from '@/entities/device/api/device-overview-data-source'
 import ErrorState from '@/shared/components/ErrorState.vue'
@@ -34,7 +34,7 @@ import {
 import type {
   Board,
   BoardMetric,
-  GroupSnapshot,
+  LoadedGroupSnapshot,
   OverviewPeriod,
   ReportingEvent,
   TrackCard,
@@ -104,38 +104,45 @@ const actorQuery = useQuery({
   refetchInterval: interval,
   retry: 1,
 })
-const snapshot = (source: string) =>
-  computed(() =>
+function groupQuery(source: string) {
+  const current = computed(() =>
     overview.data.value?.groups.find((item) => item.source === source),
   )
-const operationsSnapshot = snapshot('operations-center')
-const librarySnapshot = snapshot('product-library')
-
-function groupQuery(current: { readonly value: GroupSnapshot | undefined }) {
-  return useQuery({
-    queryKey: computed(
-      () =>
-        [
-          'overview-groups',
-          current.value?.source,
-          current.value?.snapshotId,
-        ] as const,
-    ),
-    queryFn: ({ signal }) =>
-      current.value ? readGroupCards(current.value, signal) : [],
+  const query = useQuery({
+    queryKey: ['overview-groups', source],
+    queryFn: async ({ signal }): Promise<LoadedGroupSnapshot | null> => {
+      const snapshot = current.value
+      if (!snapshot) return null
+      return { snapshot, rows: await readGroupCards(snapshot, signal) }
+    },
     enabled: computed(() => !!current.value),
     staleTime: Infinity,
+    refetchInterval: ({ state }) => state.status === 'error' ? interval : false,
     retry: 1,
   })
+  // Keep the same query data visible until a complete replacement is ready.
+  watch(
+    [() => current.value?.snapshotId, () => query.data.value?.snapshot.snapshotId],
+    ([requested, displayed]) => {
+      if (requested && requested !== displayed && (displayed || query.isError.value)) {
+        void query.refetch()
+      }
+    },
+    { immediate: true },
+  )
+  return {
+    data: computed(() => current.value ? query.data.value ?? undefined : undefined),
+    isError: query.isError,
+  }
 }
 
-const operationGroups = groupQuery(operationsSnapshot)
-const libraryGroups = groupQuery(librarySnapshot)
+const operationGroups = groupQuery('operations-center')
+const libraryGroups = groupQuery('product-library')
 const boards = computed(() =>
   createBoards(
     overview.data.value,
-    operationGroups.data.value ?? [],
-    libraryGroups.data.value ?? [],
+    operationGroups.data.value,
+    libraryGroups.data.value,
     createGroupStates(actorQuery.data.value ?? [], now.value),
   ).map((board) => ({
     ...board,
@@ -303,8 +310,8 @@ async function fullscreen() {
   <div class="overview-shell" :style="{ '--overview-scale': screenScale }">
     <header class="overview-panel overview-header">
       <div class="overview-actions overview-brand">
-        <StatusTag label="MirgeAgent" tone="success" appearance="dot" />
-        <h1>MirgeAgent</h1>
+        <StatusTag label="MirageAgent" tone="success" appearance="dot" />
+        <h1>MirageAgent</h1>
         <NTag
           v-if="overview.data.value"
           class="overview-status overview-mono"

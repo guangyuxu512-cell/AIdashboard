@@ -7,6 +7,7 @@ import type {
   BoardId,
   BoardMetric,
   GroupRecord,
+  LoadedGroupSnapshot,
   MetricTone,
   OverviewReport,
   ReportingEvent,
@@ -128,16 +129,16 @@ function groups(
 
 export function createBoards(
   report: OverviewReport | undefined,
-  operationRows: GroupRecord[],
-  libraryRows: GroupRecord[],
+  operationGroups: LoadedGroupSnapshot | undefined,
+  libraryGroups: LoadedGroupSnapshot | undefined,
   groupStates: ReadonlyMap<string, NonNullable<TrackCard['activity']>>,
 ): Board[] {
-  const operationSnapshot = report?.groups.find(
-    (item) => item.source === 'operations-center',
-  )
-  const librarySnapshot = report?.groups.find(
-    (item) => item.source === 'product-library',
-  )
+  const operationSnapshot =
+    operationGroups?.snapshot ??
+    report?.groups.find((item) => item.source === 'operations-center')
+  const librarySnapshot =
+    libraryGroups?.snapshot ??
+    report?.groups.find((item) => item.source === 'product-library')
   return [
     {
       id: 'operations',
@@ -177,7 +178,7 @@ export function createBoards(
         ),
       ],
       trackLabel: '当前候选分组',
-      trackCards: groups(operationRows, 'operations-center', groupStates),
+      trackCards: groups(operationGroups?.rows ?? [], 'operations-center', groupStates),
       empty: operationSnapshot?.groupCount
         ? '读取分组快照'
         : operationSnapshot
@@ -222,7 +223,7 @@ export function createBoards(
         ),
       ],
       trackLabel: '当前商品分组',
-      trackCards: groups(libraryRows, 'product-library', groupStates),
+      trackCards: groups(libraryGroups?.rows ?? [], 'product-library', groupStates),
       empty: librarySnapshot?.groupCount
         ? '读取分组快照'
         : librarySnapshot

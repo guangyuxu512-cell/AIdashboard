@@ -106,6 +106,12 @@ def test_frozen_helper_executes_only_signed_skill_and_preserves_large_numbers(tm
             'skill_id': 'douyin.marketing', 'input': {'correlation_id': str(uuid4()), 'operation': 'list'}}})
         terminal = json.loads(base64.b64decode(marketing['body_base64']))
         assert terminal['status'] == 'failed' and terminal['error_code'] == 'SESSION_INVALID'
+        gift = exchange({'id': 'gift-run', 'action': 'run', 'task': {**task,
+            'skill_id': 'douyin.marketing', 'input': {'correlation_id': str(uuid4()), 'operation': 'add',
+                'promotion_type': 'newcomer_gift', 'activity_id': '456',
+                'gift_products': [{'product_id': '1001', 'amount_yuan': 2}]}}})
+        terminal = json.loads(base64.b64decode(gift['body_base64']))
+        assert terminal['status'] == 'failed' and terminal['error_code'] == 'SESSION_INVALID'
         # A changed capability is rejected even when its manifest was signed.
         real_path = root / 'packages' / packages[0]['sha256'] / 'capability.py'
         real_path.write_bytes(real_path.read_bytes() + b'# tampered\n')

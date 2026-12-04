@@ -20,6 +20,12 @@ _ROUTES = {
     'product': ('GET', '/marketing/activity/v1/query_product'),
     'check': ('POST', '/marketing/activity/v1/check_full_discount_activity'),
     'update': ('POST', '/marketing/activity/v1/update_full_discount_activity'),
+    'gift_list': ('GET', '/marketing/union_allowance/v1/list_record'),
+    'gift_record': ('GET', '/marketing/union_allowance/v1/list_record'),
+    'gift_detail': ('GET', '/marketing/union_allowance/v1/get_record_detail'),
+    'gift_product': ('GET', '/marketing/union_allowance/v1/search_product'),
+    'gift_check': ('POST', '/marketing/union_allowance/v1/check_deduction_create'),
+    'gift_update': ('POST', '/marketing/union_allowance/v1/edit_apply'),
 }
 _MAX_REQUEST = 4 * 1024 * 1024
 _MAX_RESPONSE = 8 * 1024 * 1024
@@ -45,13 +51,21 @@ async def verify_identity(session: LocalSession, expected_shop_id: str, *, trans
 
 
 def _pairs(operation: str, data: dict[str, Any]) -> list[tuple[str, str]]:
-    if operation == 'list' and set(data) == {'page', 'page_size'}:
+    if operation in {'list', 'gift_list'} and set(data) == {'page', 'page_size'}:
         page, size = data['page'], data['page_size']
         if type(page) is int and type(size) is int and 1 <= page <= 100 and 1 <= size <= 100:
+            if operation == 'gift_list':
+                return [('page', str(page)), ('page_size', str(size))]
             return [('page', str(page)), ('pageSize', str(size)), ('activity_status', '0')]
     if operation == 'detail' and set(data) == {'activity_id'}:
         if isinstance(data['activity_id'], str) and _ID.fullmatch(data['activity_id']):
             return [('activity_id', data['activity_id'])]
+    if operation == 'gift_detail' and set(data) == {'activity_id'}:
+        if isinstance(data['activity_id'], str) and _ID.fullmatch(data['activity_id']):
+            return [('apply_id', data['activity_id']), ('display_reject_goods', 'true')]
+    if operation == 'gift_record' and set(data) == {'activity_id'}:
+        if isinstance(data['activity_id'], str) and _ID.fullmatch(data['activity_id']):
+            return [('apply_id', data['activity_id']), ('page', '1'), ('page_size', '10')]
     if operation == 'product' and set(data) == {'product_id', 'start_time', 'end_time'}:
         identifier = data['product_id']
         start, end = data['start_time'], data['end_time']
@@ -59,6 +73,13 @@ def _pairs(operation: str, data: dict[str, Any]) -> list[tuple[str, str]]:
                 and type(start) is int and type(end) is int and 0 <= start <= end):
             return [('product_id', identifier), ('page', '1'), ('pageSize', '10'),
                     ('start_time', str(start)), ('end_time', str(end))]
+    if operation == 'gift_product' and set(data) == {'product_id', 'activity_id', 'apply_id', 'start_time', 'end_time'}:
+        identifier, activity, apply_id = data['product_id'], data['activity_id'], data['apply_id']
+        start, end = data['start_time'], data['end_time']
+        if (all(isinstance(value, str) and _ID.fullmatch(value) for value in (identifier, activity, apply_id))
+                and type(start) is int and type(end) is int and 0 <= start <= end):
+            return [('keyword', identifier), ('page', '1'), ('page_size', '10'), ('activity_id', activity),
+                    ('activity_start_time', str(start)), ('activity_end_time', str(end)), ('apply_id', apply_id)]
     raise ValueError('invalid marketing request')
 
 
@@ -67,8 +88,17 @@ async def exchange(session: LocalSession, signer, operation: str, data: dict[str
         raise ValueError('invalid marketing operation')
     method, path = _ROUTES[operation]
     if method == 'POST':
-        if set(data) != {'full_discount_activity'} or not isinstance(data['full_discount_activity'], dict):
-            raise ValueError('invalid marketing body')
+        if operation in {'check', 'update'}:
+            if set(data) != {'full_discount_activity'} or not isinstance(data['full_discount_activity'], dict):
+                raise ValueError('invalid marketing body')
+        else:
+            common = {'product_deductions', 'apply_name', 'activity_start_time', 'activity_end_time',
+                      'deduction_discount_type', 'participate_type', 'shop_deduction'}
+            allowed = common | ({'activity_id'} if operation == 'gift_check' else {'apply_id', 'full_shop_black_products'})
+            required = {'product_deductions', 'apply_name', 'activity_start_time', 'activity_end_time',
+                        'deduction_discount_type', 'participate_type'} | ({'activity_id'} if operation == 'gift_check' else {'apply_id'})
+            if not required <= set(data) <= allowed or not isinstance(data['product_deductions'], list):
+                raise ValueError('invalid marketing body')
         body = json.dumps(data, ensure_ascii=False, separators=(',', ':'), allow_nan=False).encode('utf-8')
         if len(body) > _MAX_REQUEST:
             raise ValueError('BODY_TOO_LARGE')
@@ -119,4 +149,4 @@ async def exchange(session: LocalSession, signer, operation: str, data: dict[str
                 return response.status_code, payload
     except (httpx.HTTPError, OSError, ValueError):
         # An update transport error may follow a platform-side commit.
-        raise RuntimeError('MARKETING_RESULT_UNKNOWN' if operation == 'update' else 'PLATFORM_READ_FAILED') from None
+        raise RuntimeError('MARKETING_RESULT_UNKNOWN' if operation in {'update', 'gift_update'} else 'PLATFORM_READ_FAILED') from None
