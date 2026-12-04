@@ -1,8 +1,8 @@
-"""List existing full-discount activities and safely add selected products."""
+"""Manage products in existing discount and newcomer-gift activities."""
 import re
 from typing import Annotated, Literal
 
-from pydantic import Field, ValidationError, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from app.contracts import ExecutionResult, ExecutionStatus
 from app.skills.sdk import BusinessSkillInput, SkillExecutionError
@@ -12,14 +12,23 @@ SKILL_ID = 'douyin.marketing'
 ProductId = Annotated[str, Field(pattern=r'^[0-9]{1,32}$', strict=True)]
 
 
+class GiftProduct(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    product_id: ProductId
+    # The platform uses fen; keep the whole-yuan input exactly representable in JSON.
+    amount_yuan: int = Field(ge=1, le=90071992547409, strict=True)
+
+
 class MarketingInput(BusinessSkillInput):
     correlation_id: str = Field(pattern=r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')
     operation: Literal['list', 'add']
+    promotion_type: Literal['full_discount', 'newcomer_gift'] = 'full_discount'
     page: int = Field(default=1, ge=1, le=100, strict=True)
     page_size: int = Field(default=20, ge=1, le=100, strict=True)
     activity_id: ProductId | None = None
     discount_tenths: int | None = Field(default=None, ge=1, le=99, strict=True)
     product_ids: list[ProductId] = Field(default_factory=list, max_length=50)
+    gift_products: list[GiftProduct] = Field(default_factory=list, max_length=50)
 
     @field_validator('product_ids')
     @classmethod
@@ -31,10 +40,15 @@ class MarketingInput(BusinessSkillInput):
     @model_validator(mode='after')
     def operation_fields(self):
         if self.operation == 'list':
-            if self.activity_id is not None or self.discount_tenths is not None or self.product_ids:
-                raise ValueError('unexpected add parameters')
-        elif self.activity_id is None or self.discount_tenths is None or not self.product_ids:
-            raise ValueError('missing add parameters')
+            if (self.discount_tenths is not None or self.product_ids or self.gift_products
+                    or (self.promotion_type == 'full_discount' and self.activity_id is not None)):
+                raise ValueError('unexpected list parameters')
+        elif self.promotion_type == 'full_discount':
+            if self.activity_id is None or self.discount_tenths is None or not self.product_ids or self.gift_products:
+                raise ValueError('missing add parameters')
+        elif (self.activity_id is None or self.discount_tenths is not None or self.product_ids or not self.gift_products
+              or len({item.product_id for item in self.gift_products}) != len(self.gift_products)):
+            raise ValueError('invalid newcomer gift parameters')
         return self
 
 
@@ -72,11 +86,11 @@ async def _request(host, local_session, operation, data):
             _fail('SIGNER_UNAVAILABLE', '签名服务暂不可用')
         if isinstance(error, ValueError) and str(error) == 'BODY_TOO_LARGE':
             _fail('BODY_TOO_LARGE', '活动商品过多，签名正文超过上限')
-        _fail('MARKETING_RESULT_UNKNOWN' if operation == 'update' else 'PLATFORM_READ_FAILED')
+        _fail('MARKETING_RESULT_UNKNOWN' if operation in {'update', 'gift_update'} else 'PLATFORM_READ_FAILED')
     if (status != 200 or not isinstance(payload, dict) or type(payload.get('code')) not in (int, str)
             or str(payload.get('code')) != '0'):
-        _fail('MARKETING_RESULT_UNKNOWN' if operation == 'update'
-              else 'PREFLIGHT_REJECTED' if operation == 'check' else 'PLATFORM_READ_FAILED')
+        _fail('MARKETING_RESULT_UNKNOWN' if operation in {'update', 'gift_update'}
+              else 'PREFLIGHT_REJECTED' if operation in {'check', 'gift_check'} else 'PLATFORM_READ_FAILED')
     return payload.get('data')
 
 
@@ -202,6 +216,156 @@ async def _add(host, session, params):
             'after_count': len(final_rows), 'preserved_originals': True}
 
 
+async def _gift_record(host, session, activity_id):
+    data = await _request(host, session, 'gift_record', {'activity_id': activity_id})
+    records = data.get('records') if isinstance(data, dict) else None
+    if not isinstance(records, list):
+        _fail('PLATFORM_READ_FAILED')
+    try:
+        matched = [row for row in records if isinstance(row, dict) and _id(row.get('apply_id')) == activity_id]
+    except (ValueError, TypeError):
+        _fail('PLATFORM_READ_FAILED')
+    if len(matched) != 1:
+        _fail('ACTIVITY_MISMATCH')
+    return matched[0]
+
+
+async def _gift_detail(host, session, activity_id):
+    record = await _gift_record(host, session, activity_id)
+    detail = await _request(host, session, 'gift_detail', {'activity_id': activity_id})
+    if not isinstance(detail, dict) or not isinstance(detail.get('basic_rule'), dict):
+        _fail('PLATFORM_READ_FAILED')
+    rule, products = detail['basic_rule'], detail.get('apply_products')
+    count = _number(record.get('product_num'))
+    if (not isinstance(products, list) or count is None or len(products) != count
+            or _number(detail.get('participate_type')) != 1):
+        _fail('ACTIVITY_MISMATCH', '活动商品清单不完整或不是指定商品活动')
+    try:
+        _id(rule.get('activity_id'))
+        ids = [_id(row.get('product_id')) for row in products if isinstance(row, dict)]
+        if len(ids) != len(products) or len(set(ids)) != len(ids):
+            raise ValueError('invalid products')
+        if any(not isinstance(row.get('allowance_info'), dict)
+               or _number(row['allowance_info'].get('coupon_value')) is None for row in products):
+            raise ValueError('invalid gift amounts')
+    except (ValueError, TypeError):
+        _fail('PLATFORM_READ_FAILED')
+    return record, detail
+
+
+async def _gift_list(host, session, params):
+    if params.activity_id:
+        record, detail = await _gift_detail(host, session, params.activity_id)
+        items = []
+        products = detail['apply_products']
+        start = (params.page - 1) * params.page_size
+        for row in products[start:start + params.page_size]:
+            amount = _number(row['allowance_info']['coupon_value'])
+            items.append({'product_id': _id(row['product_id']), 'amount_fen': amount,
+                          'amount_yuan': amount // 100 if amount % 100 == 0 else None})
+        return {'activity_id': params.activity_id, 'name': record.get('apply_name', ''), 'items': items,
+                'page': params.page, 'page_size': params.page_size, 'total': len(products)}
+    data = await _request(host, session, 'gift_list', {'page': params.page, 'page_size': params.page_size})
+    rows, total = (data.get('records'), _number(data.get('total'))) if isinstance(data, dict) else (None, None)
+    if not isinstance(rows, list) or len(rows) > params.page_size or total is None or total < len(rows):
+        _fail('PLATFORM_READ_FAILED')
+    try:
+        items = []
+        for row in rows:
+            name = row.get('apply_name')
+            start, end, status, count = (_number(row.get('activity_start_time')),
+                                         _number(row.get('activity_end_time')),
+                                         _number(row.get('status')), _number(row.get('product_num')))
+            if not isinstance(name, str) or len(name) > 200 or None in (start, end, status, count):
+                raise ValueError('invalid record')
+            items.append({'activity_id': _id(row.get('apply_id')), 'name': name, 'activity_status': status,
+                          'start_time': start, 'end_time': end, 'product_count': count})
+    except (ValueError, TypeError, AttributeError):
+        _fail('PLATFORM_READ_FAILED')
+    return {'items': items, 'page': params.page, 'page_size': params.page_size, 'total': total}
+
+
+async def _gift_add(host, session, params):
+    _, original = await _gift_detail(host, session, params.activity_id)
+    rule, products = original['basic_rule'], original['apply_products']
+    start, end = _number(rule.get('activity_start_time')), _number(rule.get('activity_end_time'))
+    if (start is None or end is None or start > end or not isinstance(rule.get('activity_name'), str)
+            or _number(rule.get('deduction_discount_type')) is None):
+        _fail('PLATFORM_READ_FAILED')
+    existing = {_id(row['product_id']): row for row in products}
+    desired = {item.product_id: item.amount_yuan * 100 for item in params.gift_products}
+    added = [key for key in desired if key not in existing]
+    changed = [key for key in desired if key in existing
+               and _number(existing[key]['allowance_info']['coupon_value']) != desired[key]]
+    already = [key for key in desired if key in existing and key not in changed]
+    if not added and not changed:
+        return {'activity_id': params.activity_id, 'requested_product_ids': list(desired),
+                'product_amounts': [item.model_dump() for item in params.gift_products],
+                'added_product_ids': [], 'updated_product_ids': [], 'already_product_ids': already,
+                'before_count': len(existing), 'after_count': len(existing), 'preserved_originals': True}
+
+    deductions = []
+    for identifier, row in existing.items():
+        allowance = row['allowance_info']
+        item = {'product_id': identifier, 'shop_deduction_credit': desired.get(identifier, _number(allowance['coupon_value']))}
+        if allowance.get('max_shop_deduction_credit') is not None:
+            item['max_shop_deduction_credit'] = allowance['max_shop_deduction_credit']
+        if isinstance(row.get('product_name'), str):
+            item['name'] = row['product_name']
+        if isinstance(row.get('img_url'), str):
+            item['img'] = row['img_url']
+        deductions.append(item)
+    for identifier in added:
+        found = await _request(host, session, 'gift_product', {'product_id': identifier,
+            'activity_id': _id(rule['activity_id']), 'apply_id': params.activity_id, 'start_time': start, 'end_time': end})
+        rows = found.get('products') if isinstance(found, dict) else None
+        if not isinstance(rows, list):
+            _fail('PLATFORM_READ_FAILED')
+        try:
+            matches = [row for row in rows if isinstance(row, dict) and _id(row.get('product_id')) == identifier]
+        except (ValueError, TypeError):
+            _fail('PLATFORM_READ_FAILED')
+        if len(matches) != 1 or matches[0].get('status') is not True or matches[0].get('reject_reason'):
+            _fail('PRODUCT_INELIGIBLE', '商品不能加入该新人礼金活动')
+        item = {'product_id': identifier, 'shop_deduction_credit': desired[identifier]}
+        if isinstance(matches[0].get('product_name'), str):
+            item['name'] = matches[0]['product_name']
+        if isinstance(matches[0].get('img_url'), str):
+            item['img'] = matches[0]['img_url']
+        deductions.append(item)
+
+    common = {'product_deductions': deductions, 'apply_name': rule['activity_name'],
+              'activity_start_time': start, 'activity_end_time': end,
+              'deduction_discount_type': _number(rule['deduction_discount_type']),
+              'participate_type': original['participate_type']}
+    if original.get('shop_deduction') is not None:
+        common['shop_deduction'] = original['shop_deduction']
+    checked = await _request(host, session, 'gift_check', {**common, 'activity_id': ''})
+    if not isinstance(checked, dict) or any(value is not None for value in checked.values()):
+        _fail('PREFLIGHT_REJECTED', '平台提示新人礼金需要人工核对')
+    _, current = await _gift_detail(host, session, params.activity_id)
+    if current != original:
+        _fail('ACTIVITY_CHANGED', '活动已变化，请重新读取')
+    await _request(host, session, 'gift_update', {**common, 'apply_id': params.activity_id,
+                   'full_shop_black_products': [_id(row['product_id']) for row in original.get('full_shop_black_products', [])]})
+    try:
+        _, final = await _gift_detail(host, session, params.activity_id)
+        final_rows = {_id(row['product_id']): row for row in final['apply_products']}
+        if (final['basic_rule'] != rule or final['participate_type'] != original['participate_type']
+                or len(final_rows) != len(existing) + len(added) or not set(existing).issubset(final_rows)
+                or any(identifier not in final_rows or _number(final_rows[identifier]['allowance_info']['coupon_value']) != amount
+                       for identifier, amount in desired.items())
+                or any(final_rows[key]['allowance_info'] != row['allowance_info']
+                       for key, row in existing.items() if key not in desired)):
+            _fail('MARKETING_RESULT_UNKNOWN', '新人礼金更新后需要人工核对')
+    except (SkillExecutionError, KeyError, TypeError, ValueError):
+        _fail('MARKETING_RESULT_UNKNOWN', '新人礼金更新后需要人工核对')
+    return {'activity_id': params.activity_id, 'requested_product_ids': list(desired),
+            'product_amounts': [item.model_dump() for item in params.gift_products],
+            'added_product_ids': added, 'updated_product_ids': changed, 'already_product_ids': already,
+            'before_count': len(existing), 'after_count': len(final_rows), 'preserved_originals': True}
+
+
 async def execute(host, task):
     try:
         params = MarketingInput.model_validate(task.input)
@@ -221,7 +385,10 @@ async def execute(host, task):
             raise
         except Exception:
             _fail('PLATFORM_READ_FAILED', '店铺身份暂不可用')
-        result = await (_list(host, session, params) if params.operation == 'list' else _add(host, session, params))
+        if params.promotion_type == 'newcomer_gift':
+            result = await (_gift_list(host, session, params) if params.operation == 'list' else _gift_add(host, session, params))
+        else:
+            result = await (_list(host, session, params) if params.operation == 'list' else _add(host, session, params))
         return ExecutionResult(status=ExecutionStatus.SUCCESS, result={
             'kind': SKILL_ID, 'operation': params.operation, 'platform_shop_id': shop.platform_shop_id, 'data': result})
     except ValidationError:
