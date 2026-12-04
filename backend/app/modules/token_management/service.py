@@ -24,6 +24,17 @@ _COLLECTOR_RULES = (
     ("POST", rf"collector-api/v1/admin/browsers/{_ID}/submit-token/reveal"),
     ("PATCH", rf"collector-api/v1/admin/browsers/{_ID}/submit-token/permissions"),
 )
+_LISTING_RULES = (
+    ("GET", r"listing/admin/ai-tokens"),
+    ("GET", r"listing/admin/ai-tokens/permissions"),
+    ("GET", r"listing/admin/legacy-ai-tokens"),
+    ("GET", r"listing/admin/windows"),
+    ("POST", r"listing/admin/ai-tokens"),
+    ("PATCH", rf"listing/admin/ai-tokens/{_ID}"),
+    ("DELETE", rf"listing/admin/ai-tokens/{_ID}"),
+    ("POST", rf"listing/admin/ai-tokens/{_ID}/reveal"),
+    ("POST", rf"listing/admin/legacy-ai-tokens/{_ID}/reveal"),
+)
 _MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 
 
@@ -31,14 +42,15 @@ def allowed_path(service: str, method: str, path: str) -> bool:
     if service == 'operations' and method == 'GET' and path == 'api/v1/sourcing/worker/overview':
         return True
     rules = _SCOPED_RULES if service in {"product", "operations"} else (
-        _COLLECTOR_RULES if service == "collector" else ()
+        _COLLECTOR_RULES if service == "collector" else _LISTING_RULES if service == "listing" else ()
     )
     return any(method == verb and re.fullmatch(pattern, path) for verb, pattern in rules)
 
 
 class TokenManagementService:
-    def __init__(self, origin: str | None, credentials_file: Path | None, *, transport=None):
+    def __init__(self, origin: str | None, credentials_file: Path | None, *, listing_origin: str | None = None, transport=None):
         self._origin = origin
+        self._listing_origin = listing_origin
         self._credentials_file = credentials_file
         self._transport = transport
 
@@ -59,11 +71,17 @@ class TokenManagementService:
     async def forward(self, service: str, method: str, path: str, body: bytes) -> Response:
         if not allowed_path(service, method, path):
             raise HTTPException(404, "接口不存在")
-        if not self._origin:
+        origin = self._listing_origin if service == "listing" else self._origin
+        if not origin:
             raise HTTPException(503, "该服务暂不可用，请检查服务连接")
         credential = self._credential(service)
-        url = f"{self._origin}/token-admin/_{service}/{path}"
-        headers = {"Authorization": f"Bearer {credential}", "Accept": "application/json"}
+        url = f"{origin}/{path}" if service == "listing" else f"{origin}/token-admin/_{service}/{path}"
+        headers = {"Accept": "application/json"}
+        if service == "listing":
+            headers["X-Listing-Admin-Key"] = credential
+            headers["Origin"] = "https://pdc.mysiyuai.top"
+        else:
+            headers["Authorization"] = f"Bearer {credential}"
         if body:
             headers["Content-Type"] = "application/json"
         try:
