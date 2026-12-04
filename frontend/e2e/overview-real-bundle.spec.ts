@@ -2,7 +2,7 @@ import { expect, test, type Page } from '@playwright/test'
 import { readFile } from 'node:fs/promises'
 import { extname, join } from 'node:path'
 
-import type { OverviewReport } from '../overview/model/contracts'
+import type { ActorReport, OverviewReport } from '../overview/model/contracts'
 
 const built = join(process.cwd(), 'overview', 'dist')
 const mime: Record<string, string> = {
@@ -30,6 +30,8 @@ async function stubBuiltSite(
     actor?: 'working' | 'completed'
     actorCount?: number
     reportCount?: number
+    overview?: (report: OverviewReport) => OverviewReport
+    groupActors?: () => ActorReport[]
     operationSnapshot?: () => {
       snapshotId: string
       observedAt: string
@@ -114,7 +116,7 @@ async function stubBuiltSite(
           reasonCode: null,
         })),
       }
-      return json(report)
+      return json(options.overview?.(report) ?? report)
     }
     if (path === '/api/v1/reporting/groups') {
       const { rows } = operationSnapshot()
@@ -137,8 +139,10 @@ async function stubBuiltSite(
         total: options.actorCount ?? 1,
       })
     }
-    if (path === '/api/v1/reporting/group-actors')
-      return json({ items: [], total: 0 })
+    if (path === '/api/v1/reporting/group-actors') {
+      const items = options.groupActors?.() ?? []
+      return json({ items, total: items.length })
+    }
     if (path === '/api/v1/devices/watchdog-overview') {
       return json([
         {
@@ -515,11 +519,10 @@ test('background group refresh preserves cards and scroll through delayed and fa
     const firstError = waitForGroups(503)
     allowRead()
     await firstError
-    // Let the timed retry finish while the previously rendered snapshot stays visible.
+    // The next poll retries while the previously rendered snapshot stays visible.
     const secondError = waitForGroups(503)
-    await page.clock.runFor(2_000)
+    await page.clock.runFor(31_000)
     await secondError
-    await page.clock.runFor(200)
     await expect(cards).toHaveCount(operationsGroups.length)
     await expect(supplier).toContainText('当前商品 9')
     await expect(stampBadge).toContainText('00:05')
@@ -536,6 +539,171 @@ test('background group refresh preserves cards and scroll through delayed and fa
     ready = true
     allowRead()
   }
+})
+
+async function hideOverviewTab(page: Page) {
+  await page.evaluate(() => {
+    Object.defineProperties(document, {
+      visibilityState: { configurable: true, value: 'hidden' },
+      hidden: { configurable: true, value: true },
+    })
+    document.dispatchEvent(new Event('visibilitychange', { bubbles: true }))
+  })
+}
+
+test.describe('live overview in a hidden tab', () => {
+  test.use({ timezoneId: 'America/Los_Angeles' })
+
+  for (const [range, label, initial, next] of [
+    ['today', '今日', '5', '0'],
+    ['week', '近7天', '51', '48'],
+  ] as const) {
+    test(range + ' refreshes at Beijing midnight without replacing the overview', async ({ page }) => {
+      await page.clock.install({ time: new Date('2026-12-04T15:59:35Z') })
+      await page.clock.pauseAt(new Date('2026-12-04T15:59:40Z'))
+      let newDay = false
+      let unavailable = true
+      let allowRead!: () => void
+      const waitToRead = new Promise<void>((resolve) => { allowRead = resolve })
+      const overviewPath = '/api/v1/reporting/overview'
+      await stubBuiltSite(page, {
+        overview: (report) => newDay ? {
+          ...report,
+          generatedAt: '2026-12-05T00:00:00+08:00',
+          startDate: range === 'today' ? '2026-12-05' : '2026-11-29',
+          endDate: '2026-12-05',
+          operations: { ...report.operations, candidates: Number(next) },
+        } : report,
+      })
+      await page.route((url) => url.pathname === overviewPath, async (route) => {
+        if (newDay) {
+          await waitToRead
+          if (unavailable) return route.fulfill({ status: 503, json: { message: 'retry' } })
+        }
+        return route.fallback()
+      })
+
+      try {
+        await page.goto('/')
+        const count = page.locator('[data-metric=candidates] strong')
+        const selected = page.getByRole('button', { name: label, exact: true })
+        if (range !== 'today') await selected.click()
+        await expect(count).toHaveText(initial)
+        const track = page.locator('[data-board=operations] .overview-track__viewport')
+        await expect(track.locator('.overview-track-card')).toHaveCount(operationsGroups.length)
+        await track.evaluate((node) => { node.scrollLeft = 180 })
+        const initialOffset = await track.evaluate((node) => node.scrollLeft)
+        expect(initialOffset).toBeGreaterThan(0)
+        const originalTrack = await track.elementHandle()
+
+        await hideOverviewTab(page)
+        if (range === 'week') {
+          await page.evaluate(() => window.dispatchEvent(new Event('offline')))
+        }
+        newDay = true
+        const rolloverRead = page.waitForRequest((request) => {
+          const url = new URL(request.url())
+          return url.pathname === overviewPath && url.searchParams.get('period') === range
+        })
+        // The rollover must fetch before the first 30-second interval.
+        await page.clock.runFor(21_000)
+        await rolloverRead
+        await expect(count).toHaveText(initial)
+        await expect(page.locator('.overview-initial')).toHaveCount(0)
+
+        const failed = page.waitForResponse((response) =>
+          response.status() === 503 && new URL(response.url()).pathname === overviewPath,
+        )
+        allowRead()
+        await failed
+        await expect(count).toHaveText(initial)
+        await expect(page.locator('.overview-initial')).toHaveCount(0)
+
+        unavailable = false
+        if (range === 'today') {
+          await page.clock.runFor(31_000)
+        } else {
+          await page.evaluate(() => window.dispatchEvent(new Event('online')))
+        }
+        await expect(count).toHaveText(next)
+        await expect(page.locator('.overview-brand .overview-status')).toContainText('12/05')
+        await expect(selected).toHaveAttribute('aria-pressed', 'true')
+        expect(await originalTrack?.evaluate((node) => node.isConnected)).toBe(true)
+        expect(await track.evaluate((node) => node.scrollLeft)).toBe(initialOffset)
+      } finally {
+        allowRead()
+      }
+    })
+  }
+
+  test('background polls apply group completion and stop expired motion locally', async ({ page }) => {
+    await page.clock.install({ time: new Date('2026-12-04T15:59:55Z') })
+    await page.clock.pauseAt(new Date('2026-12-04T16:00:00Z'))
+    await page.emulateMedia({ reducedMotion: 'no-preference' })
+    const working = (id: string, leaseUntil: string) => ({
+      acceptedAt: '2026-12-05T00:00:00+08:00',
+      leaseState: 'active' as const,
+      event: {
+        eventType: 'group.status',
+        source: 'operations-center',
+        actor: { id: 'worker', name: '测试岗位' },
+        group: { id, name: null },
+        status: 'working',
+        detail: { leaseUntil, stateSequence: 1 },
+      },
+    })
+    const supplier = working('2', '2026-12-05T00:10:00+08:00')
+    const expiring = working('3', '2026-12-05T00:00:45+08:00')
+    let reports = [supplier, expiring]
+    await stubBuiltSite(page, { actorCount: 0, groupActors: () => reports })
+    await page.goto('/')
+    const operations = page.locator('[data-board=operations] .overview-track-card')
+    const supplierCard = operations.filter({ hasText: '找货源' })
+    const manualCard = operations.filter({ hasText: '待人工' })
+    await expect(supplierCard).toHaveAttribute('data-active', 'true')
+    await expect(supplierCard).toHaveCSS('animation-name', 'overview-flow')
+    await expect(manualCard).toHaveCSS('animation-name', 'overview-flow')
+    await expect(supplierCard).toContainText('处理中')
+
+    await hideOverviewTab(page)
+    reports = [
+      expiring,
+      {
+        ...supplier,
+        acceptedAt: '2026-12-05T00:00:29+08:00',
+        event: {
+          ...supplier.event,
+          status: 'completed',
+          detail: { ...supplier.event.detail, stateSequence: 2 },
+        },
+      },
+      {
+        ...supplier,
+        acceptedAt: '2026-12-05T00:00:30+08:00',
+        event: { ...supplier.event, source: 'product-library' },
+      },
+    ]
+    const reads = [
+      '/api/v1/reporting/overview',
+      '/api/v1/reporting/actors',
+      '/api/v1/reporting/group-actors',
+      '/api/v1/devices/watchdog-overview',
+    ].map((path) => page.waitForResponse((response) =>
+      response.ok() && new URL(response.url()).pathname === path,
+    ))
+    await page.clock.runFor(31_000)
+    await Promise.all(reads)
+    await expect(supplierCard).toHaveAttribute('data-active', 'false')
+    await expect(supplierCard).toHaveCSS('animation-name', 'none')
+    await expect(supplierCard).toContainText('已完成')
+    await expect(manualCard).toHaveAttribute('data-active', 'true')
+
+    // No new report is needed to stop a lease that expires between polls.
+    await page.clock.runFor(15_000)
+    await expect(manualCard).toHaveAttribute('data-active', 'false')
+    await expect(manualCard).toHaveCSS('animation-name', 'none')
+    await expect(manualCard).toContainText('待确认')
+  })
 })
 
 test('the apex reuses the existing login and completed actors stay still', async ({

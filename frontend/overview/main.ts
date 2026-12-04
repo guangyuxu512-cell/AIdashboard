@@ -12,7 +12,17 @@ import './design/layout.css'
 
 const app = createApp(OverviewApp)
 const pinia = createPinia()
-const client = new QueryClient()
+const client = new QueryClient({
+  defaultOptions: {
+    queries: {
+      refetchIntervalInBackground: true,
+      // Delayed retries and offline suspension wait for visibility. Let the next poll try again.
+      networkMode: 'always',
+      retry: false,
+      refetchOnReconnect: true,
+    },
+  },
+})
 app.use(pinia)
 const auth = useAuthStore(pinia)
 const base = window.location.pathname.startsWith('/overview/')

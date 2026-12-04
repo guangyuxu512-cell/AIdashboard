@@ -47,6 +47,7 @@ import {
   displayCount,
   displayTime,
   orderedCards,
+  overviewBusinessDay,
   periodOptions,
   reportTitle,
   useOverviewPreferences,
@@ -90,19 +91,22 @@ const overview = useQuery({
   queryFn: ({ queryKey, signal }) => getOverview(queryKey[1], signal),
   placeholderData: keepPreviousData,
   refetchInterval: interval,
-  retry: 1,
 })
+// Refetch the selected range at the Beijing day boundary without replacing its mounted cards.
+watch(
+  () => overviewBusinessDay(now.value),
+  () => { void overview.refetch() },
+)
+
 const deviceQuery = useQuery({
   queryKey: ['overview-guard-health'],
   queryFn: () => deviceOverviewDataSource.getWatchdogOverview(),
   refetchInterval: interval,
-  retry: 1,
 })
 const actorQuery = useQuery({
   queryKey: ['overview-actors'],
   queryFn: ({ signal }) => readActors(signal),
   refetchInterval: interval,
-  retry: 1,
 })
 function groupQuery(source: string) {
   const current = computed(() =>
@@ -118,7 +122,6 @@ function groupQuery(source: string) {
     enabled: computed(() => !!current.value),
     staleTime: Infinity,
     refetchInterval: ({ state }) => state.status === 'error' ? interval : false,
-    retry: 1,
   })
   // Keep the same query data visible until a complete replacement is ready.
   watch(
