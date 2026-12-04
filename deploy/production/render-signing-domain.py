@@ -10,6 +10,10 @@ def render(original: str, snippet: str) -> str | None:
         raise ValueError('unexpected center domain configuration')
     if snippet in original:
         return None
+    # Upgrade only the exact previously shipped signing location.
+    legacy = snippet.replace('client_max_body_size 6144k;', 'client_max_body_size 128k;')
+    if legacy != snippet and original.count(legacy) == 1 and original.count('/signing/') == 1:
+        return original.replace(legacy, snippet, 1)
     if '/signing/' in original:
         raise ValueError('an unrecognized signing location already exists')
     return original.replace(marker, snippet + '\n' + marker, 1)

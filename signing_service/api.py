@@ -15,14 +15,16 @@ from starlette.concurrency import run_in_threadpool
 from signing_service.algorithm import generate
 from signing_service.auth import DeviceAuthorizer, IdentityUnavailable
 
-MAX_BODY = 128 * 1024
+MAX_SIGNED_BODY = 4 * 1024 * 1024
+MAX_BASE64_BODY = 4 * ((MAX_SIGNED_BODY + 2) // 3)
+MAX_BODY = 6 * 1024 * 1024
 
 
 class SigningInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     query: str = Field(min_length=1, max_length=16384)
     user_agent: str = Field(min_length=1, max_length=2048)
-    body_base64: str = Field(default="", max_length=90000)
+    body_base64: str = Field(default="", max_length=MAX_BASE64_BODY)
     aid: int = Field(ge=1, le=10000000, strict=True)
     page_id: int = Field(ge=1, le=10000000, strict=True)
 
@@ -47,7 +49,7 @@ class SigningInput(BaseModel):
             raw = base64.b64decode(self.body_base64, validate=True)
         except (ValueError, binascii.Error):
             raise ValueError("invalid body") from None
-        if len(raw) > 65536:
+        if len(raw) > MAX_SIGNED_BODY:
             raise ValueError("body too large")
         return raw
 
