@@ -1,4 +1,4 @@
-# MirgeAgent 经营总览
+# MirageAgent 经营总览
 
 独立 Vue 入口和构建位于 `frontend/overview`。复用现有人员会话、登录页、HTTP Client、控件与 Naive UI。四套主题由 `design/theme.ts` 同时生成 CSS 变量和组件主题，区域尺寸及响应式由 `design/layout.css` 统一。业务区复用同一指标盒和卡片轨道，窄屏由显示区滚动。布局偏好按浏览器和已认证账号保存在本地。
 

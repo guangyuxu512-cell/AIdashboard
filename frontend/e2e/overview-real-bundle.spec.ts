@@ -170,7 +170,8 @@ test('four aligned card tracks fill wide viewports, with a reachable mobile layo
 }) => {
   await stubBuiltSite(page)
   await page.goto('/')
-  await expect(page.getByRole('heading', { name: 'MirgeAgent' })).toBeVisible()
+  await expect(page).toHaveTitle('MirageAgent')
+  await expect(page.getByRole('heading', { name: 'MirageAgent' })).toBeVisible()
   await expect(page.getByText('找货源', { exact: true }).first()).toBeVisible()
   for (const [width, height] of [
     [3840, 2160],
@@ -448,7 +449,7 @@ test('the apex reuses the existing login and completed actors stay still', async
   await page.getByRole('textbox', { name: '内部登录账号' }).fill('fixture')
   await page.getByLabel('密码', { exact: true }).fill('fixture-password')
   await page.getByRole('button', { name: '登录', exact: true }).click()
-  await expect(page.getByRole('heading', { name: 'MirgeAgent' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'MirageAgent' })).toBeVisible()
   await expect(
     page.getByLabel('AI 岗位').getByText('已完成', { exact: true }),
   ).toBeVisible()

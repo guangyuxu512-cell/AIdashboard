@@ -303,8 +303,8 @@ async function fullscreen() {
   <div class="overview-shell" :style="{ '--overview-scale': screenScale }">
     <header class="overview-panel overview-header">
       <div class="overview-actions overview-brand">
-        <StatusTag label="MirgeAgent" tone="success" appearance="dot" />
-        <h1>MirgeAgent</h1>
+        <StatusTag label="MirageAgent" tone="success" appearance="dot" />
+        <h1>MirageAgent</h1>
         <NTag
           v-if="overview.data.value"
           class="overview-status overview-mono"
