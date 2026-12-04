@@ -233,17 +233,17 @@ for origin in "$http_origin" "$https_origin"; do
     done
 done
 
-# The production signing location must pass an encoded 1 MiB body and reject
+# The production signing location must pass an encoded 4 MiB body and reject
 # requests beyond its own limit before they reach the signer.
-truncate -s 1398500 "$test_root/signing-payload.bin"
+truncate -s 5593000 "$test_root/signing-payload.bin"
 expected_hash="$(sha256sum "$test_root/signing-payload.bin" | cut -d' ' -f1)"
 curl "${curl_options[@]}" --cacert "$test_root/tls/cert.pem" --fail -H 'Expect:' \
     --data-binary "@$test_root/signing-payload.bin" "$https_origin/signing/v1/sign" \
     -o "$test_root/signing-receipt"
 read -r received_size received_hash < "$test_root/signing-receipt"
-test "$received_size" = 1398500
+test "$received_size" = 5593000
 test "$received_hash" = "$expected_hash"
-truncate -s 1572865 "$test_root/signing-payload.bin"
+truncate -s 6291457 "$test_root/signing-payload.bin"
 before="$(curl "${curl_options[@]}" --cacert "$test_root/tls/cert.pem" --fail "$https_origin/signing/count")"
 code="$(curl "${curl_options[@]}" --cacert "$test_root/tls/cert.pem" -H 'Expect:' \
     --data-binary "@$test_root/signing-payload.bin" -o "$test_root/signing-rejected" \

@@ -13,8 +13,8 @@ service caches successful identity checks for 30 seconds. An identity outage
 after that interval makes signing temporarily unavailable; it must never be
 reported as an expired shop session. Inputs are not logged or stored.
 
-The exact platform request body is limited to 1 MiB. Its base64 encoding and
-the enclosing JSON pass through a 1536 KiB limit at both the service and the
+The exact platform request body is limited to 4 MiB. Its base64 encoding and
+the enclosing JSON pass through a 6 MiB limit at both the service and the
 production signing location. SM3 uses the Python runtime's OpenSSL support;
 startup fails if SM3 is unavailable, allowing the deployment to roll back.
 

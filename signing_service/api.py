@@ -15,9 +15,9 @@ from starlette.concurrency import run_in_threadpool
 from signing_service.algorithm import generate
 from signing_service.auth import DeviceAuthorizer, IdentityUnavailable
 
-MAX_SIGNED_BODY = 1024 * 1024
+MAX_SIGNED_BODY = 4 * 1024 * 1024
 MAX_BASE64_BODY = 4 * ((MAX_SIGNED_BODY + 2) // 3)
-MAX_BODY = 1536 * 1024
+MAX_BODY = 6 * 1024 * 1024
 
 
 class SigningInput(BaseModel):

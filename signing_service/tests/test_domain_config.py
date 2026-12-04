@@ -31,7 +31,7 @@ def test_unexpected_vhost_or_existing_route_is_never_overwritten():
 
 
 def test_existing_shipped_signing_location_is_upgraded_without_other_changes():
-    legacy = SNIPPET.replace('client_max_body_size 1536k;', 'client_max_body_size 128k;')
+    legacy = SNIPPET.replace('client_max_body_size 6144k;', 'client_max_body_size 128k;')
     assert legacy != SNIPPET
     existing = DOMAIN.replace('    location = /health {', legacy + '\n    location = /health {', 1)
     expected = DOMAIN.replace('    location = /health {', SNIPPET + '\n    location = /health {', 1)
