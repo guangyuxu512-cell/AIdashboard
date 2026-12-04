@@ -340,21 +340,50 @@ function reportedActivity(item: ActorReport, now: number) {
 }
 
 export function createGroupStates(reports: ActorReport[], now: number) {
-  const latest = new Map<string, ActorReport>()
+  const actorReports = new Map<
+    string,
+    {
+      groupKey: string
+      acceptedAt: number
+      groupReport: boolean
+      item: ActorReport
+    }
+  >()
   for (const item of reports) {
-    const group = item.event.group?.id
-    if (!group) continue
-    const key = item.event.source + ':' + group
-    const previous = latest.get(key)
+    const { source, group, actor, eventType } = item.event
+    if (!group?.id || !actor) continue
+    const groupKey = source + ':' + group.id
+    const actorKey = JSON.stringify([groupKey, actor.id])
+    const acceptedAt = Date.parse(item.acceptedAt)
+    const groupReport = eventType === 'group.status'
+    const previous = actorReports.get(actorKey)
+    // An actor's general status can mention a group after its group work ends.
     if (
       !previous ||
-      Date.parse(item.acceptedAt) > Date.parse(previous.acceptedAt)
-    )
-      latest.set(key, item)
+      (groupReport && !previous.groupReport) ||
+      (groupReport === previous.groupReport && acceptedAt > previous.acceptedAt)
+    ) {
+      actorReports.set(actorKey, { groupKey, acceptedAt, groupReport, item })
+    }
   }
-  return new Map(
-    [...latest].map(([key, item]) => [key, reportedActivity(item, now)]),
-  )
+
+  const states = new Map<
+    string,
+    { acceptedAt: number; activity: ReturnType<typeof reportedActivity> }
+  >()
+  for (const { groupKey, acceptedAt, item } of actorReports.values()) {
+    const activity = reportedActivity(item, now)
+    const previous = states.get(groupKey)
+    if (
+      !previous ||
+      (activity.active && !previous.activity.active) ||
+      (activity.active === previous.activity.active &&
+        acceptedAt > previous.acceptedAt)
+    ) {
+      states.set(groupKey, { acceptedAt, activity })
+    }
+  }
+  return new Map([...states].map(([key, { activity }]) => [key, activity]))
 }
 
 export interface ActorCard {

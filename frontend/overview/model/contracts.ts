@@ -63,6 +63,7 @@ export interface ActorReport {
   acceptedAt: string
   leaseState: 'active' | 'expired' | 'unknown' | 'not_applicable'
   event: {
+    eventType?: 'actor.status' | 'group.status'
     source: string
     actor: { id: string; name: string | null } | null
     group: { id: string | null; name: string | null } | null
