@@ -58,6 +58,17 @@ const time = new Intl.DateTimeFormat('zh-CN', {
   hourCycle: 'h23',
 })
 const numbers = new Intl.NumberFormat('zh-CN')
+const clock = new Intl.DateTimeFormat('zh-CN', {
+  timeZone: 'Asia/Shanghai',
+  hour: '2-digit',
+  minute: '2-digit',
+  hourCycle: 'h23',
+})
+
+export function displayClock(value: number | string): string {
+  const date = new Date(value)
+  return Number.isNaN(date.getTime()) ? '—' : clock.format(date)
+}
 
 export function displayTime(value?: string | null): string {
   if (!value) return '—'
@@ -86,7 +97,11 @@ function metric(
   return { id, label, value: value ?? null, detail, tone }
 }
 
-function groups(rows: GroupRecord[], operations = false): TrackCard[] {
+function groups(
+  rows: GroupRecord[],
+  source: string,
+  states: ReadonlyMap<string, NonNullable<TrackCard['activity']>>,
+): TrackCard[] {
   const priority = (row: GroupRecord) => {
     const index = order.indexOf(row.name ?? '')
     return index < 0 ? order.length : index
@@ -94,7 +109,9 @@ function groups(rows: GroupRecord[], operations = false): TrackCard[] {
   return [...rows]
     .sort((left, right) => {
       return (
-        (operations ? priority(left) - priority(right) : 0) ||
+        (source === 'operations-center'
+          ? priority(left) - priority(right)
+          : 0) ||
         right.productCount - left.productCount ||
         (left.name ?? '').localeCompare(right.name ?? '', 'zh-CN')
       )
@@ -104,6 +121,8 @@ function groups(rows: GroupRecord[], operations = false): TrackCard[] {
       label: row.name ?? '未命名分组',
       detail: '当前商品 ' + displayCount(row.productCount),
       snapshotGroup: true,
+      productCount: row.productCount,
+      activity: states.get(source + ':' + row.id),
     }))
 }
 
@@ -111,6 +130,7 @@ export function createBoards(
   report: OverviewReport | undefined,
   operationRows: GroupRecord[],
   libraryRows: GroupRecord[],
+  groupStates: ReadonlyMap<string, NonNullable<TrackCard['activity']>>,
 ): Board[] {
   const operationSnapshot = report?.groups.find(
     (item) => item.source === 'operations-center',
@@ -157,7 +177,7 @@ export function createBoards(
         ),
       ],
       trackLabel: '当前候选分组',
-      trackCards: groups(operationRows, true),
+      trackCards: groups(operationRows, 'operations-center', groupStates),
       empty: operationSnapshot?.groupCount
         ? '读取分组快照'
         : operationSnapshot
@@ -202,7 +222,7 @@ export function createBoards(
         ),
       ],
       trackLabel: '当前商品分组',
-      trackCards: groups(libraryRows),
+      trackCards: groups(libraryRows, 'product-library', groupStates),
       empty: librarySnapshot?.groupCount
         ? '读取分组快照'
         : librarySnapshot
@@ -292,9 +312,42 @@ const roleStates: Record<string, { label: string; tone: MetricTone }> = {
   unknown: { label: '待确认', tone: 'neutral' },
 }
 
+function reportedActivity(item: ActorReport, now: number) {
+  const { status, detail } = item.event
+  const expired =
+    item.leaseState === 'expired' ||
+    (detail.leaseUntil !== undefined && Date.parse(detail.leaseUntil) <= now)
+  const live = item.leaseState === 'active' && !expired
+  const key = expired || (status === 'working' && !live) ? 'unknown' : status
+  return {
+    ...(roleStates[key] ?? roleStates.unknown),
+    active: live && status === 'working',
+    live,
+  }
+}
+
+export function createGroupStates(reports: ActorReport[], now: number) {
+  const latest = new Map<string, ActorReport>()
+  for (const item of reports) {
+    const group = item.event.group?.id
+    if (!group) continue
+    const key = item.event.source + ':' + group
+    const previous = latest.get(key)
+    if (
+      !previous ||
+      Date.parse(item.acceptedAt) > Date.parse(previous.acceptedAt)
+    )
+      latest.set(key, item)
+  }
+  return new Map(
+    [...latest].map(([key, item]) => [key, reportedActivity(item, now)]),
+  )
+}
+
 export interface ActorCard {
   id: string
   name: string
+  source?: string
   group?: string | null
   label: string
   tone: MetricTone
@@ -335,13 +388,8 @@ export function createActorCards(
     }))
   }
   return [...selected].map(([id, item]) => {
-    const { status, detail, actor } = item.event
-    const expired =
-      item.leaseState === 'expired' ||
-      (detail.leaseUntil !== undefined && Date.parse(detail.leaseUntil) <= now)
-    const live = item.leaseState === 'active' && !expired
-    const key = expired || (status === 'working' && !live) ? 'unknown' : status
-    const state = roleStates[key] ?? roleStates.unknown
+    const { detail, actor, source } = item.event
+    const { live, ...state } = reportedActivity(item, now)
     const completed = detail.completedCount,
       total = detail.totalCount
     const verifiedProgress =
@@ -356,10 +404,9 @@ export function createActorCards(
     return {
       id,
       name: actor?.name ?? actor?.id ?? id,
+      source,
       group: groupNames.get(id),
-      label: state.label,
-      tone: state.tone,
-      active: live && status === 'working',
+      ...state,
       acceptedAt: item.acceptedAt,
       progress: verifiedProgress ? { completed, total } : undefined,
     }
