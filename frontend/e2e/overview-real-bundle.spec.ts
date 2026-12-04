@@ -30,8 +30,19 @@ async function stubBuiltSite(
     actor?: 'working' | 'completed'
     actorCount?: number
     reportCount?: number
+    operationSnapshot?: () => {
+      snapshotId: string
+      observedAt: string
+      rows: typeof operationsGroups
+    }
   } = {},
 ) {
+  const operationSnapshot = () =>
+    options.operationSnapshot?.() ?? {
+      snapshotId: 'ops-1',
+      observedAt: stamp,
+      rows: operationsGroups,
+    }
   let signedIn = !options.login
   await page.route('https://overview.test/**', async (route) => {
     const url = new URL(route.request().url()),
@@ -57,8 +68,9 @@ async function stubBuiltSite(
       })
     }
     if (path === '/api/v1/reporting/overview') {
+      const groups = operationSnapshot()
       const report: OverviewReport = {
-        generatedAt: stamp,
+        generatedAt: groups.observedAt,
         startDate:
           url.searchParams.get('period') === 'today'
             ? '2026-12-04'
@@ -77,11 +89,11 @@ async function stubBuiltSite(
           {
             source: 'operations-center',
             collection: 'candidate-groups',
-            snapshotId: 'ops-1',
-            observedAt: stamp,
-            completedAt: stamp,
-            groupCount: operationsGroups.length,
-            productCount: operationsGroups.reduce(
+            snapshotId: groups.snapshotId,
+            observedAt: groups.observedAt,
+            completedAt: groups.observedAt,
+            groupCount: groups.rows.length,
+            productCount: groups.rows.reduce(
               (sum, group) => sum + group.productCount,
               0,
             ),
@@ -104,8 +116,10 @@ async function stubBuiltSite(
       }
       return json(report)
     }
-    if (path === '/api/v1/reporting/groups')
-      return json({ items: operationsGroups, total: operationsGroups.length })
+    if (path === '/api/v1/reporting/groups') {
+      const { rows } = operationSnapshot()
+      return json({ items: rows, total: rows.length })
+    }
     if (path === '/api/v1/reporting/actors') {
       const status = options.actor ?? 'working'
       return json({
@@ -439,6 +453,89 @@ test('the original-sized tiles scroll continuously with fading edges, wheel, and
   })
   await expect(next).toBeDisabled()
   await expect(viewport).toHaveAttribute('data-fade-right', 'false')
+})
+
+test('background group refresh preserves cards and scroll through delayed and failed reads', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1755, height: 906 })
+  await page.clock.install()
+  let snapshot = { snapshotId: 'ops-1', observedAt: stamp, rows: operationsGroups }
+  let ready = false
+  let allowRead!: () => void
+  const waitToRead = new Promise<void>((resolve) => { allowRead = resolve })
+  const groupsPath = '/api/v1/reporting/groups'
+
+  await stubBuiltSite(page, { operationSnapshot: () => snapshot })
+  await page.route((url) => url.pathname === groupsPath, async (route) => {
+    if (snapshot.snapshotId === 'ops-2') {
+      await waitToRead
+      if (!ready) return route.fulfill({ status: 503, json: { message: 'retry' } })
+    }
+    return route.fallback()
+  })
+
+  try {
+    await page.goto('/')
+    const board = page.locator('[data-board=operations]')
+    const viewport = board.locator('.overview-track__viewport')
+    const cards = viewport.locator('.overview-track-card')
+    const supplier = cards.filter({ hasText: '找货源' })
+    const stampBadge = board.locator('.overview-panel-heading .overview-status')
+    await expect(cards).toHaveCount(operationsGroups.length)
+    await expect(supplier).toContainText('当前商品 9')
+    const scrollLeft = () => viewport.evaluate((node) => node.scrollLeft)
+    await viewport.evaluate((node) => { node.scrollLeft = 180 })
+    const previousOffset = await scrollLeft()
+    expect(previousOffset).toBeGreaterThan(0)
+
+    snapshot = {
+      snapshotId: 'ops-2',
+      observedAt: '2026-12-04T00:06:00+08:00',
+      rows: operationsGroups.map((row) => ({
+        ...row,
+        snapshotId: 'ops-2',
+        productCount: row.id === '2' ? 10 : row.productCount,
+      })),
+    }
+    const pending = page.waitForRequest((request) =>
+      new URL(request.url()).pathname === groupsPath,
+    )
+    await page.clock.fastForward(31_000)
+    await pending
+    await expect(page.locator('.overview-brand .overview-status')).toContainText('00:06')
+    await expect(cards).toHaveCount(operationsGroups.length)
+    await expect(supplier).toContainText('当前商品 9')
+    await expect(stampBadge).toContainText('00:05')
+    expect(await scrollLeft()).toBe(previousOffset)
+
+    const waitForGroups = (status: number) => page.waitForResponse((response) =>
+      response.status() === status && new URL(response.url()).pathname === groupsPath,
+    )
+    const firstError = waitForGroups(503)
+    allowRead()
+    await firstError
+    // Let the timed retry finish while the previously rendered snapshot stays visible.
+    const secondError = waitForGroups(503)
+    await page.clock.runFor(2_000)
+    await secondError
+    await page.clock.runFor(200)
+    await expect(cards).toHaveCount(operationsGroups.length)
+    await expect(supplier).toContainText('当前商品 9')
+    await expect(stampBadge).toContainText('00:05')
+    expect(await scrollLeft()).toBe(previousOffset)
+
+    ready = true
+    const recovered = waitForGroups(200)
+    await page.clock.fastForward(31_000)
+    await recovered
+    await expect(supplier).toContainText('当前商品 10')
+    await expect(stampBadge).toContainText('00:06')
+    expect(await scrollLeft()).toBe(previousOffset)
+  } finally {
+    ready = true
+    allowRead()
+  }
 })
 
 test('the apex reuses the existing login and completed actors stay still', async ({
