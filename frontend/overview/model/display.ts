@@ -340,21 +340,27 @@ function reportedActivity(item: ActorReport, now: number) {
 }
 
 export function createGroupStates(reports: ActorReport[], now: number) {
-  const latest = new Map<string, ActorReport>()
+  const states = new Map<
+    string,
+    { acceptedAt: number; activity: ReturnType<typeof reportedActivity> }
+  >()
   for (const item of reports) {
     const group = item.event.group?.id
     if (!group) continue
     const key = item.event.source + ':' + group
-    const previous = latest.get(key)
+    const activity = reportedActivity(item, now)
+    const acceptedAt = Date.parse(item.acceptedAt)
+    const previous = states.get(key)
     if (
       !previous ||
-      Date.parse(item.acceptedAt) > Date.parse(previous.acceptedAt)
-    )
-      latest.set(key, item)
+      (activity.active && !previous.activity.active) ||
+      (activity.active === previous.activity.active &&
+        acceptedAt > previous.acceptedAt)
+    ) {
+      states.set(key, { acceptedAt, activity })
+    }
   }
-  return new Map(
-    [...latest].map(([key, item]) => [key, reportedActivity(item, now)]),
-  )
+  return new Map([...states].map(([key, { activity }]) => [key, activity]))
 }
 
 export interface ActorCard {

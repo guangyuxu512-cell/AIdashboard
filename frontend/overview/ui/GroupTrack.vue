@@ -47,7 +47,13 @@ const fixed = computed(() =>
 )
 const rolling = computed(() => {
   const fixedIds = new Set(fixed.value.map((item) => item.id))
-  return props.cards.filter((item) => !fixedIds.has(item.id))
+  return props.cards
+    .filter((item) => !fixedIds.has(item.id))
+    .sort(
+      (left, right) =>
+        Number(right.activity?.active === true) -
+        Number(left.activity?.active === true),
+    )
 })
 const canLeft = computed(() => !arrivedState.left)
 const canRight = computed(() => !arrivedState.right)

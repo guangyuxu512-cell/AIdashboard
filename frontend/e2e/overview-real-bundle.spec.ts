@@ -372,6 +372,9 @@ test('date changes, real reported motion, card visibility, pinning, and reload',
     '待采集',
   )
   const pin = board.locator('.overview-track-card--pinned')
+  await expect(
+    board.locator('.overview-track__viewport .overview-track-card').first(),
+  ).toContainText(operationsGroups[1].name)
   const left = await pin.evaluate((el) => el.getBoundingClientRect().left)
   await board.getByRole('button', { name: '当前候选分组向右滚动' }).click()
   await expect
@@ -652,12 +655,28 @@ test.describe('live overview in a hidden tab', () => {
         detail: { leaseUntil, stateSequence: 1 },
       },
     })
-    const supplier = working('2', '2026-12-05T00:10:00+08:00')
+    const supplier = {
+      ...working('2', '2026-12-05T00:10:00+08:00'),
+      acceptedAt: '2026-12-04T23:59:58+08:00',
+    }
     const expiring = working('3', '2026-12-05T00:00:45+08:00')
-    let reports = [supplier, expiring]
+    const secondActorFinished = {
+      ...supplier,
+      acceptedAt: '2026-12-04T23:59:59+08:00',
+      event: {
+        ...supplier.event,
+        actor: { id: 'second-worker', name: 'Second AI' },
+        status: 'completed',
+      },
+    }
+    let reports = [secondActorFinished, expiring, supplier]
     await stubBuiltSite(page, { actorCount: 0, groupActors: () => reports })
     await page.goto('/')
     const operations = page.locator('[data-board=operations] .overview-track-card')
+    const names = operations.locator('.overview-card-copy__heading strong')
+    await expect(names).toHaveText(
+      [1, 2, 0, 3, 4, 5, 6].map((index) => operationsGroups[index].name),
+    )
     const supplierCard = operations.filter({ hasText: '找货源' })
     const manualCard = operations.filter({ hasText: '待人工' })
     await expect(supplierCard).toHaveAttribute('data-active', 'true')
@@ -668,6 +687,7 @@ test.describe('live overview in a hidden tab', () => {
     await hideOverviewTab(page)
     reports = [
       expiring,
+      secondActorFinished,
       {
         ...supplier,
         acceptedAt: '2026-12-05T00:00:29+08:00',
@@ -697,11 +717,15 @@ test.describe('live overview in a hidden tab', () => {
     await expect(supplierCard).toHaveCSS('animation-name', 'none')
     await expect(supplierCard).toContainText('已完成')
     await expect(manualCard).toHaveAttribute('data-active', 'true')
+    await expect(names).toHaveText(
+      [2, 0, 1, 3, 4, 5, 6].map((index) => operationsGroups[index].name),
+    )
 
     // No new report is needed to stop a lease that expires between polls.
     await page.clock.runFor(15_000)
     await expect(manualCard).toHaveAttribute('data-active', 'false')
     await expect(manualCard).toHaveCSS('animation-name', 'none')
+    await expect(names).toHaveText(operationsGroups.map((group) => group.name))
     await expect(manualCard).toContainText('待确认')
   })
 })
