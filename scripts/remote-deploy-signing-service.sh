@@ -39,14 +39,35 @@ export SIGNER_IMAGE_TAG="$sha"
 "${compose[@]}" build signer
 
 rollback_service() {
-    if [[ "$previous_image" =~ ^siyu-signing-service:([0-9a-f]{40})$ ]]; then
-        export SIGNER_IMAGE_TAG="${BASH_REMATCH[1]}"
-        "${compose[@]}" up -d --no-build signer
+    if [[ ! "$previous_image" =~ ^siyu-signing-service:([0-9a-f]{40})$ ]]; then
+        echo "previous signing service image is unavailable" >&2
+        return 1
+    fi
+    export SIGNER_IMAGE_TAG="${BASH_REMATCH[1]}"
+    "${compose[@]}" up -d --no-build signer
+}
+
+report_service_rollback() {
+    if ! rollback_service; then
+        echo "signing service rollback failed" >&2
     fi
 }
+
+recover_gateway_and_service() {
+    local reload_previous="$1"
+    if ! install -m 0644 "$release/domain-config.before" "$domain_config"; then
+        echo "signing gateway configuration restore failed" >&2
+    elif ! nginx -t; then
+        echo "restored signing gateway validation failed" >&2
+    elif [[ "$reload_previous" == yes ]] && ! nginx -s reload; then
+        echo "restored signing gateway reload failed" >&2
+    fi
+    # Gateway recovery must never prevent the independent image rollback.
+    report_service_rollback
+}
 if ! "${compose[@]}" up -d --no-build signer; then
-    rollback_service || true
     echo "signing service activation failed" >&2
+    report_service_rollback
     exit 1
 fi
 
@@ -60,31 +81,30 @@ for _ in $(seq 1 60); do
     sleep 1
 done
 if [[ "$healthy" != true ]]; then
-    rollback_service
     echo "signing service health check failed" >&2
+    report_service_rollback
     exit 1
 fi
 
 if ! change="$(python3 "$release/deploy/production/render-signing-domain.py" "$domain_config" "$release")"; then
-    rollback_service || true
     echo "signing gateway preparation failed" >&2
+    report_service_rollback
     exit 1
 fi
 if [[ "$change" == modified ]]; then
-    install -m 0644 "$release/domain-config.candidate" "$domain_config"
+    if ! install -m 0644 "$release/domain-config.candidate" "$domain_config"; then
+        echo "signing gateway configuration install failed" >&2
+        recover_gateway_and_service no
+        exit 1
+    fi
     if ! nginx -t; then
-        install -m 0644 "$release/domain-config.before" "$domain_config"
-        nginx -t
-        rollback_service
         echo "signing gateway validation failed" >&2
+        recover_gateway_and_service no
         exit 1
     fi
     if ! nginx -s reload; then
-        install -m 0644 "$release/domain-config.before" "$domain_config"
-        nginx -t
-        nginx -s reload
-        rollback_service
         echo "signing gateway reload failed" >&2
+        recover_gateway_and_service yes
         exit 1
     fi
 fi

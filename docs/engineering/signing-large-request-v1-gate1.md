@@ -23,6 +23,21 @@
 - `git diff --check` 通过。清理本机 3 个测试缓存目录被自动审批以 `blocked by policy`
   拒绝，目录保留且被 Git 忽略。
 
+## Gate 2 退回及定向修复
+
+- 独立 Gate 2 在 Linux 隔离容器中发现：新网关重载失败、还原旧配置后的重载再次失败时，
+  `set -e` 会提前退出，跳过旧签名镜像回滚。旧配置字节虽已还原，新镜像仍可能运行。
+- 回滚时分别尝试网关配置恢复、验证／重载与旧镜像恢复，网关恢复失败也不跳过镜像回滚；
+  原始失败及各恢复失败分别报告。不得将失败的部署报告为成功。
+- 新增 `signing_service/tests/test_deploy_rollback.py` 六项隔离回归，覆盖两次重载失败、
+  单次重载失败、两次配置验证失败、镜像回滚也失败、配置还原失败及正常升级。
+  通过路径替换将真实脚本限制在临时目录，并模拟 Nginx、Docker 和部署环境；Windows 上
+  模拟 `install` 的 Linux mode 行为，实际 Linux 脚本与网关仍须由独立 Gate 2 复验。
+- `python -B -m pytest -q -p no:cacheprovider signing_service/tests`：20 passed、1 skipped。
+  跳过项为需要隔离 Integration 数据库的身份测试；ca97 已在 Integration 补证通过。
+- ca97 已独立验证 Linux 实际签名镜像 SM3、4 MiB 原文、6 MiB HTTP、4 个最大正文并发和
+  401／403，以及真实设备身份；该证据不替代退回后的真实部署脚本回归。
+
 ## 交接与回滚
 
 须经独立 Gate 2、合入 dev、精确 CI 和 Main Release Gate 后，使用现有签名服务部署入口。
