@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { keepPreviousData, useQuery } from '@tanstack/vue-query'
-import { useFullscreen, useTimestamp, useWindowSize } from '@vueuse/core'
+import { useFullscreen, useSessionStorage, useTimestamp, useWindowSize } from '@vueuse/core'
 import { Maximize, Minimize, Settings2, TriangleAlert } from '@lucide/vue'
 import {
   NButton,
@@ -52,6 +52,7 @@ import {
   reportTitle,
   useOverviewPreferences,
 } from './model/display'
+import { useOverviewUpdate } from './model/useOverviewUpdate'
 import AiRail from './ui/AiRail.vue'
 import BusinessPanel from './ui/BusinessPanel.vue'
 import ControlStatusBar from './ui/ControlStatusBar.vue'
@@ -70,14 +71,20 @@ const screenScale = computed(() =>
     height.value / overviewReferenceSize.height,
   ),
 )
-const period = ref<OverviewPeriod>('today')
+const userId = auth.currentUser?.userId ?? 'local'
+const savedPeriod = useSessionStorage('mirageagent.overview-period.v1.' + userId, 'today', {
+  flush: 'sync',
+})
+const period = computed<OverviewPeriod>({
+  get: () => periodOptions.find((option) => option.value === savedPeriod.value)?.value ?? 'today',
+  set: (value) => { savedPeriod.value = value },
+})
 const now = useTimestamp({ interval: 5000 })
 const liveClock = computed(() => displayClock(now.value))
 const settingsOpen = ref(false)
-const { preferences, update } = useOverviewPreferences(
-  auth.currentUser?.userId ?? 'local',
-)
+const { preferences, update } = useOverviewPreferences(userId)
 const detailOpen = ref(false)
+useOverviewUpdate(() => auth.isAuthenticated && !settingsOpen.value && !detailOpen.value)
 const detail = ref<{
   title: string
   note?: string
