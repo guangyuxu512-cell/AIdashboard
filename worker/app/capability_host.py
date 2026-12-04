@@ -44,6 +44,14 @@ class CapabilityHost:
             raise RpaBridgeError("RPA_NOT_READY")
         return await self._rpa.read_session(local_shop_id, platform_shop_id)
 
+    async def verify_marketing_identity(self, session: LocalSession, expected_shop_id: str) -> bool:
+        from app.douyin_marketing_transport import verify_identity
+        return await verify_identity(session, expected_shop_id, transport=self._transport)
+
+    async def marketing_request(self, session: LocalSession, operation: str, data: dict) -> tuple[int, object]:
+        from app.douyin_marketing_transport import exchange
+        return await exchange(session, self._client, operation, data, transport=self._transport)
+
     async def sign_compass_remote(self, query: str, user_agent: str) -> str:
         if (not isinstance(query, str) or not query or len(query) > 8192 or not query.isascii()
                 or not isinstance(user_agent, str) or not user_agent or len(user_agent) > 2048

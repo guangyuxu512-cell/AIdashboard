@@ -66,6 +66,19 @@ def test_host_rejects_foreign_skills_and_never_echoes_invalid_payload():
     asyncio.run(run())
 
 
+def test_marketing_is_available_only_through_the_verified_host():
+    async def run():
+        runtime = Runtime()
+        runtime.release.set()
+        runtime.descriptors = lambda: [SimpleNamespace(skill_id='douyin.marketing', version='1.0.0')]
+        host = NativeCapabilityHost(runtime, Updater(), object())
+        assert (await host.handle({'id': 'list', 'action': 'list'}))['skills'] == [
+            {'skill_id': 'douyin.marketing', 'version': '1.0.0'}]
+        reply = await host.handle({'id': 'run', 'action': 'run', 'task': task('douyin.marketing')})
+        assert reply['ok'] and json.loads(base64.b64decode(reply['body_base64']))['result']['kind'] == 'douyin.marketing'
+    asyncio.run(run())
+
+
 def test_five_tasks_can_run_in_parallel_and_sync_waits_for_all():
     async def run():
         runtime = Runtime()
