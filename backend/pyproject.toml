@@ -12,6 +12,8 @@ dependencies = [
     "cryptography>=44,<47",
     "fastapi>=0.115,<1",
     "httpx>=0.28,<1",
+    # FastAPI 0.165.1 calls get_logger() using the pre-1.46 signature.
+    "opentelemetry-api==1.45.3",
     "Pillow>=11,<12",
     "psycopg[binary]>=3.2,<4",
     "pwdlib[argon2]>=0.3,<1",
