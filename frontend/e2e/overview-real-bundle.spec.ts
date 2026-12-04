@@ -728,3 +728,200 @@ test('the apex reuses the existing login and completed actors stay still', async
     page.getByRole('button', { name: '全屏', exact: true }),
   ).toBeVisible()
 })
+
+const releaseMeta = 'meta[name="mirageagent-release-assets"]'
+
+function manifestAssets(html: string): string[] {
+  const content = html.match(/<meta name="mirageagent-release-assets" content="([^"]+)"/)?.[1]
+  if (!content) throw new Error('The production overview must declare its release assets')
+  return content.split(' ')
+}
+
+async function stubOverviewReleases(page: Page, entryPath = '/') {
+  await stubBuiltSite(page)
+  const original = await readFile(join(built, 'index.html'), 'utf8')
+  const nextBuild = process.env.OVERVIEW_TEST_NEXT_DIST
+  const addedStylesheet = '/assets/overview-release-TeSt2026.css'
+  const next = nextBuild
+    ? await readFile(join(nextBuild, 'index.html'), 'utf8')
+    : original
+      .replace(/(<meta name="mirageagent-release-assets" content="[^"]+)"/,
+        '$1 ' + addedStylesheet + '"')
+      .replace('</head>', '<link rel="stylesheet" href="' + addedStylesheet + '"></head>')
+  const originalAssets = manifestAssets(original)
+  const nextAssets = manifestAssets(next).filter((path) => !originalAssets.includes(path))
+  const changedAsset = nextAssets.find((path) => path.endsWith('.css')) ?? nextAssets[0]
+  if (!changedAsset) throw new Error('The two production overview outputs must differ')
+
+  const state = {
+    offer: 'original' as 'original' | 'next' | 'error' | 'invalid',
+    navigation: 'original' as 'original' | 'next',
+    assets: 'ready' as 'ready' | 'missing' | 'not-css',
+    loads: 0,
+    probes: 0,
+  }
+  await page.route((url) => url.pathname === entryPath, async (route) => {
+    if (route.request().isNavigationRequest()) {
+      state.loads++
+      return route.fulfill({
+        body: state.navigation === 'next' ? next : original,
+        contentType: 'text/html',
+      })
+    }
+    state.probes++
+    if (state.offer === 'error') return route.fulfill({ status: 503 })
+    return route.fulfill({
+      body: state.offer === 'invalid'
+        ? '<title>Other application</title>'
+        : state.offer === 'next' ? next : original,
+      contentType: 'text/html',
+    })
+  })
+  await page.route((url) => nextAssets.includes(url.pathname), async (route) => {
+    const path = new URL(route.request().url()).pathname
+    if (path === changedAsset && state.assets === 'missing') {
+      return route.fulfill({ status: 404 })
+    }
+    if (path === changedAsset && state.assets === 'not-css') {
+      return route.fulfill({ contentType: 'text/html', body: '<p>Fallback</p>' })
+    }
+    return route.fulfill({
+      body: nextBuild ? await readFile(join(nextBuild, path)) : ':root{--edition-test:next}',
+      contentType: mime[extname(path)],
+    })
+  })
+
+  async function pollEntry() {
+    const checked = page.waitForResponse((response) =>
+      new URL(response.url()).pathname === entryPath && !response.request().isNavigationRequest(),
+    )
+    await page.clock.fastForward(61_000)
+    const response = await checked
+    if (response.ok()) await response.finished()
+  }
+  return { state, pollEntry, changedAsset }
+}
+
+test('a hidden overview switches releases once and keeps its selected range and saved preferences', async ({ page }) => {
+  await page.clock.install()
+  const { state, pollEntry, changedAsset } = await stubOverviewReleases(page)
+  await page.goto('/')
+  const week = page.getByRole('button', { name: '近7天', exact: true })
+  const theme = page.getByRole('button', { name: '松烟墨绿', exact: true })
+  await week.click()
+  await expect(page.locator('[data-metric=candidates] strong')).toHaveText('51')
+  await theme.click()
+  await page.getByRole('button', { name: '卡片设置', exact: true }).click()
+  await page.getByRole('checkbox', { name: '货源就绪', exact: true }).uncheck()
+
+  state.offer = state.navigation = 'next'
+  await page.clock.fastForward(61_000)
+  expect(state.probes).toBe(0)
+  expect(state.loads).toBe(1)
+  await page.getByRole('button', { name: '完成', exact: true }).click()
+  await hideOverviewTab(page)
+
+  const ordinaryDataRead = page.waitForResponse((response) =>
+    response.ok() && new URL(response.url()).pathname === '/api/v1/reporting/overview',
+  )
+  await pollEntry()
+  await ordinaryDataRead
+  expect(state.loads).toBe(1)
+  await pollEntry()
+
+  await expect(page.locator(releaseMeta)).toHaveAttribute('content', new RegExp(changedAsset.replaceAll('.', '\\.')))
+  await expect(week).toHaveAttribute('aria-pressed', 'true')
+  await expect(theme).toHaveAttribute('aria-pressed', 'true')
+  await expect(page.locator('[data-metric=candidates] strong')).toHaveText('51')
+  await expect(page.locator('[data-metric=sourced]')).toHaveCount(0)
+  expect(state.loads).toBe(2)
+
+  state.offer = 'original'
+  await pollEntry()
+  await pollEntry()
+  state.offer = 'next'
+  await pollEntry()
+  expect(state.loads).toBe(2)
+})
+
+test('bad entries and missing assets preserve the overview, and a cached old navigation recovers after cooldown', async ({ page }) => {
+  await page.clock.install()
+  const { state, pollEntry, changedAsset } = await stubOverviewReleases(page, '/overview/')
+  await page.goto('/overview/')
+  await expect(page.locator('[data-metric=candidates] strong')).toHaveText('5')
+  const assetResponse = (status: number) => page.waitForResponse((response) => {
+    return response.status() === status
+      && response.request().method() === 'HEAD'
+      && new URL(response.url()).pathname === changedAsset
+  })
+
+  state.offer = 'error'
+  await pollEntry()
+  state.offer = 'invalid'
+  await pollEntry()
+  state.offer = 'next'
+  state.assets = 'missing'
+  await pollEntry()
+  const missing = assetResponse(404)
+  await pollEntry()
+  await missing
+  expect(state.loads).toBe(1)
+
+  state.assets = 'not-css'
+  const fallback = assetResponse(200)
+  await pollEntry()
+  await fallback
+  expect(state.loads).toBe(1)
+  await expect(page.locator('[data-metric=candidates] strong')).toHaveText('5')
+
+  state.assets = 'ready'
+  const oldNavigation = page.waitForEvent('framenavigated', { predicate: (frame) => frame === page.mainFrame() })
+  await pollEntry()
+  await oldNavigation
+  await expect(page.locator('[data-metric=candidates] strong')).toHaveText('5')
+  expect(state.loads).toBe(2)
+
+  state.navigation = 'next'
+  await pollEntry()
+  await pollEntry()
+  expect(state.loads).toBe(2)
+  await pollEntry()
+  await expect(page.locator(releaseMeta)).toHaveAttribute('content', new RegExp(changedAsset.replaceAll('.', '\\.')))
+  await expect(page.locator('[data-metric=candidates] strong')).toHaveText('5')
+  expect(state.loads).toBe(3)
+
+  // A sustained complete rollback is still eligible once its pair cools down.
+  state.offer = state.navigation = 'original'
+  await pollEntry()
+  await pollEntry()
+  expect(state.loads).toBe(3)
+  await pollEntry()
+  await expect(page.locator(releaseMeta)).not.toHaveAttribute('content', new RegExp(changedAsset.replaceAll('.', '\\.')))
+  await expect(page.locator('[data-metric=candidates] strong')).toHaveText('5')
+  expect(state.loads).toBe(4)
+})
+
+test('a refused session guard prevents automatic navigation', async ({ page }) => {
+  await page.clock.install()
+  const { state, pollEntry, changedAsset } = await stubOverviewReleases(page)
+  await page.goto('/')
+  await expect(page.locator('[data-metric=candidates] strong')).toHaveText('5')
+  await page.evaluate(() => {
+    const store = Storage.prototype.setItem
+    Storage.prototype.setItem = function (key, value) {
+      if (key === 'mirageagent.release-attempts.v1') throw new DOMException('Storage blocked')
+      return store.call(this, key, value)
+    }
+  })
+
+  state.offer = state.navigation = 'next'
+  await pollEntry()
+  const checkedAsset = page.waitForResponse((response) =>
+    response.ok() && response.request().method() === 'HEAD' && new URL(response.url()).pathname === changedAsset,
+  )
+  await pollEntry()
+  await checkedAsset
+  await pollEntry()
+  expect(state.loads).toBe(1)
+  await expect(page.locator('[data-metric=candidates] strong')).toHaveText('5')
+})
