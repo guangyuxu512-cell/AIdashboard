@@ -5,18 +5,17 @@ No browser, Node.js, network or third-party Python dependency is used.
 This reproduces the public JS's release path, including documented quirks.
 """
 import base64
+import hashlib
 import random
 import time
 from dataclasses import dataclass
 
-MASK = 0xffffffff
+# Fail startup so the existing deployment rollback handles missing SM3 support.
+hashlib.new('sm3')
+
 S3 = 'ckdp1h4ZKsUB80/Mfvw36XIgR25+WQAlEi7NLboqYTOPuzmFjJnryx9HVGDaStCe'
 S4 = 'Dkdpgh2ZmsQB80/MfvV36XI1R45-WUAlEixNLwoqYTOPuzKFjJnry79HbGcaStCe'
 STANDARD = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
-
-def _rot(x, n):
-    n %= 32
-    return ((x << n) | (x >> ((32-n) % 32))) & MASK
 
 def _units(s):
     data = s.encode('utf-16-be', errors='surrogatepass')
@@ -34,28 +33,7 @@ def _js_string_bytes(s):
 def sm3(data):
     """Standard SM3 bytes digest; strings follow the source JS byte conversion."""
     data = _js_string_bytes(data) if isinstance(data, str) else bytes(data)
-    length = len(data) * 8
-    msg = data + b'\x80'
-    msg += b'\0' * ((56-len(msg)) % 64) + length.to_bytes(8, 'big')
-    v = [0x7380166f,0x4914b2b9,0x172442d7,0xda8a0600,0xa96f30bc,0x163138aa,0xe38dee4d,0xb0fb0e4e]
-    for start in range(0, len(msg), 64):
-        block = msg[start:start+64]
-        w = [int.from_bytes(block[i:i+4], 'big') for i in range(0,64,4)]
-        for j in range(16,68):
-            x = w[j-16] ^ w[j-9] ^ _rot(w[j-3],15)
-            w.append((x ^ _rot(x,15) ^ _rot(x,23) ^ _rot(w[j-13],7) ^ w[j-6]) & MASK)
-        a,b,c,d,e,f,g,h = v
-        for j in range(64):
-            ss1 = _rot((_rot(a,12)+e+_rot(0x79cc4519 if j<16 else 0x7a879d8a,j)) & MASK,7)
-            ss2 = ss1 ^ _rot(a,12)
-            ff = a ^ b ^ c if j<16 else (a&b) | (a&c) | (b&c)
-            gg = e ^ f ^ g if j<16 else (e&f) | ((~e)&g)
-            t1 = (ff+d+ss2+(w[j]^w[j+4])) & MASK
-            t2 = (gg+h+ss1+w[j]) & MASK
-            d,c,b,a = c,_rot(b,9),a,t1
-            h,g,f,e = g,_rot(f,19),e,t2 ^ _rot(t2,9) ^ _rot(t2,17)
-        v = [x ^ y for x,y in zip(v,[a,b,c,d,e,f,g,h])]
-    return b''.join(x.to_bytes(4,'big') for x in v)
+    return hashlib.new('sm3', data).digest()
 
 def double_sm3(data):
     return sm3(sm3(data))
