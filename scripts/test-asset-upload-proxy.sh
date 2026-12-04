@@ -112,6 +112,36 @@ HTTPServer(("127.0.0.1", 18001), Receiver).serve_forever()
 ')"
 containers+=("$receiver")
 
+# The signer fixture counts requests and verifies bytes without any device secret.
+signing_receiver="$(docker run -d --name "$run_id-signing-receiver" --read-only --no-healthcheck \
+    --network "container:$frontend" --entrypoint python "$backend_image" -B -u -c '
+import hashlib
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+class Receiver(BaseHTTPRequestHandler):
+    arrivals = 0
+
+    def do_GET(self):
+        body = str(Receiver.arrivals).encode()
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        Receiver.arrivals += 1
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        result = f"{len(body)} {hashlib.sha256(body).hexdigest()}\n".encode()
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(result)
+
+    def log_message(self, *args):
+        pass
+
+HTTPServer(("127.0.0.1", 18888), Receiver).serve_forever()
+')"
+containers+=("$signing_receiver")
+
 # Render the unchanged host vhost with explicit test-only values, preserving Nginx
 # variables. A trusted temporary IP certificate exercises TLS without curl -k.
 docker run --rm -i --network none --read-only --entrypoint envsubst \
@@ -203,6 +233,24 @@ for origin in "$http_origin" "$https_origin"; do
     done
 done
 
+# The production signing location must pass an encoded 4 MiB body and reject
+# requests beyond its own limit before they reach the signer.
+truncate -s 5593000 "$test_root/signing-payload.bin"
+expected_hash="$(sha256sum "$test_root/signing-payload.bin" | cut -d' ' -f1)"
+curl "${curl_options[@]}" --cacert "$test_root/tls/cert.pem" --fail -H 'Expect:' \
+    --data-binary "@$test_root/signing-payload.bin" "$https_origin/signing/v1/sign" \
+    -o "$test_root/signing-receipt"
+read -r received_size received_hash < "$test_root/signing-receipt"
+test "$received_size" = 5593000
+test "$received_hash" = "$expected_hash"
+truncate -s 6291457 "$test_root/signing-payload.bin"
+before="$(curl "${curl_options[@]}" --cacert "$test_root/tls/cert.pem" --fail "$https_origin/signing/count")"
+code="$(curl "${curl_options[@]}" --cacert "$test_root/tls/cert.pem" -H 'Expect:' \
+    --data-binary "@$test_root/signing-payload.bin" -o "$test_root/signing-rejected" \
+    -w '%{http_code}' "$https_origin/signing/v1/sign")"
+test "$code" = 413
+test "$(curl "${curl_options[@]}" --cacert "$test_root/tls/cert.pem" --fail "$https_origin/signing/count")" = "$before"
+
 # Software Session access must use the host TLS proxy directly: the frontend
 # proxy does not forward this prefix.  A spoofed incoming proto must be replaced
 # by the trusted host TLS proxy before reaching the backend transport fixture.
@@ -242,3 +290,4 @@ printf 'PASS: exact internal mobile v1 prefix returns backend JSON; URI/body/aut
 printf 'PASS: application Session path reaches the backend only through host TLS and overwrites a spoofed proto (transport fixture only)\n'
 printf 'PASS: ProductDataCenter image GET/HEAD uses the exact public HTTPS prefix; writes are denied and adjacent RPA paths stay frontend\n'
 printf 'PASS: unified Token manager redirect and OpenAPI route through both proxies\n'
+printf 'PASS: production signing proxy preserves large request bytes and rejects oversize requests\n'

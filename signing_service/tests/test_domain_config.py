@@ -28,3 +28,14 @@ def test_unexpected_vhost_or_existing_route_is_never_overwritten():
         module.render(DOMAIN.replace('location = /health', 'location = /other'), SNIPPET)
     with pytest.raises(ValueError):
         module.render(DOMAIN + '\nlocation /signing/ { return 403; }\n', SNIPPET)
+
+
+def test_existing_shipped_signing_location_is_upgraded_without_other_changes():
+    legacy = SNIPPET.replace('client_max_body_size 6144k;', 'client_max_body_size 128k;')
+    assert legacy != SNIPPET
+    existing = DOMAIN.replace('    location = /health {', legacy + '\n    location = /health {', 1)
+    expected = DOMAIN.replace('    location = /health {', SNIPPET + '\n    location = /health {', 1)
+    assert module.render(existing, SNIPPET) == expected
+    assert module.render(expected, SNIPPET) is None
+    with pytest.raises(ValueError):
+        module.render(existing.replace('proxy_read_timeout 20s;', 'proxy_read_timeout 30s;'), SNIPPET)
