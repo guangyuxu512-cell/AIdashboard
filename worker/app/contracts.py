@@ -52,7 +52,7 @@ class WorkerTask(BaseModel):
             if self.skill_id != "douyin.category_schema" or self.direct_attempt is None:
                 raise ValueError("invalid direct precheck task")
         elif self.result_delivery == "operations_direct":
-            if (self.skill_id not in {"douyin.compass_selection", "douyin.merchant_products"}
+            if (self.skill_id not in {"douyin.compass_selection", "douyin.merchant_products", "douyin.marketing"}
                     or self.direct_attempt is None or len(self.local_shops) != 1):
                 raise ValueError("invalid direct operations task")
         elif self.direct_attempt is not None:

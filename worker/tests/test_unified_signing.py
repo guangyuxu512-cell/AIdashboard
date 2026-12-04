@@ -123,3 +123,21 @@ def test_temporary_signer_outage_retries_but_bad_credentials_do_not(monkeypatch)
             await api.close()
         assert error.value.code == 'SIGNER_AUTH_FAILED' and len(calls) == 1
     asyncio.run(run())
+
+
+def test_large_signing_can_use_a_specific_timeout_without_changing_the_default():
+    async def run():
+        timeouts = []
+        def signer(request):
+            timeouts.append(request.extensions['timeout']['read'])
+            return httpx.Response(200, json={'signature': 'ok'})
+        settings = WorkerSettings(server_url='https://center.test', signing_service_origin='https://signer.test',
+                                  device_id=uuid4(), device_token='synthetic-token')
+        async with httpx.AsyncClient(transport=httpx.MockTransport(signer), timeout=5) as client:
+            api = WorkerApiClient(settings, signing_client=client)
+            assert await api.sign_raw('a=1', 'agent', aid=4272, page_id=6241) == 'ok'
+            assert await api.sign_raw('a=1', 'agent', body=b'x' * 70000, aid=4272, page_id=6241,
+                                      timeout_seconds=60) == 'ok'
+            await api.close()
+        assert timeouts == [5, 60]
+    asyncio.run(run())

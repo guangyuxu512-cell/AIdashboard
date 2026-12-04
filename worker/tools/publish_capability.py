@@ -22,17 +22,11 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 def _atomic(path: Path, content: bytes) -> None:
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as output:
         temporary = Path(output.name)
-        try:
-            output.write(content)
-            output.flush()
-            os.fsync(output.fileno())
-        except BaseException:
-            temporary.unlink(missing_ok=True)
-            raise
-    try:
-        os.replace(temporary, path)
-    finally:
-        temporary.unlink(missing_ok=True)
+        output.write(content)
+        output.flush()
+        os.fsync(output.fileno())
+    # Keep failed staging material for separate inspection and cleanup.
+    os.replace(temporary, path)
 
 
 def publish(*, source: Path, skill_id: str, version: str, sequence: int,
