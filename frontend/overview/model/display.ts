@@ -50,8 +50,9 @@ const actions: Record<string, string> = {
   'listing.draft_failed': '保存草稿失败',
 }
 const order = ['待采集', '找货源', '待人工', '已淘汰']
+const businessTimeZone = 'Asia/Shanghai'
 const time = new Intl.DateTimeFormat('zh-CN', {
-  timeZone: 'Asia/Shanghai',
+  timeZone: businessTimeZone,
   month: '2-digit',
   day: '2-digit',
   hour: '2-digit',
@@ -60,11 +61,22 @@ const time = new Intl.DateTimeFormat('zh-CN', {
 })
 const numbers = new Intl.NumberFormat('zh-CN')
 const clock = new Intl.DateTimeFormat('zh-CN', {
-  timeZone: 'Asia/Shanghai',
+  timeZone: businessTimeZone,
   hour: '2-digit',
   minute: '2-digit',
   hourCycle: 'h23',
 })
+
+const calendar = new Intl.DateTimeFormat('zh-CN', {
+  timeZone: businessTimeZone,
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+})
+
+export function overviewBusinessDay(value: number): string {
+  return calendar.format(value)
+}
 
 export function displayClock(value: number | string): string {
   const date = new Date(value)
