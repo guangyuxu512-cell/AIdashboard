@@ -34,14 +34,14 @@
   --overview-icon-size: 32px;
   --overview-glyph-size: 16px;
   --overview-fade: 42px;
+  --overview-vertical-fade: 22px;
   --overview-motion-time: 3.6s;
   --overview-modal-width: 1080px;
   --overview-modal-search: 280px;
   --overview-modal-icon: 28px;
   --overview-text-body: 14px;
   --overview-modal-health-row: 34px;
-  --overview-modal-history-min: 100px;
-  --overview-conversation-height: 580px;
+  --overview-ai-modal-height: 840px;
 }
 
 .overview-shell,
@@ -474,7 +474,7 @@
 
 .overview-track__body,
 .overview-track__fixed,
-.overview-track__viewport {
+.overview-track__cards {
   display: flex;
   min-width: 0;
   align-items: stretch;
@@ -490,38 +490,12 @@
 }
 
 .overview-track__viewport {
+  --app-scroll-fade: var(--overview-fade);
   flex: 1 1 auto;
-  overflow-x: auto;
-  overflow-y: hidden;
-  scrollbar-width: none;
-  --fade-left: 0px;
-  --fade-right: 0px;
 }
 
-.overview-track__viewport::-webkit-scrollbar {
-  display: none;
-}
-
-.overview-track__viewport[data-fade-left='true'] {
-  --fade-left: var(--overview-fade);
-}
-
-.overview-track__viewport[data-fade-right='true'] {
-  --fade-right: var(--overview-fade);
-}
-
-.overview-track__viewport:is(
-  [data-fade-left='true'],
-  [data-fade-right='true']
-) {
+.overview-track__viewport:is([data-fade-start='true'], [data-fade-end='true']) {
   cursor: grab;
-  mask-image: linear-gradient(
-    to right,
-    transparent 0,
-    #000 var(--fade-left),
-    #000 calc(100% - var(--fade-right)),
-    transparent 100%
-  );
 }
 
 .overview-track__viewport.overview-track--dragging,
@@ -767,16 +741,17 @@
 }
 
 .overview-ai {
-  --overview-ai-visible: 4;
   --overview-ai-card: 72px;
   --overview-ai-gap: 10px;
+  --overview-ai-full-rows: 4;
+  --overview-ai-preview: calc(
+    (var(--overview-ai-card) + var(--overview-ai-gap)) *
+      var(--overview-ai-full-rows) + var(--overview-ai-card) / 2
+  );
   display: grid;
   grid-template-rows:
     auto
-    calc(
-      var(--overview-ai-card) * var(--overview-ai-visible) +
-        var(--overview-ai-gap) * (var(--overview-ai-visible) - 1)
-    )
+    var(--overview-ai-preview)
     minmax(0, 1fr)
     auto;
   gap: 12px;
@@ -788,35 +763,17 @@
   font-size: 14px;
 }
 
-.overview-role-list {
+.overview-role-list,
+.overview-timeline {
+  --app-scroll-fade: var(--overview-vertical-fade);
+  overscroll-behavior-y: contain;
+}
+
+.overview-role-list__cards {
   display: grid;
   align-content: start;
   grid-auto-rows: var(--overview-ai-card);
   gap: var(--overview-ai-gap);
-  min-block-size: 0;
-  overflow-y: auto;
-  overscroll-behavior-y: contain;
-  scrollbar-width: thin;
-  --overview-ai-fade-top: 0px;
-  --overview-ai-fade-bottom: 0px;
-}
-
-.overview-role-list[data-fade-top='true'] {
-  --overview-ai-fade-top: 22px;
-}
-
-.overview-role-list[data-fade-bottom='true'] {
-  --overview-ai-fade-bottom: 22px;
-}
-
-.overview-role-list:is([data-fade-top='true'], [data-fade-bottom='true']) {
-  mask-image: linear-gradient(
-    to bottom,
-    transparent 0,
-    #000 var(--overview-ai-fade-top),
-    #000 calc(100% - var(--overview-ai-fade-bottom)),
-    transparent 100%
-  );
 }
 
 .overview-role {
@@ -877,13 +834,6 @@
   min-height: 0;
   border-block-start: 1px solid var(--border-default);
   padding-block-start: 14px;
-}
-
-.overview-timeline {
-  min-height: 0;
-  overflow: auto;
-  overscroll-behavior-y: contain;
-  scrollbar-width: thin;
 }
 
 .overview-report time {
@@ -1000,8 +950,7 @@
   }
 
   .overview-ai {
-    --overview-ai-visible: 3;
-    min-height: 475px;
+    grid-template-rows: auto var(--overview-ai-preview) minmax(150px, 1fr) auto;
   }
 
   .overview-timeline {

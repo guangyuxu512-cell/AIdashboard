@@ -11,6 +11,7 @@ defineProps<{
   glyph: Component
   tone: OverviewAccent
   scale: number
+  fixedHeight?: boolean
 }>()
 </script>
 
@@ -22,7 +23,7 @@ defineProps<{
     preset="card"
     size="large"
     class="overview-modal"
-    content-scrollable
+    :class="{ 'overview-modal--fixed': fixedHeight }"
     :mask-closable="false"
   >
     <template #header>

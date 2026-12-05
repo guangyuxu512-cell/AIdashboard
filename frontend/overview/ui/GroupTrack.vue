@@ -1,14 +1,11 @@
 <script setup lang="ts">
 import { ChevronLeft, ChevronRight } from '@lucide/vue'
-import {
-  useElementSize,
-  usePreferredReducedMotion,
-  useScroll,
-} from '@vueuse/core'
+import { useElementSize, usePreferredReducedMotion } from '@vueuse/core'
 import { NButton, NIcon, NPopover } from 'naive-ui'
-import { computed, ref, watch } from 'vue'
+import { computed, ref } from 'vue'
 
 import AppButton from '@/shared/ui/AppButton.vue'
+import AppFadeScroll from '@/shared/ui/AppFadeScroll.vue'
 import { overviewTrackSize } from '../design/theme'
 import type { TrackCard } from '../model/contracts'
 import GroupCard from './GroupCard.vue'
@@ -22,11 +19,9 @@ const props = defineProps<{
 const emit = defineEmits<{ detail: [card: TrackCard] }>()
 
 const body = ref<HTMLElement | null>(null)
-const viewport = ref<HTMLElement | null>(null)
+const track = ref<InstanceType<typeof AppFadeScroll>>()
+const viewport = computed(() => track.value?.viewport)
 const { width } = useElementSize(body)
-const { arrivedState, measure } = useScroll(viewport, {
-  offset: { left: 2, right: 2 },
-})
 const reducedMotion = usePreferredReducedMotion()
 const cardStep = overviewTrackSize.cardWidth + overviewTrackSize.gap
 const slots = computed(() =>
@@ -55,9 +50,8 @@ const rolling = computed(() => {
         Number(left.activity?.active === true),
     )
 })
-const canLeft = computed(() => !arrivedState.left)
-const canRight = computed(() => !arrivedState.right)
-watch([width, rolling], measure, { flush: 'post', immediate: true })
+const canLeft = computed(() => track.value?.canScrollStart ?? false)
+const canRight = computed(() => track.value?.canScrollEnd ?? false)
 
 function step(direction: number) {
   viewport.value?.scrollBy({
@@ -184,14 +178,13 @@ function stopDraggedClick(event: MouseEvent) {
           @detail="emit('detail', $event)"
         />
       </div>
-      <div
-        ref="viewport"
+      <AppFadeScroll
+        ref="track"
+        axis="horizontal"
         class="overview-track__viewport"
+        content-class="overview-track__cards"
         :class="{ 'overview-track--dragging': dragging }"
-        :data-fade-left="canLeft"
-        :data-fade-right="canRight"
-        :aria-label="label"
-        :tabindex="canLeft || canRight ? 0 : undefined"
+        :label="label"
         @wheel="horizontalWheel"
         @pointerdown="startDrag"
         @pointermove="moveDrag"
@@ -220,7 +213,7 @@ function stopDraggedClick(event: MouseEvent) {
             <span v-else class="overview-skeleton"></span>
           </div>
         </template>
-      </div>
+      </AppFadeScroll>
     </div>
   </section>
 </template>

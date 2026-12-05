@@ -14,6 +14,7 @@ import {
   filterOverviewTree,
 } from '@/entities/device/model/device-overview-tree'
 import StatusTag from '@/shared/components/StatusTag.vue'
+import AppFadeScroll from '@/shared/ui/AppFadeScroll.vue'
 import { useAuthStore } from '@/stores/auth'
 
 import { filterHealth, presentHealth } from '../model/control-details'
@@ -211,7 +212,11 @@ async function refresh() {
     <NAlert v-if="failed" type="warning" class="overview-modal__notice"
       >部分状态暂不可读，请刷新查看最新数据</NAlert
     >
-    <div class="overview-modal__stack overview-health-stack">
+    <AppFadeScroll
+      class="overview-modal__viewport"
+      content-class="overview-modal__stack overview-health-stack"
+      label="设备状态列表"
+    >
       <article
         v-for="row in visible"
         :key="row.key"
@@ -272,6 +277,6 @@ async function refresh() {
       <p v-if="!visible.length" class="overview-modal__empty">
         {{ refreshing ? '读取状态中' : '暂无符合条件的设备' }}
       </p>
-    </div>
+    </AppFadeScroll>
   </OverviewModal>
 </template>
