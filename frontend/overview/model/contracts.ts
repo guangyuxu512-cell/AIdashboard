@@ -10,6 +10,20 @@ export interface ListingCounts {
   failed: number
 }
 
+export interface ListingProgress {
+  status: 'working' | 'waiting' | 'paused' | 'unknown'
+  completedCount: number
+  totalCount: number
+  taskCount: number
+  leaseUntil: string | null
+}
+
+export interface ListingShop extends ListingCounts {
+  id: string
+  name?: string | null
+  progress?: ListingProgress | null
+}
+
 export interface GroupSnapshot {
   source: string
   collection: string
@@ -42,7 +56,7 @@ export interface OverviewReport {
   operations: Record<string, number> | null
   library: Record<string, number> | null
   listing: ListingCounts | null
-  listingShops: Array<ListingCounts & { id: string }>
+  listingShops: ListingShop[]
   groups: GroupSnapshot[]
   recent: ReportingEvent[]
 }
@@ -92,6 +106,7 @@ export interface TrackCard {
   snapshotGroup?: boolean
   productCount?: number
   metrics?: ListingCounts
+  progress?: ListingProgress
   activity?: { label: string; tone: MetricTone; active: boolean }
 }
 

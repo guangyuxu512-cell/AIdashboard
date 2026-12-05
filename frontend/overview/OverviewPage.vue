@@ -40,11 +40,13 @@ import type {
   TrackCard,
 } from './model/contracts'
 import {
+  activeFirst,
   createActorCards,
   createBoards,
   createGroupStates,
   displayClock,
   displayCount,
+  displayProgress,
   displayTime,
   orderedCards,
   overviewBusinessDay,
@@ -176,6 +178,7 @@ const boards = computed(() =>
     operationGroups.data.value,
     libraryGroups.data.value,
     createGroupStates(actorQuery.data.value ?? [], now.value),
+    now.value,
   ).map((board) => ({
     ...board,
     empty:
@@ -198,8 +201,7 @@ const dashboardActors = computed(() => createManagedActors(
   actors.value, aiDirectory.data.value, aiDirectory.isError.value, now.value,
 ))
 const visibleActors = computed(() =>
-  orderedCards(dashboardActors.value, preferences.value.actors)
-    .sort((left, right) => Number(right.active) - Number(left.active)),
+  activeFirst(orderedCards(dashboardActors.value, preferences.value.actors), (card) => card.active),
 )
 const actorCount = computed(
   () => dashboardActors.value.filter((actor) => actor.acceptedAt).length,
@@ -308,7 +310,11 @@ function cardDetails(board: Board, card: TrackCard) {
       ' · 待确认 ' +
       card.metrics.pending +
       ' · 失败 ' +
-      card.metrics.failed
+      card.metrics.failed +
+      (card.progress
+        ? ' · 批次进度 ' + displayProgress(card.progress) + ' · ' +
+          displayCount(card.progress.taskCount) + ' 个批次'
+        : '')
     : card.detail
   showDetails({
     title,

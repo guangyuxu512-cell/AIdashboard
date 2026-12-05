@@ -11,6 +11,7 @@ from app.main import create_app
 from app.modules.access.contracts import HumanPrincipal
 from app.modules.reporting.api import get_reporting_principal
 from app.modules.reporting.database import ReportingBase, get_reporting_session
+from app.modules.reporting.exceptions import ReportingConflict
 from app.modules.reporting.models import ReportingSourceToken
 from app.modules.reporting.overview import read_overview
 from app.modules.reporting.schemas import EventCreate
@@ -88,6 +89,124 @@ def test_listing_tracks_outcomes_per_product_shop_and_ignores_closed_pending(sto
         assert [shop.id for shop in result.listing_shops] == ["jst:10", "jst:20", "jst:30", "jst:50"]
         assert next(row for row in result.recent if row.action == "listing.published").platform_product_id == "item-1"
 
+
+
+def progress_event(task, shop, name, seq, *, status="working", completed=1, total=5,
+                   at="2026-12-04T00:02:30+08:00", lease="2026-12-04T00:03:30+08:00"):
+    task_id = "listing-batch:" + task * 64
+    detail = {"shopName": name, "completedCount": completed, "totalCount": total, "stateSequence": seq}
+    if lease is not None:
+        detail["leaseUntil"] = lease
+    return {
+        "schemaVersion": "1.0", "eventId": f"{task_id}:{seq}", "eventType": "work.status",
+        "source": "listing-tool", "action": "listing.progress", "taskId": task_id,
+        "subject": {"type": "listing_task", "id": task_id},
+        "shopId": shop, "occurredAt": at, "status": status, "detail": detail,
+    }
+
+
+def test_listing_batch_progress_combines_windows_without_recounting_outcomes(store):
+    factory, token = store
+    day = datetime(2026, 12, 3, 16, 3, tzinfo=UTC)
+    with factory() as session:
+        service = ReportingService(session)
+        emit(session, token, "listing-tool", action="listing.warehouse_saved", shopId="jst:60")
+        emit(session, token, "listing-tool", action="listing.draft_saved", shopId="jst:20",
+             detail={"shopName": "旧店名"})
+        emit(session, token, "listing-tool", action="listing.published", shopId="jst:20",
+             at="2026-12-04T00:02:00+08:00", product="prod-2", detail={"shopName": "同名商店"})
+        first = EventCreate.model_validate(progress_event("a", "jst:10", "水物语", 5, completed=2, total=4))
+        second = EventCreate.model_validate(progress_event("b", "jst:10", "水物语", 2, completed=3, total=6))
+        late = EventCreate.model_validate(progress_event("a", "jst:10", "迟到旧名称", 3,
+            completed=1, total=4, at="2026-12-04T00:02:45+08:00", lease="2026-12-04T00:03:45+08:00"))
+        waiting = EventCreate.model_validate(progress_event("c", "jst:30", "同名商店", 1, status="waiting",
+                                                            lease=None, completed=0))
+        paused = EventCreate.model_validate(progress_event("d", "jst:50", "", 2, status="paused", lease=None))
+        aged = EventCreate.model_validate(progress_event("e", "jst:70", "跨日商店", 1,
+            at="2026-12-03T23:59:45+08:00", lease="2026-12-04T00:04:45+08:00"))
+        for event in (first, second, late, waiting, paused, aged):
+            assert service.ingest(event, token)[1] is False
+        assert service.ingest(first, token)[1] is True
+
+        result = read_overview(session, "today", now=day)
+        shops = {shop.id: shop for shop in result.listing_shops}
+        assert result.listing.model_dump() == {"published": 1, "warehouse": 1, "draft": 1, "pending": 0, "failed": 0}
+        assert shops["jst:10"].name == "水物语"
+        assert shops["jst:10"].progress.model_dump() == {
+            "status": "working", "completed_count": 5, "total_count": 10, "task_count": 2,
+            "lease_until": datetime.fromisoformat("2026-12-04T00:03:30+08:00"),
+        }
+        assert shops["jst:20"].name == shops["jst:30"].name == "同名商店"
+        assert shops["jst:20"].published == 1 and shops["jst:30"].published == 0
+        assert shops["jst:30"].progress.status == "waiting"
+        assert shops["jst:50"].progress.status == "paused" and shops["jst:50"].name is None
+        assert shops["jst:60"].name is None and shops["jst:60"].warehouse == 1
+        assert shops["jst:70"].progress.status == "working"
+
+        expired = read_overview(session, "today", now=datetime(2026, 12, 3, 16, 4, tzinfo=UTC))
+        expired_shop = next(shop for shop in expired.listing_shops if shop.id == "jst:10")
+        assert expired_shop.progress.status == "unknown"
+        assert expired_shop.progress.lease_until is None
+        assert next(shop for shop in expired.listing_shops if shop.id == "jst:30").progress.status == "unknown"
+        assert next(shop for shop in expired.listing_shops if shop.id == "jst:50").progress.status == "paused"
+
+        completed = EventCreate.model_validate(progress_event("a", "jst:10", "水物语", 7, status="completed",
+            completed=4, total=4, lease=None, at="2026-12-04T00:03:00+08:00"))
+        service.ingest(completed, token)
+        # Completion of one window leaves the other window's work active.
+        updated = read_overview(session, "today", now=day)
+        assert next(shop for shop in updated.listing_shops if shop.id == "jst:10").progress.task_count == 1
+
+
+def test_listing_uses_last_known_shop_name_after_nameless_progress_and_across_days(store):
+    factory, token = store
+    with factory() as session:
+        service = ReportingService(session)
+        for event in (
+            progress_event("a", "jst:10", "水物语", 5),
+            progress_event("a", "jst:10", "", 6),
+            progress_event("a", "jst:10", "迟到旧名称", 1, at="2026-12-04T00:02:45+08:00",
+                           lease="2026-12-04T00:03:45+08:00"),
+        ):
+            service.ingest(EventCreate.model_validate(event), token)
+        result = read_overview(session, "today", now=datetime(2026, 12, 3, 16, 3, tzinfo=UTC))
+        assert result.listing_shops[0].name == "水物语"
+
+        emit(session, token, "listing-tool", action="listing.published", shopId="jst:10",
+             at="2026-12-06T00:01:00+08:00")
+        next_day = read_overview(session, "today", now=datetime(2026, 12, 5, 16, 3, tzinfo=UTC))
+        assert [(shop.name, shop.published) for shop in next_day.listing_shops] == [("水物语", 1)]
+
+
+def test_listing_batch_rejects_shop_changes_after_a_sequence_jump(store):
+    factory, token = store
+    with factory() as session:
+        service = ReportingService(session)
+        service.ingest(EventCreate.model_validate(progress_event("a", "jst:10", "甲店", 3)), token)
+        for wrong_seq in (1, 4):
+            with pytest.raises(ReportingConflict):
+                service.ingest(EventCreate.model_validate(progress_event("a", "jst:20", "乙店", wrong_seq)), token)
+        assert service.ingest(EventCreate.model_validate(progress_event("a", "jst:10", "甲店", 1)), token)[1] is False
+        assert service.ingest(EventCreate.model_validate(progress_event("a", "jst:10", "甲店", 4)), token)[1] is False
+        result = read_overview(session, "today", now=datetime(2026, 12, 3, 16, 3, tzinfo=UTC))
+        assert [shop.id for shop in result.listing_shops] == ["jst:10"]
+
+
+def test_listing_batch_rejects_wrong_identity_counts_and_lease():
+    from pydantic import ValidationError
+
+    minimal = progress_event("a", "jst:10", "水物语", 1)
+    for invalid in (
+        {**minimal, "source": "operations-center"},
+        {**minimal, "shopId": None},
+        {**minimal, "subject": {"type": "product", "id": minimal["taskId"]}},
+        {**minimal, "detail": {**minimal["detail"], "completedCount": 6}},
+        {**minimal, "detail": {**minimal["detail"], "shopName": 123}},
+        {**minimal, "detail": {**minimal["detail"], "leaseUntil": "2026-12-04T00:02:45+08:00"}},
+        {**minimal, "status": "completed"},
+    ):
+        with pytest.raises(ValidationError):
+            EventCreate.model_validate(invalid)
 
 def test_overview_uses_human_reporting_auth_and_returns_no_store(store):
     factory, token = store

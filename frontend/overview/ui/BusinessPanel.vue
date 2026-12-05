@@ -116,6 +116,7 @@ function metricAccent(metric: BoardMetric): OverviewAccent {
     </div>
     <GroupTrack
       :label="board.trackLabel"
+      :count-unit="board.id === 'listing' ? '家' : '组'"
       :cards="trackCards"
       :pinned="preference.pinned"
       :empty="board.trackCards.length ? '当前没有显示的卡片' : board.empty"

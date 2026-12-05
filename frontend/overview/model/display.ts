@@ -7,6 +7,8 @@ import type {
   BoardId,
   BoardMetric,
   GroupRecord,
+  ListingProgress,
+  ListingShop,
   LoadedGroupSnapshot,
   MetricTone,
   OverviewReport,
@@ -93,6 +95,10 @@ export function displayCount(value: number | null): string {
   return value === null ? '—' : numbers.format(value)
 }
 
+export function displayProgress(progress: ListingProgress): string {
+  return displayCount(progress.completedCount) + '/' + displayCount(progress.totalCount)
+}
+
 export function reportTitle(event: ReportingEvent): string {
   const title =
     (event.action && actions[event.action]) ||
@@ -139,11 +145,29 @@ function groups(
     }))
 }
 
+export function activeFirst<T>(items: readonly T[], isActive: (item: T) => boolean) {
+  return [...items].sort((left, right) => Number(isActive(right)) - Number(isActive(left)))
+}
+
+function listingCard(shop: ListingShop, now: number): TrackCard {
+  const progress = shop.progress ?? undefined
+  const expires = Date.parse(progress?.leaseUntil ?? '')
+  return {
+    id: shop.id,
+    label: shop.name?.trim() || '店铺名称待同步',
+    detail: '',
+    metrics: shop,
+    progress,
+    activity: progress ? workActivity(progress.status, expires > now, expires <= now) : undefined,
+  }
+}
+
 export function createBoards(
   report: OverviewReport | undefined,
   operationGroups: LoadedGroupSnapshot | undefined,
   libraryGroups: LoadedGroupSnapshot | undefined,
   groupStates: ReadonlyMap<string, NonNullable<TrackCard['activity']>>,
+  now: number,
 ): Board[] {
   const operationSnapshot =
     operationGroups?.snapshot ??
@@ -296,18 +320,7 @@ export function createBoards(
         metric('draft', '已存草稿', report?.listing?.draft, '草稿回执'),
       ],
       trackLabel: '店铺上架结果',
-      trackCards: (report?.listingShops ?? []).map((shop) => ({
-        id: shop.id,
-        label: shop.id.startsWith('jst:')
-          ? '聚水潭店铺 ' + shop.id.slice(4)
-          : '店铺 ' + shop.id,
-        detail:
-          '已上架 ' +
-          displayCount(shop.published) +
-          ' · 待确认 ' +
-          displayCount(shop.pending),
-        metrics: shop,
-      })),
+      trackCards: (report?.listingShops ?? []).map((shop) => listingCard(shop, now)),
       empty: report?.listing ? '本期暂无逐店结果' : '店铺结果待回传',
     },
   ]
@@ -325,18 +338,21 @@ const roleStates: Record<string, { label: string; tone: MetricTone }> = {
   unknown: { label: '待确认', tone: 'neutral' },
 }
 
-function reportedActivity(item: ActorReport, now: number) {
-  const { status, detail } = item.event
-  const expired =
-    item.leaseState === 'expired' ||
-    (detail.leaseUntil !== undefined && Date.parse(detail.leaseUntil) <= now)
-  const live = item.leaseState === 'active' && !expired
+function workActivity(status: string, live: boolean, expired = false) {
   const key = expired || (status === 'working' && !live) ? 'unknown' : status
   return {
     ...(roleStates[key] ?? roleStates.unknown),
     active: live && status === 'working',
     live,
   }
+}
+
+function reportedActivity(item: ActorReport, now: number) {
+  const { status, detail } = item.event
+  const expired =
+    item.leaseState === 'expired' ||
+    (detail.leaseUntil !== undefined && Date.parse(detail.leaseUntil) <= now)
+  return workActivity(status, item.leaseState === 'active' && !expired, expired)
 }
 
 export function createGroupStates(reports: ActorReport[], now: number) {

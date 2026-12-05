@@ -1280,3 +1280,60 @@ test('AI management keeps its size and fades through long and empty lists', asyn
   await expect(list.getByText('暂无符合条件的岗位')).toBeVisible()
   expect(await dialog.boundingBox()).toEqual(phone)
 })
+
+test('listing uses real shop names and the shared active-first flow without double-counting progress', async ({ page }) => {
+  const running = {
+    status: 'working' as const,
+    completedCount: 7,
+    totalCount: 12,
+    taskCount: 2,
+    leaseUntil: '2026-12-04T00:06:00+08:00',
+  }
+  const counts = { published: 2, warehouse: 3, draft: 4, pending: 5, failed: 6 }
+  let progress: typeof running | null = running
+  const waiting = { ...running, status: 'waiting' as const, completedCount: 0, taskCount: 1 }
+  await page.clock.install({ time: new Date(stamp) })
+  await stubBuiltSite(page, { overview: (report) => ({
+    ...report,
+    listing: counts,
+    listingShops: [
+      {
+        id: 'jst:20', name: '厨房百货', published: 0, warehouse: 0, draft: 0, pending: 0, failed: 0,
+        progress: waiting,
+      },
+      { id: 'jst:20997548', name: '水物语', ...counts, progress },
+      { id: 'jst:30', published: 0, warehouse: 0, draft: 0, pending: 0, failed: 0 },
+    ],
+  }) })
+  await page.goto('/')
+  const board = page.locator('[data-board=listing]')
+  const track = board.getByLabel('店铺上架结果', { exact: true })
+  const cards = track.locator('.overview-track-card')
+  const water = cards.filter({ hasText: '水物语' })
+  const kitchen = cards.filter({ hasText: '厨房百货' })
+  await expect(board.getByRole('heading', { name: /店铺上架结果.*3 家/ })).toBeVisible()
+  await expect(cards.first()).toContainText('水物语')
+  await expect(water).toHaveAttribute('data-active', 'true')
+  await expect(water).toHaveCSS('animation-name', 'overview-flow')
+  await expect(water).toContainText('7/12')
+  await expect(kitchen).toContainText('等待')
+  await expect(kitchen).toHaveAttribute('data-active', 'false')
+  await expect(board.locator('[data-metric=published] strong')).toHaveText('2')
+  await expect(track.getByText('店铺名称待同步')).toBeVisible()
+  await expect(track).not.toContainText('20997548')
+
+  await page.clock.fastForward(65_000)
+  await expect(water).toHaveAttribute('data-active', 'false')
+  await expect(water).toHaveCSS('animation-name', 'none')
+  await expect(water).toContainText('待确认')
+  await expect(kitchen).toContainText('待确认')
+
+  progress = null
+  await page.clock.fastForward(31_000)
+  await expect(cards.first()).toContainText('厨房百货')
+  await expect(water).not.toContainText('7/12')
+  await water.getByRole('button').click()
+  const detail = page.locator('.n-drawer-content')
+  await expect(detail).toContainText('上架 · 水物语')
+  await expect(detail).toContainText('已上架 2 · 已入仓 3 · 草稿 4 · 待确认 5 · 失败 6')
+})
