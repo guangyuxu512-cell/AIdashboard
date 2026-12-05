@@ -12,6 +12,7 @@ def merge_shop_snapshot(
     previous_shops: list[dict],
     *,
     now: datetime,
+    workstation_invalid_precedence: bool = False,
 ) -> list[dict]:
     """Keep observations only for the same installation, shop and revision."""
     previous = {}
@@ -38,7 +39,13 @@ def merge_shop_snapshot(
                 worker_session_observation(old, now=now, compass=compass, include_expired_valid=True)
                 if old else None
             )
-            if old_observation and (checked_at is None or old_observation[1] > checked_at):
+            retain_old = bool(old_observation and (checked_at is None or old_observation[1] > checked_at))
+            if workstation_invalid_precedence and old_observation and row[status_field] in ("valid", "invalid"):
+                if old_observation[0] == "invalid" and row[status_field] == "valid":
+                    retain_old = True
+                elif old_observation[0] == "valid" and row[status_field] == "invalid":
+                    retain_old = False
+            if old_observation and retain_old:
                 row[status_field], row[time_field] = old_observation[0], old_observation[1].isoformat()
         shops.append(row)
     return shops
