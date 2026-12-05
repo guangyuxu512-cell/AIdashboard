@@ -2,7 +2,7 @@ import { expect, test, type Page } from '@playwright/test'
 import { readFile } from 'node:fs/promises'
 import { extname, join } from 'node:path'
 
-import type { ActorReport, OverviewReport } from '../overview/model/contracts'
+import type { ActorReport, ListingProgressSnapshot, OverviewReport } from '../overview/model/contracts'
 
 const built = join(process.cwd(), 'overview', 'dist')
 const mime: Record<string, string> = {
@@ -31,6 +31,7 @@ async function stubBuiltSite(
     actorCount?: number
     reportCount?: number
     overview?: (report: OverviewReport) => OverviewReport
+    listingProgress?: () => ListingProgressSnapshot
     actors?: () => ActorReport[]
     groupActors?: () => ActorReport[]
     operationSnapshot?: () => {
@@ -118,6 +119,9 @@ async function stubBuiltSite(
         })),
       }
       return json(options.overview?.(report) ?? report)
+    }
+    if (path === '/api/v1/reporting/overview/listing-progress' && options.listingProgress) {
+      return json(options.listingProgress())
     }
     if (path === '/api/v1/reporting/groups') {
       const { rows } = operationSnapshot()
@@ -1336,4 +1340,75 @@ test('listing uses real shop names and the shared active-first flow without doub
   const detail = page.locator('.n-drawer-content')
   await expect(detail).toContainText('上架 · 水物语')
   await expect(detail).toContainText('已上架 2 · 已入仓 3 · 草稿 4 · 待确认 5 · 失败 6')
+})
+
+test('the listing refreshes progress in the background faster than the business totals', async ({ page }) => {
+  const at = (seconds: number) => new Date(Date.parse(stamp) + seconds * 1000).toISOString()
+  const progress = {
+    status: 'working' as const, completedCount: 2, totalCount: 8, taskCount: 1, leaseUntil: at(65),
+  }
+  const counts = { published: 2, warehouse: 0, draft: 0, pending: 0, failed: 0 }
+  const oldShop = { ...counts, id: 'jst:20', name: '厨房百货' }
+  const newShop = { id: 'jst:10', name: '水物语', progress }
+  let overviewReads = 0
+  let progressReads = 0
+  let snapshot: ListingProgressSnapshot = { generatedAt: at(0), shops: [] }
+
+  await page.clock.install({ time: new Date(stamp) })
+  await page.clock.pauseAt(new Date(at(1)))
+  await stubBuiltSite(page, {
+    overview: (report) => {
+      overviewReads += 1
+      return {
+        ...report,
+        generatedAt: at(overviewReads === 1 ? 0 : 30),
+        listing: counts,
+        listingShops: overviewReads === 1 ? [oldShop] : [oldShop, { ...counts, ...newShop, progress: null }],
+      }
+    },
+    listingProgress: () => {
+      progressReads += 1
+      return snapshot
+    },
+  })
+  await page.goto('/')
+  const board = page.locator('[data-board=listing]')
+  const cards = board.locator('.overview-track-card')
+  const water = cards.filter({ hasText: '水物语' })
+  await expect(cards).toHaveCount(1)
+  await expect.poll(() => progressReads).toBe(1)
+  await hideOverviewTab(page)
+  await page.clock.runFor(9_000)
+  expect(progressReads).toBe(1)
+
+  snapshot = { generatedAt: at(10), shops: [newShop] }
+  await page.clock.runFor(1_000)
+  await expect(cards.first()).toContainText('水物语')
+  await expect(water).toContainText('2/8')
+  await expect(water).toHaveAttribute('data-active', 'true')
+
+  snapshot = { generatedAt: at(15), shops: [{ ...newShop, name: '', progress: { ...progress, completedCount: 5 } }] }
+  await page.clock.runFor(4_000)
+  expect(progressReads).toBe(2)
+  await page.clock.runFor(1_000)
+  await expect(water).toContainText('5/8')
+  await expect(board.locator('[data-metric=published] strong')).toHaveText('2')
+  expect(overviewReads).toBe(1)
+
+  snapshot = { generatedAt: at(10), shops: [newShop] }
+  await page.clock.runFor(5_000)
+  await expect.poll(() => progressReads).toBe(4)
+  await expect(water).toContainText('5/8')
+
+  snapshot = { generatedAt: at(25), shops: [{ ...newShop, progress: null }] }
+  await page.clock.runFor(5_000)
+  await expect(water).toHaveAttribute('data-active', 'false')
+  await expect(water).not.toContainText('5/8')
+  await expect(cards.first()).toContainText('厨房百货')
+
+  await page.clock.runFor(5_000)
+  await expect.poll(() => overviewReads).toBe(2)
+  expect(progressReads).toBe(5)
+  await page.clock.runFor(5_000)
+  await expect.poll(() => progressReads).toBe(6)
 })

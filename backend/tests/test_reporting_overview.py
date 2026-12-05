@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
@@ -212,12 +212,15 @@ def test_overview_uses_human_reporting_auth_and_returns_no_store(store):
     factory, token = store
     app = create_app()
     app.dependency_overrides[get_reporting_session] = lambda: factory()
+    live_path = "/api/v1/reporting/overview/listing-progress"
     with TestClient(app) as client:
         assert client.get("/api/v1/reporting/overview").status_code == 401
+        assert client.get(live_path).status_code == 401
         app.dependency_overrides[get_reporting_principal] = lambda: HumanPrincipal(
             user_id=uuid4(), display_name="test", api_token_id=token,
         )
         assert client.get("/api/v1/reporting/overview").status_code == 403
+        assert client.get(live_path).status_code == 403
         app.dependency_overrides[get_reporting_principal] = lambda: HumanPrincipal(
             user_id=uuid4(), display_name="test",
         )
@@ -226,3 +229,17 @@ def test_overview_uses_human_reporting_auth_and_returns_no_store(store):
         assert response.headers["Cache-Control"] == "no-store"
         assert response.json()["operations"] is None
         assert client.get("/api/v1/reporting/overview", params={"period": "invalid"}).status_code == 422
+
+        observed_at = datetime.now(UTC) - timedelta(seconds=2)
+        event = progress_event("a", "jst:10", "水物语", 1, at=observed_at.isoformat(),
+                               lease=(observed_at + timedelta(seconds=60)).isoformat())
+        with factory() as session:
+            emit(session, token, "listing-tool", action="listing.published", shopId="jst:20")
+            ReportingService(session).ingest(EventCreate.model_validate(event), token)
+        live = client.get(live_path)
+        assert live.status_code == 200
+        assert live.headers["Cache-Control"] == "no-store"
+        assert set(live.json()) == {"generatedAt", "shops"}
+        card, = live.json()["shops"]
+        assert set(card) == {"id", "name", "progress"}
+        assert (card["id"], card["name"], card["progress"]["status"]) == ("jst:10", "水物语", "working")

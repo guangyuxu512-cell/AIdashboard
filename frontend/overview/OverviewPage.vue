@@ -26,6 +26,7 @@ import {
   useOverviewTheme,
 } from './design/theme'
 import {
+  getListingProgress,
   getOverview,
   readActors,
   readGroupCards,
@@ -34,6 +35,7 @@ import {
 import type {
   Board,
   BoardMetric,
+  ListingProgressSnapshot,
   LoadedGroupSnapshot,
   OverviewPeriod,
   ReportingEvent,
@@ -52,6 +54,7 @@ import {
   overviewBusinessDay,
   periodOptions,
   reportTitle,
+  retainListingShopNames,
   useOverviewPreferences,
 } from './model/display'
 import { useOverviewUpdate } from './model/useOverviewUpdate'
@@ -117,6 +120,20 @@ const overview = useQuery({
   placeholderData: keepPreviousData,
   refetchInterval: interval,
 })
+const listingProgress = useQuery({
+  queryKey: ['overview-listing-progress'] as const,
+  queryFn: async ({ client, queryKey, signal }) => retainListingShopNames(
+    await getListingProgress(signal),
+    client.getQueryData<ListingProgressSnapshot>(queryKey),
+  ),
+  refetchInterval: ({ state }) => {
+    if (state.status === 'error') return interval
+    const inProgress = state.data?.shops.some(({ progress }) =>
+      progress?.status === 'working' || progress?.status === 'waiting',
+    )
+    return inProgress ? 5_000 : 10_000
+  },
+})
 // Refetch the selected range at the Beijing day boundary without replacing its mounted cards.
 watch(
   () => overviewBusinessDay(now.value),
@@ -179,6 +196,7 @@ const boards = computed(() =>
     libraryGroups.data.value,
     createGroupStates(actorQuery.data.value ?? [], now.value),
     now.value,
+    listingProgress.data.value,
   ).map((board) => ({
     ...board,
     empty:

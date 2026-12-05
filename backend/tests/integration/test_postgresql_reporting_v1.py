@@ -4,13 +4,13 @@ from datetime import UTC, datetime
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import create_engine, func, make_url, select, text
+from sqlalchemy import create_engine, event as sqlalchemy_event, func, make_url, select, text
 from sqlalchemy.orm import sessionmaker
 
 from app.core.config import get_settings
 from app.modules.reporting.models import ReportingEvent, ReportingSourceToken
 from app.modules.reporting.exceptions import ReportingConflict
-from app.modules.reporting.overview import read_overview
+from app.modules.reporting.overview import read_listing_progress, read_overview
 from app.modules.reporting.schemas import EventCreate
 from app.modules.reporting.service import ReportingService
 
@@ -178,8 +178,25 @@ def test_listing_shops_keep_five_outcomes_at_reporting_volume(store):
                 )
             FROM generate_series(1, 100000) AS n
         """))
-        report = read_overview(session, "today", now=datetime(2026, 12, 11, 21, tzinfo=UTC))
+        now = datetime(2026, 12, 11, 21, tzinfo=UTC)
+        report = read_overview(session, "today", now=now)
         shops = {shop.id: shop for shop in report.listing_shops}
         assert report.listing.model_dump() == {"published": 0, "warehouse": 50000, "draft": 0, "pending": 0, "failed": 0}
         assert (shops["jst:901"].name, shops["jst:901"].warehouse) == ("上海模拟店", 25000)
         assert (shops["jst:902"].name, shops["jst:902"].warehouse) == ("广东模拟店", 25000)
+
+        statements = []
+
+        def record(_connection, _cursor, statement, _parameters, _context, _executemany):
+            statements.append(statement)
+
+        connection = session.connection()
+        sqlalchemy_event.listen(connection, "before_cursor_execute", record)
+        try:
+            progress = read_listing_progress(session, now=now)
+        finally:
+            sqlalchemy_event.remove(connection, "before_cursor_execute", record)
+        assert progress.shops == []
+        statement, = statements
+        assert "FROM reporting_work_current JOIN reporting_events" in statement
+        assert "row_number()" not in statement

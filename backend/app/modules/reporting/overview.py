@@ -64,10 +64,19 @@ class OverviewListingProgress(Contract):
     lease_until: datetime | None = None
 
 
-class OverviewListingShop(OverviewListingCounts):
+class OverviewListingShopProgress(Contract):
     id: str
     name: str | None = None
     progress: OverviewListingProgress | None = None
+
+
+class OverviewListingShop(OverviewListingShopProgress, OverviewListingCounts):
+    pass
+
+
+class OverviewListingProgressRead(Contract):
+    generated_at: datetime
+    shops: list[OverviewListingShopProgress]
 
 
 class OverviewEvent(Contract):
@@ -165,39 +174,43 @@ def _listing_counts(session: Session, start: datetime, end: datetime):
         key = LISTING_ACTIONS[result]
         setattr(card, key, getattr(card, key) + count)
         setattr(total, key, getattr(total, key) + count)
-    _attach_listing_progress(session, end, shops)
+    for batch in read_listing_progress(session, now=end).shops:
+        card = shops.setdefault(batch.id, OverviewListingShop(id=batch.id))
+        card.name, card.progress = batch.name, batch.progress
     _attach_listing_names(session, end, shops)
     return total, list(shops.values())
 
 
-def _attach_listing_progress(session: Session, end: datetime, shops: dict[str, OverviewListingShop]):
+def read_listing_progress(session: Session, *, now: datetime | None = None) -> OverviewListingProgressRead:
+    end = now or datetime.now(UTC)
     event, current = ReportingEvent, ReportingWorkCurrent
-    rows = session.scalars(select(event).select_from(current).join(event, and_(
-        current.source == event.source, current.event_id == event.event_id,
-    )).where(
-        current.source == LISTING, current.group_id.is_(None),
-        current.task_id.startswith(LISTING_TASK_PREFIX),
-        current.occurred_at >= end - timedelta(days=1), current.occurred_at <= end,
-        event.subject_type == "listing_task", event.payload["action"].as_string() == LISTING_PROGRESS,
-    ).order_by(current.occurred_at.desc(), current.accepted_at.desc(), current.event_id.desc()))
+    rows = session.execute(
+        select(event.payload, event.status, current.occurred_at).select_from(current)
+        .join(event, and_(current.source == event.source, current.event_id == event.event_id))
+        .where(
+            current.source == LISTING, current.group_id.is_(None),
+            current.task_id.startswith(LISTING_TASK_PREFIX),
+            current.occurred_at >= end - timedelta(days=1), current.occurred_at <= end,
+            event.subject_type == "listing_task", event.payload["action"].as_string() == LISTING_PROGRESS,
+        ).order_by(current.occurred_at.desc(), current.accepted_at.desc(), current.event_id.desc())
+    )
+    shops: dict[str, OverviewListingShopProgress] = {}
     work: dict[str, dict[str, list[tuple[ListingProgressDetail, datetime | None]]]] = {}
-    for row in rows:
-        shop_id = row.payload.get("shopId")
+    for payload, status, occurred in rows:
+        shop_id = payload.get("shopId")
         if not isinstance(shop_id, str) or not shop_id:
             continue
         try:
-            detail = ListingProgressDetail.model_validate(row.payload.get("detail"))
+            detail = ListingProgressDetail.model_validate(payload.get("detail"))
         except ValidationError:
             continue
-        shop = shops.setdefault(shop_id, OverviewListingShop(id=shop_id))
+        shop = shops.setdefault(shop_id, OverviewListingShopProgress(id=shop_id))
         if shop.name is None and detail.shop_name:
             shop.name = detail.shop_name
-        status = row.status
         if status not in {"working", "waiting", "paused"}:
             continue
         deadline = detail.lease_until
         if status == "waiting":
-            occurred = row.occurred_at
             if occurred.tzinfo is None:
                 occurred = occurred.replace(tzinfo=UTC)
             deadline = occurred + LISTING_WAIT_TTL
@@ -214,6 +227,7 @@ def _attach_listing_progress(session: Session, end: datetime, shops: dict[str, O
             total_count=sum(job.total_count for job, _ in selected), task_count=len(selected),
             lease_until=max((deadline for _, deadline in selected if deadline is not None), default=None),
         )
+    return OverviewListingProgressRead(generated_at=end, shops=list(shops.values()))
 
 
 def _attach_listing_names(session: Session, end: datetime, shops: dict[str, OverviewListingShop]):

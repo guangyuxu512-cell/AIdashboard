@@ -3,6 +3,7 @@ import type {
   ActorReport,
   GroupRecord,
   GroupSnapshot,
+  ListingProgressSnapshot,
   OverviewPeriod,
   OverviewReport,
   ReportingEvent,
@@ -25,6 +26,10 @@ export async function getOverview(
       signal,
     })
   ).data
+}
+
+export async function getListingProgress(signal?: AbortSignal): Promise<ListingProgressSnapshot> {
+  return (await httpClient.get<ListingProgressSnapshot>(path + '/overview/listing-progress', { signal })).data
 }
 
 export async function readGroupCards(

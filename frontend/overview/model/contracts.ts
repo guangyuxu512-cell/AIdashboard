@@ -18,10 +18,17 @@ export interface ListingProgress {
   leaseUntil: string | null
 }
 
-export interface ListingShop extends ListingCounts {
+export interface ListingShopProgress {
   id: string
   name?: string | null
   progress?: ListingProgress | null
+}
+
+export type ListingShop = ListingShopProgress & ListingCounts
+
+export interface ListingProgressSnapshot {
+  generatedAt: string
+  shops: ListingShopProgress[]
 }
 
 export interface GroupSnapshot {

@@ -18,7 +18,9 @@ from app.modules.api_tokens.models import ApiToken
 from app.modules.reporting.database import get_reporting_session
 from app.modules.reporting.exceptions import ReportingCursorInvalid, ReportingForbidden, ReportingSnapshotNotFound, ReportingTokenInvalid
 from app.modules.reporting.models import ReportingSourceToken, ReportingSourceTokenAudit
-from app.modules.reporting.overview import OverviewRange, OverviewRead, read_overview
+from app.modules.reporting.overview import (
+    OverviewListingProgressRead, OverviewRange, OverviewRead, read_listing_progress, read_overview,
+)
 from app.modules.reporting.pagination import decode_cursor, encode_cursor
 from app.modules.reporting.schemas import (DailySummary, EventCreate, EventPage, EventRead, GroupCollectionPage,
     GroupCollectionRead, GroupSnapshotPage, GroupSnapshotRead, Receipt, ReceivedSnapshotPart, SnapshotStatus, SnapshotWatermark,
@@ -185,6 +187,18 @@ def get_overview(response: Response,
     _consistent_snapshot_read(service.session)
     response.headers["Cache-Control"] = "no-store"
     return read_overview(service.session, period)
+
+
+@router.get("/overview/listing-progress", tags=["reporting"], response_model=OverviewListingProgressRead)
+def get_overview_listing_progress(
+    response: Response,
+    principal: Annotated[HumanPrincipal, Depends(get_reporting_principal)],
+    service: Annotated[ReportingService, Depends(get_service)],
+) -> OverviewListingProgressRead:
+    if principal.api_token_id is not None:
+        raise ReportingForbidden()
+    response.headers["Cache-Control"] = "no-store"
+    return read_listing_progress(service.session)
 
 
 @router.get("/group-collections/watermark", tags=["reporting"], response_model=SnapshotWatermark)
