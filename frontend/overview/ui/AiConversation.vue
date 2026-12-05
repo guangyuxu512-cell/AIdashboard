@@ -17,7 +17,7 @@ import {
 import { displayClock } from '../model/display'
 
 const props = defineProps<{ role: AiRole; available: boolean }>()
-const emit = defineEmits<{ refresh: [] }>()
+const emit = defineEmits<{ refresh: []; refreshRoles: [] }>()
 const draft = ref('')
 const pending = ref<{ id: string; status: AiWorkState }>()
 const attempted = ref<{ text: string; id: string }>()
@@ -34,6 +34,9 @@ const history = useInfiniteQuery({
   staleTime: 0,
   refetchOnWindowFocus: false,
 })
+const bindingChanged = computed(
+  () => history.error.value instanceof ApiError && history.error.value.status === 409,
+)
 const messages = computed(() => {
   const rows = new Map(
     history.data.value?.pages
@@ -113,7 +116,8 @@ watch(status, (value) => {
   emit('refresh')
 })
 function send() {
-  if (waiting.value || !props.available || !draft.value.trim()) return
+  if (waiting.value || !props.available || bindingChanged.value || !draft.value.trim())
+    return
   const text = draft.value.trim()
   if (
     attempted.value &&
@@ -150,8 +154,8 @@ function send() {
         size="small"
         secondary
         :loading="history.isRefetching.value"
-        @click="refreshHistory"
-        >刷新对话</NButton
+        @click="bindingChanged ? emit('refreshRoles') : refreshHistory()"
+        >{{ bindingChanged ? '返回并刷新岗位' : '刷新对话' }}</NButton
       >
     </div>
     <NAlert
@@ -202,13 +206,13 @@ function send() {
         :maxlength="12000"
         :input-props="{ 'aria-label': '给 AI 的消息' }"
         placeholder="输入消息"
-        :disabled="waiting || !available || !!attempted"
+        :disabled="waiting || !available || bindingChanged || !!attempted"
       />
       <NButton
         type="primary"
         size="small"
         attr-type="submit"
-        :disabled="waiting || !available || !draft.trim()"
+        :disabled="waiting || !available || bindingChanged || !draft.trim()"
         :loading="waiting"
       >
         {{ status ? aiStates[status].label : '发送' }}

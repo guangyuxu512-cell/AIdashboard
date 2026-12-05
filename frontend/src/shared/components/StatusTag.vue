@@ -9,10 +9,12 @@ const props = withDefaults(
     label: string
     tone?: StatusTone
     appearance?: 'tag' | 'dot'
+    bordered?: boolean
   }>(),
   {
     tone: 'neutral',
     appearance: 'tag',
+    bordered: false,
   },
 )
 
@@ -29,7 +31,7 @@ const tagType = computed(() =>
     :aria-label="label"
     role="status"
   />
-  <NTag v-else :type="tagType" size="small" :bordered="false">{{ label }}</NTag>
+  <NTag v-else :type="tagType" size="small" :bordered="bordered">{{ label }}</NTag>
 </template>
 
 <style scoped>

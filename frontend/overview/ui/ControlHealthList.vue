@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { NTag } from 'naive-ui'
+
 import StatusTag from '@/shared/components/StatusTag.vue'
 
 import type { HealthLine } from '../model/control-details'
@@ -9,11 +11,15 @@ defineProps<{
   title: string
   countLabel: string
   empty: string
+  accounts?: boolean
 }>()
 </script>
 
 <template>
-  <section class="overview-modal__tile overview-health-list">
+  <section
+    class="overview-modal__tile overview-health-list"
+    :class="{ 'overview-health-list--accounts': accounts }"
+  >
     <header class="overview-modal__row">
       <strong>{{ title }}</strong>
       <span class="overview-muted overview-mono"
@@ -28,13 +34,20 @@ defineProps<{
     >
       <div class="overview-modal__inline overview-health-line__name">
         <strong :title="item.name">{{ item.name }}</strong>
-        <StatusTag v-if="item.meta" :label="item.meta" />
+        <NTag
+          v-if="accounts && item.meta"
+          class="overview-health-line__platform"
+          type="primary"
+          size="tiny"
+        >{{ item.meta }}</NTag>
+        <StatusTag v-else-if="item.meta" :label="item.meta" />
       </div>
       <div class="overview-modal__inline overview-health-line__status">
         <StatusTag
           v-for="status in item.statuses"
           :key="status.label"
           v-bind="status"
+          bordered
         />
         <time
           v-if="item.time"
