@@ -17,8 +17,8 @@ import AppInput from '@/shared/ui/AppInput.vue'
 import AppSelect from '@/shared/ui/AppSelect.vue'
 import { useAuthStore } from '@/stores/auth'
 import DeviceManagementOverlays from './DeviceManagementOverlays.vue'
-import { buildOverviewTree, expandableOverviewKeys, filterOverviewTree, type OverviewRow } from './device-overview-tree'
-import { overviewStatus, sourcingSession } from './device-overview-state'
+import { buildOverviewTree, expandableOverviewKeys, filterOverviewTree, type OverviewRow } from '@/entities/device/model/device-overview-tree'
+import { overviewStatus, sourcingSession } from '@/entities/device/model/device-overview-state'
 
 const auth = useAuthStore()
 const message = useMessage()

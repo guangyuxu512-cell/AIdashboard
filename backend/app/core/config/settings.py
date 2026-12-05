@@ -26,6 +26,8 @@ class Settings(BaseSettings):
     token_manager_credentials_file: Path | None = None
     token_manager_proxy_origin: str | None = None
     token_manager_listing_origin: str | None = None
+    ai_directory_origin: str | None = None
+    ai_directory_token: SecretStr | None = None
     runtime_environment: Literal["development", "test", "production"] = "development"
     cors_allowed_origins: list[str] = Field(default_factory=list)
     human_session_ttl_seconds: int = Field(

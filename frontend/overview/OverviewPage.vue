@@ -53,6 +53,9 @@ import {
   useOverviewPreferences,
 } from './model/display'
 import { useOverviewUpdate } from './model/useOverviewUpdate'
+import { createManagedActors, getAiDirectory } from './model/ai-management'
+import AiManagement from './ui/AiManagement.vue'
+import ControlDetails from './ui/ControlDetails.vue'
 import AiRail from './ui/AiRail.vue'
 import BusinessPanel from './ui/BusinessPanel.vue'
 import ControlStatusBar from './ui/ControlStatusBar.vue'
@@ -84,7 +87,20 @@ const liveClock = computed(() => displayClock(now.value))
 const settingsOpen = ref(false)
 const { preferences, update } = useOverviewPreferences(userId)
 const detailOpen = ref(false)
-useOverviewUpdate(() => auth.isAuthenticated && !settingsOpen.value && !detailOpen.value)
+const controlOpen = ref(false)
+const aiOpen = ref(false)
+const activeDevice = ref<string>()
+const activeAiRole = ref<string>()
+useOverviewUpdate(() => auth.isAuthenticated && !settingsOpen.value && !detailOpen.value &&
+  !controlOpen.value && !aiOpen.value)
+function showControl(deviceId?: string) {
+  activeDevice.value = deviceId
+  controlOpen.value = true
+}
+function showAi(roleId?: string) {
+  activeAiRole.value = roleId
+  aiOpen.value = true
+}
 const detail = ref<{
   title: string
   note?: string
@@ -113,6 +129,12 @@ const deviceQuery = useQuery({
 const actorQuery = useQuery({
   queryKey: ['overview-actors'],
   queryFn: ({ signal }) => readActors(signal),
+  refetchInterval: interval,
+})
+const aiDirectory = useQuery({
+  queryKey: computed(() => ['overview-ai-directory', auth.currentUser?.userId] as const),
+  queryFn: ({ signal }) => getAiDirectory(signal),
+  enabled: computed(() => auth.isSuperAccount),
   refetchInterval: interval,
 })
 function groupQuery(source: string) {
@@ -172,11 +194,15 @@ const actors = computed(() =>
     now.value,
   ),
 )
+const dashboardActors = computed(() => createManagedActors(
+  actors.value, aiDirectory.data.value, aiDirectory.isError.value, now.value,
+))
 const visibleActors = computed(() =>
-  orderedCards(actors.value, preferences.value.actors),
+  orderedCards(dashboardActors.value, preferences.value.actors)
+    .sort((left, right) => Number(right.active) - Number(left.active)),
 )
 const actorCount = computed(
-  () => actors.value.filter((actor) => actor.acceptedAt).length,
+  () => dashboardActors.value.filter((actor) => actor.acceptedAt).length,
 )
 const devices = computed(() =>
   (deviceQuery.data.value ?? []).filter((device) => device.device_enabled),
@@ -433,6 +459,7 @@ async function fullscreen() {
           :loading="deviceQuery.isPending.value"
           :failed="deviceQuery.isError.value"
           @issues="showIssues"
+          @details="showControl"
         />
         <div class="overview-board-row">
           <BusinessPanel
@@ -478,16 +505,38 @@ async function fullscreen() {
         :events="overview.data.value.recent"
         :actor-count="actorCount"
         :refresh-seconds="interval / 1000"
+        :can-manage="auth.isSuperAccount"
         @event="eventDetails"
+        @manage="showAi"
       />
     </div>
     <DisplaySettings
       v-model:show="settingsOpen"
       :boards="boards"
-      :actors="actors"
+      :actors="dashboardActors"
       :preferences="preferences"
       @update="update"
     />
     <ReportDetails v-model:show="detailOpen" v-bind="detail" />
+    <ControlDetails
+      v-model:show="controlOpen"
+      :guards="deviceQuery.data.value ?? []"
+      :guard-failed="deviceQuery.isError.value"
+      :guard-loading="deviceQuery.isFetching.value"
+      :scale="screenScale"
+      :now="now"
+      :active-device="activeDevice"
+      :refresh-guards="deviceQuery.refetch"
+    />
+    <AiManagement
+      v-if="auth.isSuperAccount"
+      v-model:show="aiOpen"
+      :directory="aiDirectory.data.value"
+      :failed="aiDirectory.isError.value"
+      :fetching="aiDirectory.isFetching.value"
+      :scale="screenScale"
+      :selected-id="activeAiRole"
+      @refresh="aiDirectory.refetch()"
+    />
   </div>
 </template>

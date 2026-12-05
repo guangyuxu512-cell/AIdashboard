@@ -167,6 +167,7 @@ export const MODULE_REGISTRY = [
     routePath: '/tasks',
     icon: ListChecks,
     enabled: true,
+    navigationVisible: false,
     permissionCode: null,
     order: 32,
   },
