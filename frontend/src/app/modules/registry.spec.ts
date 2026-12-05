@@ -21,15 +21,17 @@ describe('execution-layer navigation', () => {
     expect(visible).not.toContain('ai-workbench')
     expect(visible).not.toContain('product-library')
     expect(visible).not.toContain('product-selection')
-    expect(visible).toEqual(expect.arrayContaining(['device', 'task']))
+    expect(visible).toContain('device')
+    expect(visible).not.toContain('task')
   })
 
-  it('retains device and task status navigation without retired schedules', () => {
+  it('shows device status and retains the historical task route outside navigation', () => {
     const automation = getNavigationEntries().find(
       (entry) => entry.type === 'group' && entry.groupCode === 'automation',
     )
     expect(automation?.type === 'group' && automation.children.map((item) => item.moduleCode))
-      .toEqual(['device', 'task'])
+      .toEqual(['device'])
+    expect(getModuleDefinition('task')).toMatchObject({ enabled: true, navigationVisible: false })
     expect(getModuleAccessCode(getModuleDefinition('worker-shops')!)).toBe('device')
     expect(getModuleDefinition('parameter-preset')).toBeUndefined()
   })

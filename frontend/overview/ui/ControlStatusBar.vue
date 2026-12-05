@@ -14,8 +14,7 @@ defineProps<{
   loading: boolean
   failed: boolean
 }>()
-const emit = defineEmits<{ issues: [] }>()
-const hubLink = 'https://center.mysiyuai.top/#/devices'
+const emit = defineEmits<{ issues: []; details: [deviceId?: string] }>()
 const labels = {
   online: '在线',
   offline: '离线',
@@ -43,13 +42,12 @@ const labels = {
       <span class="overview-muted">{{ failed ? '暂不可读' : '设备在线' }}</span>
     </div>
     <div class="overview-devices">
-      <a
+      <NButton
         v-for="device in devices"
         :key="device.device_id"
+        quaternary size="tiny"
         class="overview-device overview-mono"
-        :href="hubLink"
-        target="_blank"
-        rel="noopener noreferrer"
+        @click="emit('details', device.device_id)"
         :title="
           device.last_seen_at
             ? '最近心跳 ' + displayTime(device.last_seen_at)
@@ -76,7 +74,7 @@ const labels = {
               : labels[device.connection_status]
           }}</span
         >
-      </a>
+      </NButton>
       <NTag
         class="overview-status overview-recovery overview-mono"
         data-tone="cyan"
@@ -103,14 +101,9 @@ const labels = {
         />
         {{ incidents }} 项异常
       </NButton>
-      <a
-        :href="hubLink"
-        target="_blank"
-        rel="noopener noreferrer"
-        class="overview-hub-link"
-      >
+      <NButton quaternary size="tiny" class="overview-hub-link" @click="emit('details')">
         中控明细 <OverviewIcon :glyph="ChevronRight" tone="neutral" />
-      </a>
+      </NButton>
     </div>
   </section>
 </template>

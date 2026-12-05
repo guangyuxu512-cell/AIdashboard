@@ -167,6 +167,7 @@ async function stubBuiltSite(
         },
       ])
     }
+    if (path === '/api/v1/ai-management/roles') return json({ connected: false, roles: [] })
     if (path === '/api/v1/reporting/events')
       return json({ items: [], total: 0, nextCursor: null })
     if (path === '/' || path === '/overview/') {
@@ -961,4 +962,146 @@ test('a refused session guard prevents automatic navigation', async ({ page }) =
   await pollEntry()
   expect(state.loads).toBe(1)
   await expect(page.locator('[data-metric=candidates] strong')).toHaveText('5')
+})
+
+test('device details preserve the reference modal proportions and read real status contracts', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1755, height: 906 })
+  await page.clock.setFixedTime(new Date(stamp))
+  await stubBuiltSite(page)
+  let reads = 0
+  await page.route('**/api/v1/devices/watchdog-overview', (route) => route.fulfill({
+    json: [{
+      device_enabled: true, device_id: 'd-1', device_name: '自动化2号',
+      connection_status: 'online', version: '0.1.3', last_seen_at: stamp,
+      items: [
+        { id: 'worker', name: '工作站', kind: 'rpa', state: 'running' },
+        { id: 'bit', name: '比特浏览器', kind: 'bit', state: 'offline' },
+      ],
+    }],
+  }))
+  await page.route('**/api/v1/devices/local-shop-overview', (route) => {
+    reads++
+    return route.fulfill({ json: [{
+      device_id: 'd-1', device_enabled: true, device_name: '自动化2号', shops: [{
+        local_shop_id: 'shop-1', platform_shop_id: 'P-1', shop_name: '水物语',
+        platform: 'douyin', session_status: 'unknown', status_observed_at: stamp,
+        compass_session_status: 'valid', compass_status_observed_at: stamp,
+      }],
+    }] })
+  })
+  await page.route('**/api/v1/devices/sourcing-account-overview', (route) => route.fulfill({
+    json: { items: [{
+      reporterId: 'agent', installationId: 'install', deviceName: 'host-2',
+      appVersion: '1.0', lastSeenAt: Date.parse(stamp) / 1000, online: true,
+      accounts: [{
+        accountId: 'a-1', name: '1688 测试账号', sessionStatus: 'valid',
+        sessionCheckedAt: Date.parse(stamp) / 1000, workStatus: 'idle',
+      }],
+    }] },
+  }))
+  await page.route('**/api/v1/devices/sourcing-bindings', (route) => route.fulfill({
+    json: [{ installation_id: 'install', device_id: 'd-1', host_name: 'host-2' }],
+  }))
+  await page.goto('/')
+  await page.getByRole('button', { name: '中控明细' }).click()
+  const dialog = page.locator('.overview-modal')
+  await expect(dialog).toBeVisible()
+  await expect(dialog.getByText('会话 待复验')).toBeVisible()
+  await expect(dialog.getByText('罗盘 有效')).toBeVisible()
+  await expect(dialog.getByText('1688 测试账号')).toBeVisible()
+  await expect(dialog.locator('.overview-health-device')).toHaveCount(1)
+  await expect.poll(async () => (await dialog.boundingBox())?.width).toBeCloseTo(1080, 0)
+  const oldLayout = await page.locator('.overview-control-bar').boundingBox()
+  await dialog.screenshot({ path: testInfo.outputPath('control-details.png') })
+  await dialog.getByRole('switch', { name: '仅看异常' }).click()
+  await expect(dialog.getByText('水物语')).toBeVisible()
+  await expect(dialog.getByText('比特浏览器')).toBeVisible()
+  await expect(dialog.getByText('工作站')).toHaveCount(0)
+  await expect(dialog.getByText('1688 测试账号')).toHaveCount(0)
+  await dialog.getByRole('textbox', { name: '搜索设备、软件或账号' }).fill('比特')
+  await expect(dialog.getByText('水物语')).toHaveCount(0)
+  const before = reads
+  await dialog.getByRole('button', { name: '刷新', exact: true }).click()
+  await expect.poll(() => reads).toBeGreaterThan(before)
+  expect(await page.locator('.overview-control-bar').boundingBox()).toEqual(oldLayout)
+  await page.setViewportSize({ width: 1404, height: 790 })
+  await expect.poll(async () => (await dialog.boundingBox())?.width).toBeCloseTo(864, 0)
+  await page.setViewportSize({ width: 375, height: 740 })
+  await expect.poll(async () => (await dialog.boundingBox())?.width ?? Infinity).toBeLessThanOrEqual(361)
+  await page.keyboard.press('Escape')
+  await expect(dialog).toBeHidden()
+})
+
+test('registered AI roles keep distinct identities, they open the actual conversation and stop motion at completion', async ({ page }, testInfo) => {
+  const base = '/api/v1/ai-management/roles'
+  const role = {
+    id: 'ai-' + '1'.repeat(32), revision: 'b'.repeat(64), window: 7,
+    name: '选品 AI', accountName: '选品账户', remark: '', systems: '运营中心',
+    description: '创建选品策略', enabled: true as boolean,
+    work: { state: 'running', updatedAt: Date.parse(stamp) / 1000 },
+  }
+  let responseState = 'running'
+  let actualRev = role.revision
+  let messageSent = false
+  let submissions = 0
+  await page.clock.setFixedTime(new Date(stamp))
+  await stubBuiltSite(page, { actors: () => [{
+    acceptedAt: stamp, leaseState: 'active',
+    event: {
+      eventType: 'actor.status', source: 'operations-center',
+      actor: { id: role.id, name: '原上报名称' },
+      group: { id: '2', name: '找货源' }, status: 'completed', detail: {},
+    },
+  }] })
+  await page.route('**/api/v1/ai-management/roles**', async (route) => {
+    const url = new URL(route.request().url())
+    if (url.pathname === base) return route.fulfill({ json: { connected: true, roles: [
+      { ...role, revision: actualRev, work: { ...role.work, state: responseState } },
+      { ...role, id: 'ai-' + '2'.repeat(32), name: '未启用岗位', description: '尚未配置', window: 8, work: null, enabled: false },
+    ] } })
+    if (url.pathname === base + '/7/history') {
+      expect(url.searchParams.get('revision')).toBe(role.revision)
+      return route.fulfill({ json: {
+        messages: [{ seq: 1, role: 'assistant', text: '上一条真实记录', time: Date.parse(stamp) },
+          ...(messageSent && responseState === 'completed' ? [{ seq: 2, role: 'assistant', text: '已收到测试消息' }] : [])],
+        has_more: false, next_before: null,
+      } })
+    }
+    if (url.pathname === base + '/7/messages') {
+      expect(route.request().method()).toBe('POST')
+      const payload = route.request().postDataJSON()
+      expect(payload).toMatchObject({ revision: role.revision, message: '测试对话' })
+      expect(payload.request_id).toMatch(/^req_[a-f0-9]{32}$/)
+      submissions++
+      messageSent = true
+      return route.fulfill({ status: 202, json: { id: 'wf_' + 'a'.repeat(32), status: 'running' } })
+    }
+    return route.fulfill({ json: { id: 'wf_' + 'a'.repeat(32), status: responseState } })
+  })
+  await page.goto('/')
+  const rail = page.getByLabel('AI 岗位')
+  await expect(rail.locator('.overview-role')).toHaveCount(1)
+  await expect(rail.getByText('原上报名称')).toHaveCount(0)
+  await expect(rail.locator('.overview-role')).toHaveAttribute('data-active', 'true')
+  await page.getByRole('button', { name: 'AI 管理', exact: true }).click()
+  const dialog = page.locator('.overview-modal')
+  await expect(dialog.getByText('创建选品策略')).toBeVisible()
+  await expect(dialog.getByText('未启用岗位')).toBeVisible()
+  await expect(dialog).not.toContainText(/muse/i)
+  await dialog.screenshot({ path: testInfo.outputPath('ai-management.png') })
+  await dialog.getByRole('button', { name: 'AI 账号' }).click()
+  await expect(dialog.getByText(role.id)).toBeVisible()
+  await page.keyboard.press('Escape')
+  await rail.getByRole('button', { name: '与选品 AI对话' }).click()
+  await expect(dialog.getByText('上一条真实记录')).toBeVisible()
+  await dialog.getByRole('textbox', { name: '给 AI 的消息' }).fill('测试对话')
+  await dialog.getByRole('button', { name: '发送', exact: true }).click()
+  await expect.poll(() => submissions).toBe(1)
+  responseState = 'completed'
+  await expect(dialog.getByText('已收到测试消息')).toBeVisible({ timeout: 8000 })
+  await expect(rail.locator('.overview-role')).toHaveAttribute('data-active', 'false')
+  await dialog.getByRole('button', { name: '返回岗位' }).click()
+  actualRev = 'c'.repeat(64)
+  await dialog.getByRole('button', { name: '刷新', exact: true }).click()
+  await expect(dialog.getByText('已完成')).toBeVisible()
 })

@@ -181,7 +181,8 @@ test('the Real bundle keeps execution navigation and removes retired pages', asy
   await expect(page.getByRole('row', { name: /店群执行端/ })).toContainText('运行中')
   const nav = page.getByRole('navigation', { name:'主导航', exact:true })
   await nav.getByRole('menuitem', { name:'自动化中心' }).click()
-  await nav.getByText('任务状态', { exact:true }).click()
+  await expect(nav.getByText('任务状态', { exact:true })).toHaveCount(0)
+  await page.goto('/#/tasks')
   await expect(page).toHaveURL(/#\/tasks$/)
   await expect(page.getByText('定时计划', { exact:true })).toHaveCount(0)
 

@@ -35,6 +35,13 @@
   --overview-glyph-size: 16px;
   --overview-fade: 42px;
   --overview-motion-time: 3.6s;
+  --overview-modal-width: 1080px;
+  --overview-modal-search: 280px;
+  --overview-modal-icon: 28px;
+  --overview-text-body: 14px;
+  --overview-modal-health-row: 34px;
+  --overview-modal-history-min: 100px;
+  --overview-conversation-height: 580px;
 }
 
 .overview-shell,
@@ -289,31 +296,31 @@
   --overview-accent-border: var(--border-default);
 }
 
-.overview-shell [data-tone='blue'] {
+:is(.overview-shell, .overview-modal) [data-tone='blue'] {
   --overview-accent: var(--overview-blue);
   --overview-accent-bg: var(--overview-blue-bg);
   --overview-accent-border: var(--overview-blue-border);
 }
 
-.overview-shell [data-tone='cyan'] {
+:is(.overview-shell, .overview-modal) [data-tone='cyan'] {
   --overview-accent: var(--overview-cyan);
   --overview-accent-bg: var(--overview-cyan-bg);
   --overview-accent-border: var(--overview-cyan-border);
 }
 
-.overview-shell [data-tone='emerald'] {
+:is(.overview-shell, .overview-modal) [data-tone='emerald'] {
   --overview-accent: var(--overview-emerald);
   --overview-accent-bg: var(--overview-emerald-bg);
   --overview-accent-border: var(--overview-emerald-border);
 }
 
-.overview-shell [data-tone='amber'] {
+:is(.overview-shell, .overview-modal) [data-tone='amber'] {
   --overview-accent: var(--overview-amber);
   --overview-accent-bg: var(--overview-amber-bg);
   --overview-accent-border: var(--overview-amber-border);
 }
 
-.overview-shell [data-tone='coral'] {
+:is(.overview-shell, .overview-modal) [data-tone='coral'] {
   --overview-accent: var(--overview-coral);
   --overview-accent-bg: var(--overview-coral-bg);
   --overview-accent-border: var(--overview-coral-border);

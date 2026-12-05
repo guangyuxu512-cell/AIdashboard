@@ -388,6 +388,8 @@ export function createGroupStates(reports: ActorReport[], now: number) {
 
 export interface ActorCard {
   id: string
+  actorId?: string
+  managedRoleId?: string
   name: string
   source?: string
   group?: string | null
@@ -446,6 +448,7 @@ export function createActorCards(
     return {
       id,
       name: actor?.name ?? actor?.id ?? id,
+      actorId: actor?.id,
       source,
       group: groupNames.get(id),
       ...state,

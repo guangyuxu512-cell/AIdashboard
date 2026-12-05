@@ -6,7 +6,7 @@ test.beforeEach(async ({ page }) => {
   await page.clock.setFixedTime(new Date('2026-08-24T12:00:00+08:00'))
 })
 
-test('uses the automation navigation group and renders every Task state', async ({
+test('hides historical tasks from navigation and retains the direct history route', async ({
   page,
 }) => {
   const runtimeErrors: string[] = []
@@ -19,7 +19,8 @@ test('uses the automation navigation group and renders every Task state', async 
   await expect(page.getByText('自动化中心', { exact: true })).toBeVisible()
   await page.getByText('自动化中心', { exact: true }).click()
   await expect(page.getByText('设备与账号', { exact: true })).toBeVisible()
-  await page.getByText('任务状态', { exact: true }).click()
+  await expect(page.getByRole('navigation', { name: '主导航' }).getByText('任务状态', { exact: true })).toHaveCount(0)
+  await page.goto('/#/tasks')
 
   await expect(page).toHaveURL(/#\/tasks$/)
   await expect(page.getByRole('heading', { name: '任务中心' })).toHaveCount(0)
