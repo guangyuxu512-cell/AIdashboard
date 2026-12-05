@@ -212,7 +212,7 @@ def test_overview_uses_human_reporting_auth_and_returns_no_store(store):
     factory, token = store
     app = create_app()
     app.dependency_overrides[get_reporting_session] = lambda: factory()
-    live_path = "/api/v1/reporting/overview/listing-progress"
+    live_path = "/api/v1/reporting/overview?view=listing-progress"
     with TestClient(app) as client:
         assert client.get("/api/v1/reporting/overview").status_code == 401
         assert client.get(live_path).status_code == 401
@@ -229,6 +229,7 @@ def test_overview_uses_human_reporting_auth_and_returns_no_store(store):
         assert response.headers["Cache-Control"] == "no-store"
         assert response.json()["operations"] is None
         assert client.get("/api/v1/reporting/overview", params={"period": "invalid"}).status_code == 422
+        assert client.get("/api/v1/reporting/overview", params={"view": "invalid"}).status_code == 422
 
         observed_at = datetime.now(UTC) - timedelta(seconds=2)
         event = progress_event("a", "jst:10", "水物语", 1, at=observed_at.isoformat(),

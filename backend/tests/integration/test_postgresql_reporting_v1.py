@@ -120,15 +120,17 @@ def test_listing_batch_concurrent_sequences_cannot_mix_shops(store):
     with factory.begin() as session:
         session.add(ReportingSourceToken(source="listing-tool", token_id=token))
     task = "listing-batch:" + uuid4().hex + uuid4().hex
+    other_task = "listing-batch:" + uuid4().hex + uuid4().hex
+    first_reports_task = "listing-batch:" + uuid4().hex + uuid4().hex
 
-    def progress(seq, shop_id, status="working"):
+    def progress(seq, shop_id, status="working", batch=task):
         detail = {"shopName": "模拟店铺", "stateSequence": seq, "completedCount": seq, "totalCount": 30}
         if status == "working":
             detail["leaseUntil"] = "2026-12-10T10:01:00+08:00"
         return EventCreate.model_validate({
-            "schemaVersion": "1.0", "eventId": f"{task}:{seq}", "eventType": "work.status",
+            "schemaVersion": "1.0", "eventId": f"{batch}:{seq}", "eventType": "work.status",
             "source": "listing-tool", "action": "listing.progress", "occurredAt": "2026-12-10T10:00:00+08:00",
-            "taskId": task, "subject": {"type": "listing_task", "id": task},
+            "taskId": batch, "subject": {"type": "listing_task", "id": batch},
             "shopId": shop_id, "status": status, "detail": detail,
         })
 
@@ -141,19 +143,26 @@ def test_listing_batch_concurrent_sequences_cannot_mix_shops(store):
                 return "conflict"
 
     assert send(progress(7, "jst:100")) == "accepted"
+    assert send(progress(2, "jst:300", batch=other_task)) == "accepted"
     events = [progress(n, "jst:100") for n in (1, 3, 5, 9, 11)]
     events += [progress(n, "jst:200") for n in range(12, 28)]
     terminal = progress(30, "jst:100", "completed")
     events += [terminal] * 20
     with ThreadPoolExecutor(max_workers=16) as pool:
         observed = list(pool.map(send, events))
+        new_batch = list(pool.map(send, [
+            progress(n, "jst:400", batch=first_reports_task) for n in range(1, 17)
+        ]))
     assert observed.count("accepted") == 6
     assert observed.count("duplicate") == 19
     assert observed.count("conflict") == 16
+    assert new_batch == ["accepted"] * 16
     with factory() as session:
         projection = read_overview(session, "today", now=datetime(2026, 12, 10, 2, 0, 30, tzinfo=UTC))
         shops = {shop.id: shop for shop in projection.listing_shops}
         assert shops["jst:100"].name == "模拟店铺" and shops["jst:100"].progress is None
+        assert shops["jst:300"].progress.completed_count == 2
+        assert shops["jst:400"].progress.completed_count == 16
         assert "jst:200" not in shops and projection.listing.published == 0
 
 

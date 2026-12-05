@@ -13,6 +13,9 @@ const mime: Record<string, string> = {
   '.woff2': 'font/woff2',
 }
 const stamp = '2026-12-04T00:05:00+08:00'
+const overviewPath = '/api/v1/reporting/overview'
+const isOverviewSummary = (url: URL) =>
+  url.pathname === overviewPath && url.searchParams.get('view') !== 'listing-progress'
 const operationsGroups = [
   { id: '1', name: '待采集', productCount: 2, snapshotId: 'ops-1' },
   { id: '2', name: '找货源', productCount: 9, snapshotId: 'ops-1' },
@@ -71,7 +74,10 @@ async function stubBuiltSite(
         is_access_administrator: true,
       })
     }
-    if (path === '/api/v1/reporting/overview') {
+    if (path === overviewPath) {
+      if (url.searchParams.get('view') === 'listing-progress' && options.listingProgress) {
+        return json(options.listingProgress())
+      }
       const groups = operationSnapshot()
       const report: OverviewReport = {
         generatedAt: groups.observedAt,
@@ -119,9 +125,6 @@ async function stubBuiltSite(
         })),
       }
       return json(options.overview?.(report) ?? report)
-    }
-    if (path === '/api/v1/reporting/overview/listing-progress' && options.listingProgress) {
-      return json(options.listingProgress())
     }
     if (path === '/api/v1/reporting/groups') {
       const { rows } = operationSnapshot()
@@ -593,7 +596,6 @@ test.describe('live overview in a hidden tab', () => {
       let unavailable = true
       let allowRead!: () => void
       const waitToRead = new Promise<void>((resolve) => { allowRead = resolve })
-      const overviewPath = '/api/v1/reporting/overview'
       await stubBuiltSite(page, {
         overview: (report) => newDay ? {
           ...report,
@@ -603,7 +605,7 @@ test.describe('live overview in a hidden tab', () => {
           operations: { ...report.operations, candidates: Number(next) },
         } : report,
       })
-      await page.route((url) => url.pathname === overviewPath, async (route) => {
+      await page.route(isOverviewSummary, async (route) => {
         if (newDay) {
           await waitToRead
           if (unavailable) return route.fulfill({ status: 503, json: { message: 'retry' } })
@@ -631,7 +633,7 @@ test.describe('live overview in a hidden tab', () => {
         newDay = true
         const rolloverRead = page.waitForRequest((request) => {
           const url = new URL(request.url())
-          return url.pathname === overviewPath && url.searchParams.get('period') === range
+          return isOverviewSummary(url) && url.searchParams.get('period') === range
         })
         // The rollover must fetch before the first 30-second interval.
         await page.clock.runFor(21_000)
@@ -640,7 +642,7 @@ test.describe('live overview in a hidden tab', () => {
         await expect(page.locator('.overview-initial')).toHaveCount(0)
 
         const failed = page.waitForResponse((response) =>
-          response.status() === 503 && new URL(response.url()).pathname === overviewPath,
+          response.status() === 503 && isOverviewSummary(new URL(response.url())),
         )
         allowRead()
         await failed
@@ -738,13 +740,14 @@ test.describe('live overview in a hidden tab', () => {
       },
     ]
     const reads = [
-      '/api/v1/reporting/overview',
+      overviewPath,
       '/api/v1/reporting/actors',
       '/api/v1/reporting/group-actors',
       '/api/v1/devices/watchdog-overview',
-    ].map((path) => page.waitForResponse((response) =>
-      response.ok() && new URL(response.url()).pathname === path,
-    ))
+    ].map((path) => page.waitForResponse((response) => {
+      const url = new URL(response.url())
+      return response.ok() && (path === overviewPath ? isOverviewSummary(url) : url.pathname === path)
+    }))
     await page.clock.runFor(31_000)
     await Promise.all(reads)
     await expect(supplierCard).toHaveAttribute('data-active', 'false')
@@ -880,7 +883,7 @@ test('a hidden overview switches releases once and keeps its selected range and 
   await hideOverviewTab(page)
 
   const ordinaryDataRead = page.waitForResponse((response) =>
-    response.ok() && new URL(response.url()).pathname === '/api/v1/reporting/overview',
+    response.ok() && isOverviewSummary(new URL(response.url())),
   )
   await pollEntry()
   await ordinaryDataRead

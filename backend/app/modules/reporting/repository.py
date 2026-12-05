@@ -22,8 +22,7 @@ class ReportingRepository:
     def get_event(self, source: str, event_id: str) -> ReportingEvent | None:
         return self.session.get(ReportingEvent, (source, event_id))
 
-    def _update_latest(self, model, key: str, value: str, event: ReportingEvent, *, group: bool = False,
-                       shop_id: str | None = None) -> None:
+    def _update_latest(self, model, key: str, value: str, event: ReportingEvent, *, group: bool = False) -> None:
         insert_fn = sqlite_insert if self.session.get_bind().dialect.name == "sqlite" else pg_insert
         values = {"source": event.source, key: value, "event_id": event.event_id,
                   "state_sequence": event.state_sequence, "occurred_at": event.occurred_at,
@@ -44,30 +43,30 @@ class ReportingRepository:
                    "occurred_at": new.occurred_at, "accepted_at": new.accepted_at}
         if group:
             changes["group_id"] = new.group_id
-        if shop_id is not None:
-            stored_shop = select(ReportingEvent.payload["shopId"].as_string()).where(
-                ReportingEvent.source == current.source, ReportingEvent.event_id == current.event_id,
-            ).correlate(current).scalar_subquery()
-            is_newer = and_(is_newer, stored_shop == shop_id)
-        statement = insert.on_conflict_do_update(
+        self.session.execute(insert.on_conflict_do_update(
             index_elements=[current.source, getattr(current, key)], set_=changes, where=is_newer,
-        )
-        if shop_id is None:
-            self.session.execute(statement)
-            return
-        if self.session.scalar(statement.returning(current.event_id)) is None:
-            # A delayed sequence may be accepted into history, but a batch cannot change shops.
-            bound_shop = self.session.scalar(select(ReportingEvent.payload["shopId"].as_string())
-                .select_from(current).join(ReportingEvent, and_(
-                    ReportingEvent.source == current.source, ReportingEvent.event_id == current.event_id,
-                )).where(current.source == event.source, getattr(current, key) == value))
-            if bound_shop != shop_id:
-                raise ReportingConflict()
+        ))
+
+    def _check_listing_shop(self, event: ReportingEvent) -> None:
+        if self.session.get_bind().dialect.name == "postgresql":
+            # Lock the batch even when it has no row yet. SQLite already serializes writers at the event insert.
+            lock_key = f"reporting-listing:{event.source}:{event.task_id}"
+            self.session.execute(select(func.pg_advisory_xact_lock(func.hashtextextended(lock_key, 0))))
+        current = ReportingWorkCurrent
+        bound = self.session.execute(
+            select(ReportingEvent.payload["shopId"].as_string()).select_from(current)
+            .join(ReportingEvent, and_(
+                ReportingEvent.source == current.source, ReportingEvent.event_id == current.event_id,
+            )).where(current.source == event.source, current.task_id == event.task_id)
+        ).first()
+        if bound is not None and bound[0] != event.payload["shopId"]:
+            raise ReportingConflict()
 
     def update_current_work(self, event: ReportingEvent) -> None:
         if event.event_type == "work.status":
-            shop_id = event.payload["shopId"] if event.payload.get("action") == LISTING_PROGRESS else None
-            self._update_latest(ReportingWorkCurrent, "task_id", event.task_id, event, group=True, shop_id=shop_id)
+            if event.payload.get("action") == LISTING_PROGRESS:
+                self._check_listing_shop(event)
+            self._update_latest(ReportingWorkCurrent, "task_id", event.task_id, event, group=True)
 
     def update_current_actor(self, event: ReportingEvent) -> None:
         if event.event_type == "actor.status":

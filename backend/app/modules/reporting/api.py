@@ -1,6 +1,6 @@
 import re
 from datetime import UTC, date, datetime
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, Query, Response, status
@@ -177,28 +177,19 @@ def get_daily_summary(response: Response,
         total=total, page=page, page_size=page_size)
 
 
-@router.get("/overview", tags=["reporting"], response_model=OverviewRead)
+@router.get("/overview", tags=["reporting"], response_model=OverviewRead | OverviewListingProgressRead)
 def get_overview(response: Response,
                  principal: Annotated[HumanPrincipal, Depends(get_reporting_principal)],
                  service: Annotated[ReportingService, Depends(get_service)],
-                 period: OverviewRange = "today") -> OverviewRead:
+                 period: OverviewRange = "today",
+                 view: Literal["full", "listing-progress"] = "full") -> OverviewRead | OverviewListingProgressRead:
     if principal.api_token_id is not None:
         raise ReportingForbidden()
+    response.headers["Cache-Control"] = "no-store"
+    if view == "listing-progress":
+        return read_listing_progress(service.session)
     _consistent_snapshot_read(service.session)
-    response.headers["Cache-Control"] = "no-store"
     return read_overview(service.session, period)
-
-
-@router.get("/overview/listing-progress", tags=["reporting"], response_model=OverviewListingProgressRead)
-def get_overview_listing_progress(
-    response: Response,
-    principal: Annotated[HumanPrincipal, Depends(get_reporting_principal)],
-    service: Annotated[ReportingService, Depends(get_service)],
-) -> OverviewListingProgressRead:
-    if principal.api_token_id is not None:
-        raise ReportingForbidden()
-    response.headers["Cache-Control"] = "no-store"
-    return read_listing_progress(service.session)
 
 
 @router.get("/group-collections/watermark", tags=["reporting"], response_model=SnapshotWatermark)
