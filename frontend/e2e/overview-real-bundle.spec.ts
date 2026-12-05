@@ -2,7 +2,7 @@ import { expect, test, type Page } from '@playwright/test'
 import { readFile } from 'node:fs/promises'
 import { extname, join } from 'node:path'
 
-import type { ActorReport, OverviewReport } from '../overview/model/contracts'
+import type { ActorReport, ListingProgressSnapshot, OverviewReport } from '../overview/model/contracts'
 
 const built = join(process.cwd(), 'overview', 'dist')
 const mime: Record<string, string> = {
@@ -13,6 +13,9 @@ const mime: Record<string, string> = {
   '.woff2': 'font/woff2',
 }
 const stamp = '2026-12-04T00:05:00+08:00'
+const overviewPath = '/api/v1/reporting/overview'
+const isOverviewSummary = (url: URL) =>
+  url.pathname === overviewPath && url.searchParams.get('view') !== 'listing-progress'
 const operationsGroups = [
   { id: '1', name: '待采集', productCount: 2, snapshotId: 'ops-1' },
   { id: '2', name: '找货源', productCount: 9, snapshotId: 'ops-1' },
@@ -31,6 +34,7 @@ async function stubBuiltSite(
     actorCount?: number
     reportCount?: number
     overview?: (report: OverviewReport) => OverviewReport
+    listingProgress?: () => ListingProgressSnapshot
     actors?: () => ActorReport[]
     groupActors?: () => ActorReport[]
     operationSnapshot?: () => {
@@ -70,7 +74,10 @@ async function stubBuiltSite(
         is_access_administrator: true,
       })
     }
-    if (path === '/api/v1/reporting/overview') {
+    if (path === overviewPath) {
+      if (url.searchParams.get('view') === 'listing-progress' && options.listingProgress) {
+        return json(options.listingProgress())
+      }
       const groups = operationSnapshot()
       const report: OverviewReport = {
         generatedAt: groups.observedAt,
@@ -589,7 +596,6 @@ test.describe('live overview in a hidden tab', () => {
       let unavailable = true
       let allowRead!: () => void
       const waitToRead = new Promise<void>((resolve) => { allowRead = resolve })
-      const overviewPath = '/api/v1/reporting/overview'
       await stubBuiltSite(page, {
         overview: (report) => newDay ? {
           ...report,
@@ -599,7 +605,7 @@ test.describe('live overview in a hidden tab', () => {
           operations: { ...report.operations, candidates: Number(next) },
         } : report,
       })
-      await page.route((url) => url.pathname === overviewPath, async (route) => {
+      await page.route(isOverviewSummary, async (route) => {
         if (newDay) {
           await waitToRead
           if (unavailable) return route.fulfill({ status: 503, json: { message: 'retry' } })
@@ -627,7 +633,7 @@ test.describe('live overview in a hidden tab', () => {
         newDay = true
         const rolloverRead = page.waitForRequest((request) => {
           const url = new URL(request.url())
-          return url.pathname === overviewPath && url.searchParams.get('period') === range
+          return isOverviewSummary(url) && url.searchParams.get('period') === range
         })
         // The rollover must fetch before the first 30-second interval.
         await page.clock.runFor(21_000)
@@ -636,7 +642,7 @@ test.describe('live overview in a hidden tab', () => {
         await expect(page.locator('.overview-initial')).toHaveCount(0)
 
         const failed = page.waitForResponse((response) =>
-          response.status() === 503 && new URL(response.url()).pathname === overviewPath,
+          response.status() === 503 && isOverviewSummary(new URL(response.url())),
         )
         allowRead()
         await failed
@@ -734,13 +740,14 @@ test.describe('live overview in a hidden tab', () => {
       },
     ]
     const reads = [
-      '/api/v1/reporting/overview',
+      overviewPath,
       '/api/v1/reporting/actors',
       '/api/v1/reporting/group-actors',
       '/api/v1/devices/watchdog-overview',
-    ].map((path) => page.waitForResponse((response) =>
-      response.ok() && new URL(response.url()).pathname === path,
-    ))
+    ].map((path) => page.waitForResponse((response) => {
+      const url = new URL(response.url())
+      return response.ok() && (path === overviewPath ? isOverviewSummary(url) : url.pathname === path)
+    }))
     await page.clock.runFor(31_000)
     await Promise.all(reads)
     await expect(supplierCard).toHaveAttribute('data-active', 'false')
@@ -876,7 +883,7 @@ test('a hidden overview switches releases once and keeps its selected range and 
   await hideOverviewTab(page)
 
   const ordinaryDataRead = page.waitForResponse((response) =>
-    response.ok() && new URL(response.url()).pathname === '/api/v1/reporting/overview',
+    response.ok() && isOverviewSummary(new URL(response.url())),
   )
   await pollEntry()
   await ordinaryDataRead
@@ -1279,4 +1286,132 @@ test('AI management keeps its size and fades through long and empty lists', asyn
   await search.fill('没有这个岗位')
   await expect(list.getByText('暂无符合条件的岗位')).toBeVisible()
   expect(await dialog.boundingBox()).toEqual(phone)
+})
+
+test('listing uses real shop names and the shared active-first flow without double-counting progress', async ({ page }) => {
+  const running = {
+    status: 'working' as const,
+    completedCount: 7,
+    totalCount: 12,
+    taskCount: 2,
+    leaseUntil: '2026-12-04T00:06:00+08:00',
+  }
+  const counts = { published: 2, warehouse: 3, draft: 4, pending: 5, failed: 6 }
+  let progress: typeof running | null = running
+  const waiting = { ...running, status: 'waiting' as const, completedCount: 0, taskCount: 1 }
+  await page.clock.install({ time: new Date(stamp) })
+  await stubBuiltSite(page, { overview: (report) => ({
+    ...report,
+    listing: counts,
+    listingShops: [
+      {
+        id: 'jst:20', name: '厨房百货', published: 0, warehouse: 0, draft: 0, pending: 0, failed: 0,
+        progress: waiting,
+      },
+      { id: 'jst:20997548', name: '水物语', ...counts, progress },
+      { id: 'jst:30', published: 0, warehouse: 0, draft: 0, pending: 0, failed: 0 },
+    ],
+  }) })
+  await page.goto('/')
+  const board = page.locator('[data-board=listing]')
+  const track = board.getByLabel('店铺上架结果', { exact: true })
+  const cards = track.locator('.overview-track-card')
+  const water = cards.filter({ hasText: '水物语' })
+  const kitchen = cards.filter({ hasText: '厨房百货' })
+  await expect(board.getByRole('heading', { name: /店铺上架结果.*3 家/ })).toBeVisible()
+  await expect(cards.first()).toContainText('水物语')
+  await expect(water).toHaveAttribute('data-active', 'true')
+  await expect(water).toHaveCSS('animation-name', 'overview-flow')
+  await expect(water).toContainText('7/12')
+  await expect(kitchen).toContainText('等待')
+  await expect(kitchen).toHaveAttribute('data-active', 'false')
+  await expect(board.locator('[data-metric=published] strong')).toHaveText('2')
+  await expect(track.getByText('店铺名称待同步')).toBeVisible()
+  await expect(track).not.toContainText('20997548')
+
+  await page.clock.fastForward(65_000)
+  await expect(water).toHaveAttribute('data-active', 'false')
+  await expect(water).toHaveCSS('animation-name', 'none')
+  await expect(water).toContainText('待确认')
+  await expect(kitchen).toContainText('待确认')
+
+  progress = null
+  await page.clock.fastForward(31_000)
+  await expect(cards.first()).toContainText('厨房百货')
+  await expect(water).not.toContainText('7/12')
+  await water.getByRole('button').click()
+  const detail = page.locator('.n-drawer-content')
+  await expect(detail).toContainText('上架 · 水物语')
+  await expect(detail).toContainText('已上架 2 · 已入仓 3 · 草稿 4 · 待确认 5 · 失败 6')
+})
+
+test('the listing refreshes progress in the background faster than the business totals', async ({ page }) => {
+  const at = (seconds: number) => new Date(Date.parse(stamp) + seconds * 1000).toISOString()
+  const progress = {
+    status: 'working' as const, completedCount: 2, totalCount: 8, taskCount: 1, leaseUntil: at(65),
+  }
+  const counts = { published: 2, warehouse: 0, draft: 0, pending: 0, failed: 0 }
+  const oldShop = { ...counts, id: 'jst:20', name: '厨房百货' }
+  const newShop = { id: 'jst:10', name: '水物语', progress }
+  let overviewReads = 0
+  let progressReads = 0
+  let snapshot: ListingProgressSnapshot = { generatedAt: at(0), shops: [] }
+
+  await page.clock.install({ time: new Date(stamp) })
+  await page.clock.pauseAt(new Date(at(1)))
+  await stubBuiltSite(page, {
+    overview: (report) => {
+      overviewReads += 1
+      return {
+        ...report,
+        generatedAt: at(overviewReads === 1 ? 0 : 30),
+        listing: counts,
+        listingShops: overviewReads === 1 ? [oldShop] : [oldShop, { ...counts, ...newShop, progress: null }],
+      }
+    },
+    listingProgress: () => {
+      progressReads += 1
+      return snapshot
+    },
+  })
+  await page.goto('/')
+  const board = page.locator('[data-board=listing]')
+  const cards = board.locator('.overview-track-card')
+  const water = cards.filter({ hasText: '水物语' })
+  await expect(cards).toHaveCount(1)
+  await expect.poll(() => progressReads).toBe(1)
+  await hideOverviewTab(page)
+  await page.clock.runFor(9_000)
+  expect(progressReads).toBe(1)
+
+  snapshot = { generatedAt: at(10), shops: [newShop] }
+  await page.clock.runFor(1_000)
+  await expect(cards.first()).toContainText('水物语')
+  await expect(water).toContainText('2/8')
+  await expect(water).toHaveAttribute('data-active', 'true')
+
+  snapshot = { generatedAt: at(15), shops: [{ ...newShop, name: '', progress: { ...progress, completedCount: 5 } }] }
+  await page.clock.runFor(4_000)
+  expect(progressReads).toBe(2)
+  await page.clock.runFor(1_000)
+  await expect(water).toContainText('5/8')
+  await expect(board.locator('[data-metric=published] strong')).toHaveText('2')
+  expect(overviewReads).toBe(1)
+
+  snapshot = { generatedAt: at(10), shops: [newShop] }
+  await page.clock.runFor(5_000)
+  await expect.poll(() => progressReads).toBe(4)
+  await expect(water).toContainText('5/8')
+
+  snapshot = { generatedAt: at(25), shops: [{ ...newShop, progress: null }] }
+  await page.clock.runFor(5_000)
+  await expect(water).toHaveAttribute('data-active', 'false')
+  await expect(water).not.toContainText('5/8')
+  await expect(cards.first()).toContainText('厨房百货')
+
+  await page.clock.runFor(5_000)
+  await expect.poll(() => overviewReads).toBe(2)
+  expect(progressReads).toBe(5)
+  await page.clock.runFor(5_000)
+  await expect.poll(() => progressReads).toBe(6)
 })

@@ -5,7 +5,7 @@ import { NIcon, NTag } from 'naive-ui'
 import AppButton from '@/shared/ui/AppButton.vue'
 import { statusAccent } from '../design/theme'
 import type { TrackCard } from '../model/contracts'
-import { displayCount } from '../model/display'
+import { displayCount, displayProgress } from '../model/display'
 
 defineProps<{ card: TrackCard; pinned?: boolean }>()
 const emit = defineEmits<{ detail: [card: TrackCard] }>()
@@ -51,9 +51,12 @@ const emit = defineEmits<{ detail: [card: TrackCard] }>()
             <span
               >已上架 <b>{{ displayCount(card.metrics.published) }}</b></span
             >
-            <span
-              >待确认 <b>{{ displayCount(card.metrics.pending) }}</b></span
-            >
+            <span v-if="card.progress">
+              进度 <b>{{ displayProgress(card.progress) }}</b>
+            </span>
+            <span v-else>
+              待确认 <b>{{ displayCount(card.metrics.pending) }}</b>
+            </span>
           </template>
           <template v-else>{{ card.detail }}</template>
         </span>

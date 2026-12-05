@@ -1,9 +1,9 @@
 import json
 import re
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, TypeAdapter, field_validator, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, TypeAdapter, field_validator, model_validator
 from pydantic.alias_generators import to_camel
 
 
@@ -46,6 +46,26 @@ class GroupSnapshotDetail(Contract):
             raise ValueError("partIndex must be less than partCount")
         if len({g.id for g in self.groups}) != len(self.groups):
             raise ValueError("duplicate group ID in snapshot part")
+        return self
+
+
+LISTING_SOURCE = "listing-tool"
+LISTING_PROGRESS = "listing.progress"
+LISTING_TASK_PREFIX = "listing-batch:"
+ListingShopName = Annotated[str, StringConstraints(strict=True, strip_whitespace=True, max_length=200)]
+
+
+class ListingProgressDetail(Contract):
+    shop_name: ListingShopName | None = None
+    completed_count: int = Field(strict=True, ge=0, le=2147483647)
+    total_count: int = Field(strict=True, ge=0, le=2147483647)
+    state_sequence: int = Field(strict=True, ge=1, le=9223372036854775807)
+    lease_until: AwareDatetime | None = None
+
+    @model_validator(mode="after")
+    def check_counts(self):
+        if self.completed_count > self.total_count:
+            raise ValueError("listing completedCount cannot exceed totalCount")
         return self
 
 
@@ -93,6 +113,20 @@ class EventCreate(Contract):
 
     @model_validator(mode="after")
     def validate_semantics(self):
+        if self.action == LISTING_PROGRESS or (
+            self.source == LISTING_SOURCE and self.task_id and self.task_id.startswith(LISTING_TASK_PREFIX)
+        ):
+            if (self.source != LISTING_SOURCE or self.event_type != "work.status" or self.action != LISTING_PROGRESS
+                    or self.subject.type != "listing_task" or self.subject.id != self.task_id or self.group is not None
+                    or not self.task_id or not re.fullmatch(r"listing-batch:[0-9a-f]{64}", self.task_id)
+                    or not self.shop_id or not re.fullmatch(r"jst:[a-zA-Z0-9_.-]{1,196}", self.shop_id)):
+                raise ValueError("listing.progress requires a listing batch and its actual shopId")
+            progress = ListingProgressDetail.model_validate(self.detail)
+            if self.status == "working":
+                if progress.lease_until is None or not 30 <= (progress.lease_until - self.occurred_at).total_seconds() <= 3600:
+                    raise ValueError("working listing progress requires a 30–3600 second lease")
+            elif "leaseUntil" in self.detail:
+                raise ValueError("only working listing progress carries a lease")
         if self.event_type == "work.status" and not self.task_id:
             raise ValueError("work.status requires taskId")
         if self.event_type == "work.status" and self.status not in {"working", "waiting", "completed", "failed", "paused"}:

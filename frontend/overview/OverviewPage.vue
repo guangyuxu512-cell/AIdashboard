@@ -26,6 +26,7 @@ import {
   useOverviewTheme,
 } from './design/theme'
 import {
+  getListingProgress,
   getOverview,
   readActors,
   readGroupCards,
@@ -34,22 +35,26 @@ import {
 import type {
   Board,
   BoardMetric,
+  ListingProgressSnapshot,
   LoadedGroupSnapshot,
   OverviewPeriod,
   ReportingEvent,
   TrackCard,
 } from './model/contracts'
 import {
+  activeFirst,
   createActorCards,
   createBoards,
   createGroupStates,
   displayClock,
   displayCount,
+  displayProgress,
   displayTime,
   orderedCards,
   overviewBusinessDay,
   periodOptions,
   reportTitle,
+  retainListingShopNames,
   useOverviewPreferences,
 } from './model/display'
 import { useOverviewUpdate } from './model/useOverviewUpdate'
@@ -115,6 +120,20 @@ const overview = useQuery({
   placeholderData: keepPreviousData,
   refetchInterval: interval,
 })
+const listingProgress = useQuery({
+  queryKey: ['overview-listing-progress'] as const,
+  queryFn: async ({ client, queryKey, signal }) => retainListingShopNames(
+    await getListingProgress(signal),
+    client.getQueryData<ListingProgressSnapshot>(queryKey),
+  ),
+  refetchInterval: ({ state }) => {
+    if (state.status === 'error') return interval
+    const inProgress = state.data?.shops.some(({ progress }) =>
+      progress?.status === 'working' || progress?.status === 'waiting',
+    )
+    return inProgress ? 5_000 : 10_000
+  },
+})
 // Refetch the selected range at the Beijing day boundary without replacing its mounted cards.
 watch(
   () => overviewBusinessDay(now.value),
@@ -176,6 +195,8 @@ const boards = computed(() =>
     operationGroups.data.value,
     libraryGroups.data.value,
     createGroupStates(actorQuery.data.value ?? [], now.value),
+    now.value,
+    listingProgress.data.value,
   ).map((board) => ({
     ...board,
     empty:
@@ -198,8 +219,7 @@ const dashboardActors = computed(() => createManagedActors(
   actors.value, aiDirectory.data.value, aiDirectory.isError.value, now.value,
 ))
 const visibleActors = computed(() =>
-  orderedCards(dashboardActors.value, preferences.value.actors)
-    .sort((left, right) => Number(right.active) - Number(left.active)),
+  activeFirst(orderedCards(dashboardActors.value, preferences.value.actors), (card) => card.active),
 )
 const actorCount = computed(
   () => dashboardActors.value.filter((actor) => actor.acceptedAt).length,
@@ -308,7 +328,11 @@ function cardDetails(board: Board, card: TrackCard) {
       ' · 待确认 ' +
       card.metrics.pending +
       ' · 失败 ' +
-      card.metrics.failed
+      card.metrics.failed +
+      (card.progress
+        ? ' · 批次进度 ' + displayProgress(card.progress) + ' · ' +
+          displayCount(card.progress.taskCount) + ' 个批次'
+        : '')
     : card.detail
   showDetails({
     title,

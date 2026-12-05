@@ -1,6 +1,6 @@
 import re
 from datetime import UTC, date, datetime
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, Query, Response, status
@@ -18,7 +18,9 @@ from app.modules.api_tokens.models import ApiToken
 from app.modules.reporting.database import get_reporting_session
 from app.modules.reporting.exceptions import ReportingCursorInvalid, ReportingForbidden, ReportingSnapshotNotFound, ReportingTokenInvalid
 from app.modules.reporting.models import ReportingSourceToken, ReportingSourceTokenAudit
-from app.modules.reporting.overview import OverviewRange, OverviewRead, read_overview
+from app.modules.reporting.overview import (
+    OverviewListingProgressRead, OverviewRange, OverviewRead, read_listing_progress, read_overview,
+)
 from app.modules.reporting.pagination import decode_cursor, encode_cursor
 from app.modules.reporting.schemas import (DailySummary, EventCreate, EventPage, EventRead, GroupCollectionPage,
     GroupCollectionRead, GroupSnapshotPage, GroupSnapshotRead, Receipt, ReceivedSnapshotPart, SnapshotStatus, SnapshotWatermark,
@@ -175,15 +177,18 @@ def get_daily_summary(response: Response,
         total=total, page=page, page_size=page_size)
 
 
-@router.get("/overview", tags=["reporting"], response_model=OverviewRead)
+@router.get("/overview", tags=["reporting"], response_model=OverviewRead | OverviewListingProgressRead)
 def get_overview(response: Response,
                  principal: Annotated[HumanPrincipal, Depends(get_reporting_principal)],
                  service: Annotated[ReportingService, Depends(get_service)],
-                 period: OverviewRange = "today") -> OverviewRead:
+                 period: OverviewRange = "today",
+                 view: Literal["full", "listing-progress"] = "full") -> OverviewRead | OverviewListingProgressRead:
     if principal.api_token_id is not None:
         raise ReportingForbidden()
-    _consistent_snapshot_read(service.session)
     response.headers["Cache-Control"] = "no-store"
+    if view == "listing-progress":
+        return read_listing_progress(service.session)
+    _consistent_snapshot_read(service.session)
     return read_overview(service.session, period)
 
 
