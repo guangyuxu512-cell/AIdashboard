@@ -107,7 +107,8 @@ class WorkstationService:
         if data.inventory is not None:
             record.inventory_available = data.inventory.available
             if data.inventory.available:
-                record.shops = merge_shop_snapshot(data.inventory, record.installation_id, record.shops, now=now)
+                record.shops = merge_shop_snapshot(data.inventory, record.installation_id, record.shops,
+                                                   now=now, workstation_invalid_precedence=True)
                 record.installation_id = data.inventory.installation_id
                 record.last_inventory_at = now
         self.session.commit()
