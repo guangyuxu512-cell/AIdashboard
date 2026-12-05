@@ -107,6 +107,10 @@ watch([show, () => props.selectedId], ([open, id]) => {
     ? enabled.value.find((role) => role.id === id)
     : undefined
 })
+function refreshRoles() {
+  selected.value = undefined
+  emit('refresh')
+}
 function choose(next: typeof tab.value) {
   selected.value = undefined
   tab.value = next
@@ -168,6 +172,7 @@ function choose(next: typeof tab.value) {
         :role="selected"
         :available="ready"
         @refresh="emit('refresh')"
+        @refresh-roles="refreshRoles"
       />
     </template>
 

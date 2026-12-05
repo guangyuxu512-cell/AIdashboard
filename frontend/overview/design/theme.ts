@@ -169,6 +169,18 @@ export function applyOverviewPalette(palette: Palette): void {
 export function overviewThemeOverrides(palette: Palette): GlobalThemeOverrides {
   const { blue, cyan, emerald, amber, coral } = palette.accents
   const [primary, hover, pressed] = palette.primary
+  const statusSurfaces = {
+    color: palette.panel,
+    border: '1px solid ' + palette.border,
+    colorInfo: cyan[1],
+    borderInfo: '1px solid ' + cyan[2],
+    colorSuccess: emerald[1],
+    borderSuccess: '1px solid ' + emerald[2],
+    colorWarning: amber[1],
+    borderWarning: '1px solid ' + amber[2],
+    colorError: coral[1],
+    borderError: '1px solid ' + coral[2],
+  }
   return {
     common: {
       primaryColor: primary,
@@ -194,30 +206,28 @@ export function overviewThemeOverrides(palette: Palette): GlobalThemeOverrides {
       fontFamilyMono: 'var(--overview-font-mono)',
     },
     Tag: {
-      color: palette.panel,
+      ...statusSurfaces,
       colorBordered: palette.panel,
       textColor: palette.secondary,
-      border: '1px solid ' + palette.border,
       colorPrimary: blue[1],
       colorBorderedPrimary: blue[1],
       textColorPrimary: blue[0],
       borderPrimary: '1px solid ' + blue[2],
-      colorInfo: cyan[1],
       colorBorderedInfo: cyan[1],
       textColorInfo: cyan[0],
-      borderInfo: '1px solid ' + cyan[2],
-      colorSuccess: emerald[1],
       colorBorderedSuccess: emerald[1],
       textColorSuccess: emerald[0],
-      borderSuccess: '1px solid ' + emerald[2],
-      colorWarning: amber[1],
       colorBorderedWarning: amber[1],
       textColorWarning: amber[0],
-      borderWarning: '1px solid ' + amber[2],
-      colorError: coral[1],
       colorBorderedError: coral[1],
       textColorError: coral[0],
-      borderError: '1px solid ' + coral[2],
+    },
+    Alert: {
+      ...statusSurfaces,
+      iconColorInfo: cyan[0],
+      iconColorSuccess: emerald[0],
+      iconColorWarning: amber[0],
+      iconColorError: coral[0],
     },
     Tooltip: { color: palette.tile, textColor: palette.text },
   }

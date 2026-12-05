@@ -164,6 +164,7 @@ async function refresh() {
     :glyph="Monitor"
     tone="emerald"
     :scale="scale"
+    fixed-height
   >
     <template #actions>
       <StatusTag :label="summary.online + ' 设备守护在线'" tone="success" />

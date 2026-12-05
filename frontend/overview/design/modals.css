@@ -13,7 +13,7 @@
 }
 
 .overview-modal--fixed {
-  height: var(--overview-ai-modal-height);
+  height: var(--overview-modal-height);
 }
 
 .overview-modal > .n-card-header {

@@ -1080,6 +1080,18 @@ test('device details preserve the reference modal proportions and read real stat
   await expect(valid).toHaveCSS('background-color', 'rgb(19, 40, 32)')
   await expect(dialog.locator('.overview-health-device')).toHaveCount(1)
   await expect.poll(async () => (await dialog.boundingBox())?.width).toBeCloseTo(1080, 0)
+  await expect.poll(async () => (await dialog.boundingBox())?.height).toBeCloseTo(840, 0)
+  const expanded = await dialog.boundingBox()
+  const collapse = dialog.getByRole('button', { name: '自动化2号', exact: true })
+  await collapse.click()
+  await expect(accountList).toHaveCount(0)
+  expect(await dialog.boundingBox()).toEqual(expanded)
+  await dialog.getByRole('textbox', { name: '搜索设备、软件或账号' }).fill('无匹配设备')
+  await expect(dialog.getByText('暂无符合条件的设备')).toBeVisible()
+  expect(await dialog.boundingBox()).toEqual(expanded)
+  await dialog.getByRole('textbox', { name: '搜索设备、软件或账号' }).clear()
+  await collapse.click()
+  await expect(accountList).toBeVisible()
   const oldLayout = await page.locator('.overview-control-bar').boundingBox()
   await dialog.screenshot({ path: testInfo.outputPath('control-details.png') })
   await dialog.getByRole('switch', { name: '仅看异常' }).click()
@@ -1118,6 +1130,8 @@ test('registered AI roles keep distinct identities, they open the actual convers
   let responseState = 'running'
   let actualRev = role.revision
   let messageSent = false
+  let historyConflict = true
+  let directoryReads = 0
   let submissions = 0
   await page.clock.setFixedTime(new Date(stamp))
   await stubBuiltSite(page, { actors: () => [{
@@ -1130,12 +1144,16 @@ test('registered AI roles keep distinct identities, they open the actual convers
   }] })
   await page.route('**/api/v1/ai-management/roles**', async (route) => {
     const url = new URL(route.request().url())
-    if (url.pathname === base) return route.fulfill({ json: { connected: true, roles: [
-      { ...role, revision: actualRev, work: { ...role.work, state: responseState } },
-      { ...role, id: 'ai-' + '2'.repeat(32), name: '未启用岗位', description: '尚未配置', window: 8, work: null, enabled: false },
-    ] } })
+    if (url.pathname === base) {
+      directoryReads++
+      return route.fulfill({ json: { connected: true, roles: [
+        { ...role, revision: actualRev, work: { ...role.work, state: responseState } },
+        { ...role, id: 'ai-' + '2'.repeat(32), name: '未启用岗位', description: '尚未配置', window: 8, work: null, enabled: false },
+      ] } })
+    }
     if (url.pathname === base + '/7/history') {
       expect(url.searchParams.get('revision')).toBe(role.revision)
+      if (historyConflict) return route.fulfill({ status: 409, json: { detail: 'account_changed' } })
       return route.fulfill({ json: {
         messages: [{ seq: 1, role: 'assistant', text: '上一条真实记录', time: Date.parse(stamp) },
           ...(messageSent && responseState === 'completed' ? [{ seq: 2, role: 'assistant', text: '已收到测试消息' }] : [])],
@@ -1179,6 +1197,16 @@ test('registered AI roles keep distinct identities, they open the actual convers
   await expect(dialog.locator('.overview-roster').filter({ hasText: '未启用岗位' }).getByText('#8', { exact: true })).toBeVisible()
   await page.keyboard.press('Escape')
   await rail.getByRole('button', { name: '与选品 AI对话' }).click()
+  await expect(dialog.getByText('岗位绑定已变更，请返回并刷新')).toBeVisible()
+  await expect(dialog.getByRole('textbox', { name: '给 AI 的消息' })).toBeDisabled()
+  await expect(dialog.locator('.n-alert').filter({ hasText: '岗位绑定已变更，请返回并刷新' })).toHaveCSS('background-color', 'rgb(42, 30, 17)')
+  const priorReads = directoryReads
+  historyConflict = false
+  await dialog.getByRole('button', { name: '返回并刷新岗位' }).click()
+  await expect.poll(() => directoryReads).toBeGreaterThan(priorReads)
+  expect(submissions).toBe(0)
+  const selectedRow = dialog.locator('.overview-roster').filter({ hasText: '选品 AI' })
+  await selectedRow.getByRole('button', { name: '对话', exact: true }).click()
   await expect(dialog.getByText('上一条真实记录')).toBeVisible()
   await dialog.getByRole('textbox', { name: '给 AI 的消息' }).fill('测试对话')
   await dialog.getByRole('button', { name: '发送', exact: true }).click()
