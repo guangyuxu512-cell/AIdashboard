@@ -980,11 +980,39 @@ test('a refused session guard prevents automatic navigation', async ({ page }) =
   await expect(page.locator('[data-metric=candidates] strong')).toHaveText('5')
 })
 
+test('all four reference palettes reach the dashboard and teleported dialogs', async ({ page }) => {
+  await stubBuiltSite(page)
+  await page.goto('/')
+  const shell = page.locator('.overview-shell')
+  const themes = [
+    { label: '炭黑哑光', canvas: '11, 11, 13', panel: '19, 19, 22', primary: '78, 127, 232', success: '35, 165, 107', successBg: '19, 40, 32' },
+    { label: '极简纸白', canvas: '243, 244, 246', panel: '255, 255, 255', primary: '47, 100, 216', success: '27, 138, 90', successBg: '234, 247, 241' },
+    { label: '松烟墨绿', canvas: '11, 16, 14', panel: '18, 25, 22', primary: '35, 165, 107', success: '35, 165, 107', successBg: '20, 43, 34' },
+    { label: '黑金陶土', canvas: '16, 14, 12', panel: '24, 20, 17', primary: '220, 139, 44', success: '35, 165, 107', successBg: '22, 41, 34' },
+  ]
+  for (const theme of themes) {
+    await page.getByRole('button', { name: theme.label, exact: true }).click()
+    await expect(shell).toHaveCSS('background-color', 'rgb(' + theme.canvas + ')')
+    await expect(shell.locator('.overview-business').first()).toHaveCSS('background-color', 'rgb(' + theme.panel + ')')
+    await page.getByRole('button', { name: 'AI 管理', exact: true }).click()
+    const modal = page.locator('.overview-modal--fixed')
+    await modal.getByRole('textbox', { name: '搜索 AI 岗位' }).focus()
+    await expect(modal).toHaveCSS('background-color', 'rgb(' + theme.panel + ')')
+    await expect(modal.getByRole('button', { name: 'AI 调度', exact: true })).toHaveCSS('background-color', 'rgb(' + theme.primary + ')')
+    const enabled = modal.locator('.overview-modal__actions .n-tag')
+    await expect(enabled).toHaveCSS('color', 'rgb(' + theme.success + ')')
+    await expect(enabled).toHaveCSS('background-color', 'rgb(' + theme.successBg + ')')
+    await page.keyboard.press('Escape')
+    await expect(modal).toBeHidden()
+  }
+})
+
 test('device details preserve the reference modal proportions and read real status contracts', async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1755, height: 906 })
   await page.clock.setFixedTime(new Date(stamp))
   await stubBuiltSite(page)
   let reads = 0
+  const longShopName = '陶瓷家居收纳厨房用品官方旗舰店（跨区测试）'
   await page.route('**/api/v1/devices/watchdog-overview', (route) => route.fulfill({
     json: [{
       device_enabled: true, device_id: 'd-1', device_name: '自动化2号',
@@ -1002,6 +1030,14 @@ test('device details preserve the reference modal proportions and read real stat
         local_shop_id: 'shop-1', platform_shop_id: 'P-1', shop_name: '水物语',
         platform: 'douyin', session_status: 'unknown', status_observed_at: stamp,
         compass_session_status: 'valid', compass_status_observed_at: stamp,
+      }, {
+        local_shop_id: 'shop-2', platform_shop_id: 'P-2', shop_name: longShopName,
+        platform: 'douyin', session_status: 'valid', status_observed_at: stamp,
+        compass_session_status: 'valid', compass_status_observed_at: stamp,
+      }, {
+        local_shop_id: 'shop-3', platform_shop_id: 'P-3', shop_name: '短',
+        platform: 'douyin', session_status: 'unknown', status_observed_at: null,
+        compass_session_status: 'unknown', compass_status_observed_at: null,
       }],
     }] })
   })
@@ -1023,8 +1059,25 @@ test('device details preserve the reference modal proportions and read real stat
   const dialog = page.locator('.overview-modal')
   await expect(dialog).toBeVisible()
   await expect(dialog.getByText('会话 待复验')).toBeVisible()
-  await expect(dialog.getByText('罗盘 有效')).toBeVisible()
+  await expect(dialog.getByText('罗盘 有效').first()).toBeVisible()
   await expect(dialog.getByText('1688 测试账号')).toBeVisible()
+  const accountList = dialog.locator('.overview-health-list--accounts')
+  const shopLabels = accountList.getByText('抖店', { exact: true }).locator('..')
+  await expect(shopLabels).toHaveCount(3)
+  const expectFixedPlatformColumn = async () => {
+    const positions = await shopLabels.evaluateAll((labels) => labels.map((label) => label.getBoundingClientRect().left))
+    for (const left of positions) expect(left).toBeCloseTo(positions[0], 2)
+  }
+  await expectFixedPlatformColumn()
+  const longNameCell = accountList.getByText(longShopName, { exact: true })
+  await expect(longNameCell).toHaveAttribute('title', longShopName)
+  await expect(longNameCell).toHaveCSS('text-overflow', 'ellipsis')
+  expect(await longNameCell.evaluate((cell) => cell.scrollWidth > cell.clientWidth)).toBe(true)
+  await expect(shopLabels.first()).toHaveCSS('color', 'rgb(78, 127, 232)')
+  await expect(shopLabels.first()).toHaveCSS('background-color', 'rgb(22, 32, 53)')
+  await expect(shopLabels.first().locator('.n-tag__border')).toHaveCSS('border-color', 'rgb(37, 54, 89)')
+  const valid = accountList.getByText('会话 有效', { exact: true }).first().locator('..')
+  await expect(valid).toHaveCSS('background-color', 'rgb(19, 40, 32)')
   await expect(dialog.locator('.overview-health-device')).toHaveCount(1)
   await expect.poll(async () => (await dialog.boundingBox())?.width).toBeCloseTo(1080, 0)
   const oldLayout = await page.locator('.overview-control-bar').boundingBox()
@@ -1044,6 +1097,12 @@ test('device details preserve the reference modal proportions and read real stat
   await expect.poll(async () => (await dialog.boundingBox())?.width).toBeCloseTo(864, 0)
   await page.setViewportSize({ width: 375, height: 740 })
   await expect.poll(async () => (await dialog.boundingBox())?.width ?? Infinity).toBeLessThanOrEqual(361)
+  await dialog.getByRole('switch', { name: '仅看异常' }).click()
+  await dialog.getByRole('textbox', { name: '搜索设备、软件或账号' }).clear()
+  await expect(shopLabels).toHaveCount(3)
+  await expectFixedPlatformColumn()
+  await expect(accountList.locator('.overview-health-line').first()).toHaveCSS('grid-template-columns', /^(\d+(\.\d+)?)px$/)
+  expect(await accountList.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
   await page.keyboard.press('Escape')
   await expect(dialog).toBeHidden()
 })
@@ -1103,10 +1162,21 @@ test('registered AI roles keep distinct identities, they open the actual convers
   const dialog = page.locator('.overview-modal')
   await expect(dialog.getByText('创建选品策略')).toBeVisible()
   await expect(dialog.getByText('未启用岗位')).toBeVisible()
+  await expect(dialog.getByText('#7', { exact: true })).toHaveCount(0)
+  await expect(dialog.getByText('#8', { exact: true })).toHaveCount(0)
+  await dialog.getByText('选品 AI', { exact: true }).hover()
+  await expect(page.getByText('选品 AI · 比特窗口 #7', { exact: true })).toBeVisible()
+  await dialog.getByRole('button', { name: 'AI 调度', exact: true }).hover()
+  await expect(page.getByText('选品 AI · 比特窗口 #7', { exact: true })).toBeHidden()
   await expect(dialog).not.toContainText(/muse/i)
   await dialog.screenshot({ path: testInfo.outputPath('ai-management.png') })
   await dialog.getByRole('button', { name: 'AI 账号' }).click()
   await expect(dialog.getByText(role.id)).toBeVisible()
+  await expect(dialog.getByText('#7', { exact: true })).toHaveCount(0)
+  await dialog.getByRole('button', { name: '比特窗口', exact: true }).click()
+  const roleRow = dialog.locator('.overview-roster').filter({ hasText: '选品 AI' })
+  await expect(roleRow.getByText('#7', { exact: true })).toBeVisible()
+  await expect(dialog.locator('.overview-roster').filter({ hasText: '未启用岗位' }).getByText('#8', { exact: true })).toBeVisible()
   await page.keyboard.press('Escape')
   await rail.getByRole('button', { name: '与选品 AI对话' }).click()
   await expect(dialog.getByText('上一条真实记录')).toBeVisible()

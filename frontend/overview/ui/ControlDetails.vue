@@ -271,6 +271,7 @@ async function refresh() {
             title="店铺与平台会话"
             count-label="个账号"
             empty="暂无匹配账号"
+            accounts
           />
         </div>
       </article>
