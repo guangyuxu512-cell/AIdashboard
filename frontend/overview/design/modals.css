@@ -12,13 +12,20 @@
   font-family: var(--overview-font-sans);
 }
 
+.overview-modal--fixed {
+  height: var(--overview-ai-modal-height);
+}
+
 .overview-modal > .n-card-header {
   flex: 0 0 auto;
 }
 
-.overview-modal > .n-card__content-scrollbar {
+.overview-modal > .n-card-content {
+  display: flex;
   flex: 1 1 auto;
+  flex-direction: column;
   min-height: 0;
+  overflow: hidden;
 }
 
 .overview-modal p {
@@ -79,6 +86,7 @@
 }
 
 .overview-modal__toolbar {
+  flex: none;
   padding-block-end: var(--space-3);
   margin-block-end: var(--space-4);
   border-block-end: 1px solid var(--border-default);
@@ -106,13 +114,20 @@
   font-size: var(--overview-text-small);
 }
 
+.overview-modal__viewport,
+.overview-conversation__history {
+  --app-scroll-fade: var(--overview-vertical-fade);
+  flex: 1 1 auto;
+  overscroll-behavior-y: contain;
+}
+
+.overview-modal:not(.overview-modal--fixed) .overview-modal__viewport {
+  max-height: calc(68dvh / var(--overview-modal-effective-scale));
+}
+
 .overview-modal__stack {
   display: grid;
   gap: var(--space-3);
-  max-height: calc(68dvh / var(--overview-modal-effective-scale));
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  scrollbar-width: thin;
 }
 
 .overview-health-stack {
@@ -128,6 +143,7 @@
 }
 
 .overview-modal__notice {
+  flex: none;
   margin-block-end: var(--space-3);
 }
 
@@ -209,10 +225,9 @@
 
 .overview-roster {
   display: grid;
-  grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) minmax(
-      0,
-      1.4fr
-    ) minmax(0, 0.7fr) auto;
+  grid-template-columns:
+    minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 1.4fr)
+    minmax(0, 0.7fr) auto;
   align-items: center;
   gap: var(--space-3);
   padding: var(--space-3) var(--space-4);
@@ -245,24 +260,14 @@
 
 .overview-conversation {
   display: flex;
+  flex: 1 1 auto;
   flex-direction: column;
   gap: var(--space-2);
   min-height: 0;
-  max-height: min(
-    var(--overview-conversation-height),
-    calc(62dvh / var(--overview-modal-effective-scale))
-  );
 }
 
 .overview-conversation__toolbar {
   margin: 0;
-}
-
-.overview-conversation__history {
-  min-height: var(--overview-modal-history-min);
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  scrollbar-width: thin;
 }
 
 .overview-conversation__list {
@@ -309,6 +314,7 @@
 
 .overview-conversation__compose {
   display: flex;
+  flex: none;
   align-items: center;
   gap: var(--space-2);
   padding-block-start: var(--space-2);

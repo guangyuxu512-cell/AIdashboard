@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { Bot, FileText } from '@lucide/vue'
-import { useResizeObserver, useScroll } from '@vueuse/core'
+
 import { NProgress, NTag, NTimeline, NTimelineItem } from 'naive-ui'
-import { ref, watch } from 'vue'
 
 import AppButton from '@/shared/ui/AppButton.vue'
+import AppFadeScroll from '@/shared/ui/AppFadeScroll.vue'
 import { statusAccent, type OverviewAccent } from '../design/theme'
 import { roleVisual } from '../design/role-visual'
 import type { ReportingEvent } from '../model/contracts'
@@ -16,20 +16,17 @@ import {
 } from '../model/display'
 import OverviewIcon from './OverviewIcon.vue'
 
-const props = defineProps<{
+defineProps<{
   actors: ActorCard[]
   events: ReportingEvent[]
   actorCount: number
   refreshSeconds: number
   canManage: boolean
 }>()
-const emit = defineEmits<{ event: [item: ReportingEvent]; manage: [roleId?: string] }>()
-const roleViewport = ref<HTMLElement | null>(null)
-const { arrivedState, measure } = useScroll(roleViewport, {
-  offset: { top: 2, bottom: 2 },
-})
-useResizeObserver(roleViewport, () => measure())
-watch(() => props.actors.length, measure, { flush: 'post' })
+const emit = defineEmits<{
+  event: [item: ReportingEvent]
+  manage: [roleId?: string]
+}>()
 
 function reportAccent(event: ReportingEvent): OverviewAccent {
   if (event.status === 'failed') return 'amber'
@@ -48,17 +45,19 @@ function reportAccent(event: ReportingEvent): OverviewAccent {
       </div>
       <div class="overview-actions">
         <span class="overview-muted">{{ actorCount }} 个已上报</span>
-        <AppButton v-if="canManage" tone="text" size="small" @click="emit('manage')">AI 管理</AppButton>
+        <AppButton
+          v-if="canManage"
+          tone="text"
+          size="small"
+          @click="emit('manage')"
+          >AI 管理</AppButton
+        >
       </div>
     </div>
-    <div
-      ref="roleViewport"
+    <AppFadeScroll
       class="overview-role-list"
-      role="region"
-      aria-label="AI 岗位"
-      :data-fade-top="!arrivedState.top"
-      :data-fade-bottom="!arrivedState.bottom"
-      :tabindex="!arrivedState.top || !arrivedState.bottom ? 0 : undefined"
+      content-class="overview-role-list__cards"
+      label="AI 岗位"
     >
       <article
         v-for="actor in actors"
@@ -122,7 +121,7 @@ function reportAccent(event: ReportingEvent): OverviewAccent {
         </div>
       </article>
       <p v-if="!actors.length" class="overview-muted">当前未选择岗位卡片</p>
-    </div>
+    </AppFadeScroll>
     <div class="overview-reports">
       <div class="overview-panel-heading">
         <div class="overview-heading-title">
@@ -131,7 +130,7 @@ function reportAccent(event: ReportingEvent): OverviewAccent {
         </div>
         <span class="overview-muted">按收件时间</span>
       </div>
-      <div class="overview-timeline">
+      <AppFadeScroll class="overview-timeline" label="汇报列表">
         <NTimeline v-if="events.length">
           <NTimelineItem
             v-for="event in events"
@@ -155,7 +154,7 @@ function reportAccent(event: ReportingEvent): OverviewAccent {
           </NTimelineItem>
         </NTimeline>
         <p v-else class="overview-muted">所选时段暂无结果回传</p>
-      </div>
+      </AppFadeScroll>
     </div>
     <footer class="overview-ai-foot overview-mono">
       每 {{ refreshSeconds }} 秒刷新

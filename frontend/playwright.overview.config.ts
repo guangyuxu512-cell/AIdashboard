@@ -8,7 +8,10 @@ export default defineConfig({
   use: {
     baseURL: 'https://overview.test',
     viewport: { width: 1920, height: 1080 },
-    launchOptions: { executablePath: process.env.OVERVIEW_TEST_CHROME },
+    launchOptions: {
+      executablePath: process.env.OVERVIEW_TEST_CHROME,
+      ignoreDefaultArgs: ['--hide-scrollbars'],
+    },
     trace: 'retain-on-failure',
   },
 })

@@ -4,6 +4,7 @@ import { NAlert, NButton, NInput } from 'naive-ui'
 import { computed, nextTick, ref, watch } from 'vue'
 
 import { ApiError } from '@/shared/api'
+import AppFadeScroll from '@/shared/ui/AppFadeScroll.vue'
 import {
   aiErrorText,
   aiStates,
@@ -20,7 +21,7 @@ const emit = defineEmits<{ refresh: [] }>()
 const draft = ref('')
 const pending = ref<{ id: string; status: AiWorkState }>()
 const attempted = ref<{ text: string; id: string }>()
-const historyPane = ref<HTMLElement>()
+const historyArea = ref<InstanceType<typeof AppFadeScroll>>()
 const messageWarning = ref('')
 const roleKey = [props.role.id, props.role.revision] as const
 const history = useInfiniteQuery({
@@ -84,18 +85,20 @@ const status = computed(
       : pending.value.status),
 )
 const waiting = computed(() => !!pending.value || mutation.isPending.value)
+function scrollToLatest() {
+  const viewport = historyArea.value?.viewport
+  if (viewport) viewport.scrollTop = viewport.scrollHeight
+}
 async function refreshHistory() {
   await history.refetch()
   await nextTick()
-  if (historyPane.value)
-    historyPane.value.scrollTop = historyPane.value.scrollHeight
+  scrollToLatest()
 }
 watch(
   () => messages.value.at(-1)?.seq,
   async () => {
     await nextTick()
-    if (historyPane.value)
-      historyPane.value.scrollTop = historyPane.value.scrollHeight
+    scrollToLatest()
   },
 )
 watch(status, (value) => {
@@ -158,12 +161,12 @@ function send() {
     >
       {{ aiErrorText(history.error.value, '对话记录暂不可读') }}
     </NAlert>
-    <div ref="historyPane" class="overview-conversation__history">
-      <ol
-        v-if="messages.length"
-        class="overview-conversation__list"
-        aria-label="对话记录"
-      >
+    <AppFadeScroll
+      ref="historyArea"
+      class="overview-conversation__history"
+      label="对话记录"
+    >
+      <ol v-if="messages.length" class="overview-conversation__list">
         <li
           v-for="message in messages"
           :key="message.seq"
@@ -183,7 +186,7 @@ function send() {
       <p v-else-if="!history.isError.value" class="overview-modal__empty">
         {{ history.isPending.value ? '读取对话中' : '暂无对话记录' }}
       </p>
-    </div>
+    </AppFadeScroll>
     <NAlert
       v-if="messageWarning || messageState.isError.value"
       type="warning"
