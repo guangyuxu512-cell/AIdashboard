@@ -41,7 +41,9 @@
   --overview-modal-icon: 28px;
   --overview-text-body: 14px;
   --overview-modal-health-row: 34px;
-  --overview-ai-modal-height: 840px;
+  --overview-health-account-identity: 136px;
+  --overview-health-platform: 36px;
+  --overview-modal-height: 840px;
 }
 
 .overview-shell,

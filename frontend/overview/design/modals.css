@@ -13,7 +13,7 @@
 }
 
 .overview-modal--fixed {
-  height: var(--overview-ai-modal-height);
+  height: var(--overview-modal-height);
 }
 
 .overview-modal > .n-card-header {
@@ -211,6 +211,40 @@
   border-color: var(--overview-amber-border);
 }
 
+.overview-health-list--accounts {
+  container-type: inline-size;
+}
+
+.overview-health-list--accounts .overview-health-line {
+  display: grid;
+  grid-template-columns: minmax(0, var(--overview-health-account-identity)) minmax(0, 1fr);
+}
+
+.overview-health-list--accounts .overview-health-line__name {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--overview-health-platform);
+  width: min(100%, var(--overview-health-account-identity));
+}
+
+.overview-health-line__platform.n-tag {
+  justify-content: center;
+  font-weight: 600;
+}
+
+.overview-health-list--accounts .overview-health-line__status {
+  justify-content: flex-end;
+}
+
+@container (max-width: 365px) {
+  .overview-health-list--accounts .overview-health-line {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .overview-health-list--accounts .overview-health-line__status {
+    justify-content: flex-start;
+  }
+}
+
 .overview-health-line__name strong,
 .overview-roster__copy > * {
   max-width: 100%;
@@ -225,9 +259,7 @@
 
 .overview-roster {
   display: grid;
-  grid-template-columns:
-    minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 1.4fr)
-    minmax(0, 0.7fr) auto;
+  grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 1.4fr) auto;
   align-items: center;
   gap: var(--space-3);
   padding: var(--space-3) var(--space-4);
@@ -235,7 +267,7 @@
 }
 
 .overview-roster[data-tab='accounts'] {
-  grid-template-columns: minmax(0, 1.4fr) minmax(0, 2fr) minmax(0, 0.7fr) auto;
+  grid-template-columns: minmax(0, 1.4fr) minmax(0, 2fr) auto;
 }
 
 .overview-roster[data-tab='windows'] {
@@ -256,6 +288,10 @@
 }
 .overview-roster__id {
   user-select: all;
+}
+
+.overview-roster__window-hint {
+  cursor: help;
 }
 
 .overview-conversation {

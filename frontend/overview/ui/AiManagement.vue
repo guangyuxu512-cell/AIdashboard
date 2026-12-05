@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { Bot } from '@lucide/vue'
 import { useClipboard } from '@vueuse/core'
-import { NAlert, NButton, NButtonGroup, NInput, useMessage } from 'naive-ui'
+import { NAlert, NButton, NButtonGroup, NInput, NTooltip, useMessage } from 'naive-ui'
 import { computed, ref, watch } from 'vue'
 
 import StatusTag from '@/shared/components/StatusTag.vue'
@@ -107,6 +107,10 @@ watch([show, () => props.selectedId], ([open, id]) => {
     ? enabled.value.find((role) => role.id === id)
     : undefined
 })
+function refreshRoles() {
+  selected.value = undefined
+  emit('refresh')
+}
 function choose(next: typeof tab.value) {
   selected.value = undefined
   tab.value = next
@@ -168,6 +172,7 @@ function choose(next: typeof tab.value) {
         :role="selected"
         :available="ready"
         @refresh="emit('refresh')"
+        @refresh-roles="refreshRoles"
       />
     </template>
 
@@ -239,7 +244,15 @@ function choose(next: typeof tab.value) {
           <div class="overview-modal__inline">
             <OverviewIcon v-bind="roleVisual({ name: roleName(role) })" boxed />
             <div class="overview-roster__copy">
-              <strong :title="roleName(role)">{{ roleName(role) }}</strong>
+              <NTooltip :disabled="tab === 'windows'" trigger="hover">
+                <template #trigger>
+                  <strong
+                    :title="tab === 'windows' ? roleName(role) : undefined"
+                    :class="{ 'overview-roster__window-hint': tab !== 'windows' }"
+                  >{{ roleName(role) }}</strong>
+                </template>
+                {{ roleName(role) }} · 比特窗口 #{{ role.window }}
+              </NTooltip>
               <p
                 v-if="role.accountName && role.accountName !== roleName(role)"
                 class="overview-muted"
@@ -265,10 +278,6 @@ function choose(next: typeof tab.value) {
           </div>
           <div v-else class="overview-roster__copy">
             <span class="overview-muted">窗口</span>
-            <span class="overview-mono">#{{ role.window }}</span>
-          </div>
-          <div v-if="tab !== 'windows'" class="overview-roster__copy">
-            <span class="overview-muted">比特窗口</span>
             <span class="overview-mono">#{{ role.window }}</span>
           </div>
           <div class="overview-modal__inline overview-roster__end">

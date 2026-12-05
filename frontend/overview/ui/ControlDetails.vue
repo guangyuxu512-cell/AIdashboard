@@ -164,6 +164,7 @@ async function refresh() {
     :glyph="Monitor"
     tone="emerald"
     :scale="scale"
+    fixed-height
   >
     <template #actions>
       <StatusTag :label="summary.online + ' 设备守护在线'" tone="success" />
@@ -271,6 +272,7 @@ async function refresh() {
             title="店铺与平台会话"
             count-label="个账号"
             empty="暂无匹配账号"
+            accounts
           />
         </div>
       </article>
