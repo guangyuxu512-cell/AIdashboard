@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.modules.reporting.models import ReportingActorCurrent, ReportingEvent, ReportingGroupActorCurrent, ReportingSourceToken, ReportingWorkCurrent
 from app.modules.reporting.exceptions import ReportingConflict
+from app.modules.reporting.schemas import LISTING_PROGRESS
 from app.modules.reporting.snapshot_models import GroupSnapshot, GroupSnapshotCurrent, GroupSnapshotEntry, GroupSnapshotPart
 
 
@@ -46,8 +47,25 @@ class ReportingRepository:
             index_elements=[current.source, getattr(current, key)], set_=changes, where=is_newer,
         ))
 
+    def _check_listing_shop(self, event: ReportingEvent) -> None:
+        if self.session.get_bind().dialect.name == "postgresql":
+            # Lock the batch even when it has no row yet. SQLite already serializes writers at the event insert.
+            lock_key = f"reporting-listing:{event.source}:{event.task_id}"
+            self.session.execute(select(func.pg_advisory_xact_lock(func.hashtextextended(lock_key, 0))))
+        current = ReportingWorkCurrent
+        bound = self.session.execute(
+            select(ReportingEvent.payload["shopId"].as_string()).select_from(current)
+            .join(ReportingEvent, and_(
+                ReportingEvent.source == current.source, ReportingEvent.event_id == current.event_id,
+            )).where(current.source == event.source, current.task_id == event.task_id)
+        ).first()
+        if bound is not None and bound[0] != event.payload["shopId"]:
+            raise ReportingConflict()
+
     def update_current_work(self, event: ReportingEvent) -> None:
         if event.event_type == "work.status":
+            if event.payload.get("action") == LISTING_PROGRESS:
+                self._check_listing_shop(event)
             self._update_latest(ReportingWorkCurrent, "task_id", event.task_id, event, group=True)
 
     def update_current_actor(self, event: ReportingEvent) -> None:

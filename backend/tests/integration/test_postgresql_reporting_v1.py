@@ -4,13 +4,13 @@ from datetime import UTC, datetime
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import create_engine, func, make_url, select, text
+from sqlalchemy import create_engine, event as sqlalchemy_event, func, make_url, select, text
 from sqlalchemy.orm import sessionmaker
 
 from app.core.config import get_settings
 from app.modules.reporting.models import ReportingEvent, ReportingSourceToken
 from app.modules.reporting.exceptions import ReportingConflict
-from app.modules.reporting.overview import read_overview
+from app.modules.reporting.overview import read_listing_progress, read_overview
 from app.modules.reporting.schemas import EventCreate
 from app.modules.reporting.service import ReportingService
 
@@ -114,3 +114,98 @@ def test_overview_reads_large_reporting_history_with_product_deduplication(store
         assert today.operations == {"candidates": 30000, "collected": 0, "sourced": 0, "transferred": 0}
         assert week.operations == {"candidates": 50000, "collected": 0, "sourced": 0, "transferred": 0}
         assert len(today.recent) == len(week.recent) == 16
+
+def test_listing_batch_concurrent_sequences_cannot_mix_shops(store):
+    factory, _, token = store
+    with factory.begin() as session:
+        session.add(ReportingSourceToken(source="listing-tool", token_id=token))
+    task = "listing-batch:" + uuid4().hex + uuid4().hex
+    other_task = "listing-batch:" + uuid4().hex + uuid4().hex
+    first_reports_task = "listing-batch:" + uuid4().hex + uuid4().hex
+
+    def progress(seq, shop_id, status="working", batch=task):
+        detail = {"shopName": "模拟店铺", "stateSequence": seq, "completedCount": seq, "totalCount": 30}
+        if status == "working":
+            detail["leaseUntil"] = "2026-12-10T10:01:00+08:00"
+        return EventCreate.model_validate({
+            "schemaVersion": "1.0", "eventId": f"{batch}:{seq}", "eventType": "work.status",
+            "source": "listing-tool", "action": "listing.progress", "occurredAt": "2026-12-10T10:00:00+08:00",
+            "taskId": batch, "subject": {"type": "listing_task", "id": batch},
+            "shopId": shop_id, "status": status, "detail": detail,
+        })
+
+    def send(event):
+        with factory() as session:
+            try:
+                _, duplicate = ReportingService(session).ingest(event, token)
+                return "duplicate" if duplicate else "accepted"
+            except ReportingConflict:
+                return "conflict"
+
+    assert send(progress(7, "jst:100")) == "accepted"
+    assert send(progress(2, "jst:300", batch=other_task)) == "accepted"
+    events = [progress(n, "jst:100") for n in (1, 3, 5, 9, 11)]
+    events += [progress(n, "jst:200") for n in range(12, 28)]
+    terminal = progress(30, "jst:100", "completed")
+    events += [terminal] * 20
+    with ThreadPoolExecutor(max_workers=16) as pool:
+        observed = list(pool.map(send, events))
+        new_batch = list(pool.map(send, [
+            progress(n, "jst:400", batch=first_reports_task) for n in range(1, 17)
+        ]))
+    assert observed.count("accepted") == 6
+    assert observed.count("duplicate") == 19
+    assert observed.count("conflict") == 16
+    assert new_batch == ["accepted"] * 16
+    with factory() as session:
+        projection = read_overview(session, "today", now=datetime(2026, 12, 10, 2, 0, 30, tzinfo=UTC))
+        shops = {shop.id: shop for shop in projection.listing_shops}
+        assert shops["jst:100"].name == "模拟店铺" and shops["jst:100"].progress is None
+        assert shops["jst:300"].progress.completed_count == 2
+        assert shops["jst:400"].progress.completed_count == 16
+        assert "jst:200" not in shops and projection.listing.published == 0
+
+
+def test_listing_shops_keep_five_outcomes_at_reporting_volume(store):
+    factory, _, _ = store
+    with factory() as session:
+        session.execute(text("""
+            INSERT INTO reporting_events (
+                source, event_id, event_type, occurred_at, subject_type,
+                subject_id, status, digest, payload
+            )
+            SELECT 'listing-tool', 'listing-volume-' || n, 'item.result',
+                CASE WHEN n % 2 = 0 THEN TIMESTAMPTZ '2026-12-12 00:02:00+08'
+                     ELSE TIMESTAMPTZ '2026-12-12 00:01:00+08' END,
+                'product', 'listing-volume-product-' || (((n - 1) / 2) % 25000),
+                CASE WHEN n % 2 = 0 THEN 'completed' ELSE 'failed' END,
+                repeat('0', 64), json_build_object(
+                    'action', CASE WHEN n % 2 = 0 THEN 'listing.warehouse_saved' ELSE 'listing.warehouse_failed' END,
+                    'shopId', CASE WHEN n <= 50000 THEN 'jst:901' ELSE 'jst:902' END,
+                    'detail', json_build_object('libraryBase', 'fixture',
+                        'shopName', CASE WHEN n <= 50000 THEN '上海模拟店' ELSE '广东模拟店' END)
+                )
+            FROM generate_series(1, 100000) AS n
+        """))
+        now = datetime(2026, 12, 11, 21, tzinfo=UTC)
+        report = read_overview(session, "today", now=now)
+        shops = {shop.id: shop for shop in report.listing_shops}
+        assert report.listing.model_dump() == {"published": 0, "warehouse": 50000, "draft": 0, "pending": 0, "failed": 0}
+        assert (shops["jst:901"].name, shops["jst:901"].warehouse) == ("上海模拟店", 25000)
+        assert (shops["jst:902"].name, shops["jst:902"].warehouse) == ("广东模拟店", 25000)
+
+        statements = []
+
+        def record(_connection, _cursor, statement, _parameters, _context, _executemany):
+            statements.append(statement)
+
+        connection = session.connection()
+        sqlalchemy_event.listen(connection, "before_cursor_execute", record)
+        try:
+            progress = read_listing_progress(session, now=now)
+        finally:
+            sqlalchemy_event.remove(connection, "before_cursor_execute", record)
+        assert progress.shops == []
+        statement, = statements
+        assert "FROM reporting_work_current JOIN reporting_events" in statement
+        assert "row_number()" not in statement

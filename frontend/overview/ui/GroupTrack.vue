@@ -8,6 +8,7 @@ import AppButton from '@/shared/ui/AppButton.vue'
 import AppFadeScroll from '@/shared/ui/AppFadeScroll.vue'
 import { overviewTrackSize } from '../design/theme'
 import type { TrackCard } from '../model/contracts'
+import { activeFirst } from '../model/display'
 import GroupCard from './GroupCard.vue'
 
 const props = defineProps<{
@@ -15,6 +16,7 @@ const props = defineProps<{
   cards: TrackCard[]
   pinned: string[]
   empty: string
+  countUnit?: '组' | '家'
 }>()
 const emit = defineEmits<{ detail: [card: TrackCard] }>()
 
@@ -42,13 +44,10 @@ const fixed = computed(() =>
 )
 const rolling = computed(() => {
   const fixedIds = new Set(fixed.value.map((item) => item.id))
-  return props.cards
-    .filter((item) => !fixedIds.has(item.id))
-    .sort(
-      (left, right) =>
-        Number(right.activity?.active === true) -
-        Number(left.activity?.active === true),
-    )
+  return activeFirst(
+    props.cards.filter((item) => !fixedIds.has(item.id)),
+    (card) => card.activity?.active === true,
+  )
 })
 const canLeft = computed(() => track.value?.canScrollStart ?? false)
 const canRight = computed(() => track.value?.canScrollEnd ?? false)
@@ -120,7 +119,7 @@ function stopDraggedClick(event: MouseEvent) {
       <h3>
         {{ label }}
         <span v-if="cards.length" class="overview-mono"
-          >（{{ cards.length }} 组）</span
+          >（{{ cards.length }} {{ countUnit ?? '组' }}）</span
         >
       </h3>
       <div class="overview-actions overview-track__controls">

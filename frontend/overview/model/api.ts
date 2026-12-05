@@ -3,6 +3,7 @@ import type {
   ActorReport,
   GroupRecord,
   GroupSnapshot,
+  ListingProgressSnapshot,
   OverviewPeriod,
   OverviewReport,
   ReportingEvent,
@@ -25,6 +26,17 @@ export async function getOverview(
       signal,
     })
   ).data
+}
+
+export async function getListingProgress(signal?: AbortSignal): Promise<ListingProgressSnapshot> {
+  const { data } = await httpClient.get<ListingProgressSnapshot | OverviewReport>(path + '/overview', {
+    params: { view: 'listing-progress' },
+    signal,
+  })
+  if (typeof data !== 'object' || !data || !('shops' in data) || !Array.isArray(data.shops)) {
+    throw new ApiError({ message: '独立上架进度暂不可用', code: 'LISTING_PROGRESS_UNAVAILABLE' })
+  }
+  return data
 }
 
 export async function readGroupCards(
