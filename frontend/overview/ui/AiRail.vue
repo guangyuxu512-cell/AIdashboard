@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { Bot, FileText, Hexagon, Layers, Link, Tag, Upload } from '@lucide/vue'
+import { Bot, FileText } from '@lucide/vue'
 import { useResizeObserver, useScroll } from '@vueuse/core'
 import { NProgress, NTag, NTimeline, NTimelineItem } from 'naive-ui'
 import { ref, watch } from 'vue'
 
 import AppButton from '@/shared/ui/AppButton.vue'
 import { statusAccent, type OverviewAccent } from '../design/theme'
+import { roleVisual } from '../design/role-visual'
 import type { ReportingEvent } from '../model/contracts'
 import {
   displayClock,
@@ -20,25 +21,15 @@ const props = defineProps<{
   events: ReportingEvent[]
   actorCount: number
   refreshSeconds: number
+  canManage: boolean
 }>()
-const emit = defineEmits<{ event: [item: ReportingEvent] }>()
+const emit = defineEmits<{ event: [item: ReportingEvent]; manage: [roleId?: string] }>()
 const roleViewport = ref<HTMLElement | null>(null)
 const { arrivedState, measure } = useScroll(roleViewport, {
   offset: { top: 2, bottom: 2 },
 })
 useResizeObserver(roleViewport, () => measure())
 watch(() => props.actors.length, measure, { flush: 'post' })
-
-function roleVisual(actor: ActorCard) {
-  if (/codex/i.test(actor.name))
-    return { glyph: Layers, tone: 'amber' } as const
-  if (actor.name.includes('货源')) return { glyph: Link, tone: 'cyan' } as const
-  if (actor.name.includes('上架') || actor.source === 'listing-tool')
-    return { glyph: Upload, tone: 'emerald' } as const
-  if (actor.name.includes('商品') || actor.source === 'product-library')
-    return { glyph: Hexagon, tone: 'cyan' } as const
-  return { glyph: Tag, tone: 'blue' } as const
-}
 
 function reportAccent(event: ReportingEvent): OverviewAccent {
   if (event.status === 'failed') return 'amber'
@@ -55,7 +46,10 @@ function reportAccent(event: ReportingEvent): OverviewAccent {
         <OverviewIcon :glyph="Bot" tone="blue" />
         <h2>AI 工作与汇报</h2>
       </div>
-      <span class="overview-muted">{{ actorCount }} 个已上报</span>
+      <div class="overview-actions">
+        <span class="overview-muted">{{ actorCount }} 个已上报</span>
+        <AppButton v-if="canManage" tone="text" size="small" @click="emit('manage')">AI 管理</AppButton>
+      </div>
     </div>
     <div
       ref="roleViewport"
@@ -74,6 +68,14 @@ function reportAccent(event: ReportingEvent): OverviewAccent {
         :data-tone="roleVisual(actor).tone"
       >
         <div class="overview-role-inner">
+          <AppButton
+            v-if="canManage && actor.managedRoleId"
+            class="overview-role-hit"
+            tone="text"
+            :title="'与' + actor.name + '对话'"
+            :aria-label="'与' + actor.name + '对话'"
+            @click="emit('manage', actor.managedRoleId)"
+          />
           <div class="overview-panel-heading">
             <div class="overview-heading-title">
               <OverviewIcon

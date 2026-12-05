@@ -9,6 +9,7 @@ import '@/shared/styles/theme.css'
 
 import OverviewApp from './OverviewApp.vue'
 import './design/layout.css'
+import './design/modals.css'
 
 const app = createApp(OverviewApp)
 const pinia = createPinia()
