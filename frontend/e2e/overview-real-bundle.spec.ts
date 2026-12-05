@@ -305,7 +305,7 @@ test('four aligned card tracks fill wide viewports, with a reachable mobile layo
 
 test('the AI and report sections keep their positions and scroll independently', async ({
   page,
-}) => {
+}, testInfo) => {
   await page.setViewportSize({ width: 1755, height: 906 })
   const fixture = { actorCount: 1, reportCount: 16 }
   await stubBuiltSite(page, fixture)
@@ -315,22 +315,34 @@ test('the AI and report sections keep their positions and scroll independently',
   const reports = page.locator('.overview-reports')
   const timeline = reports.locator('.overview-timeline')
   await expect(cards).toHaveCount(1)
-  await expect(roles).toHaveCSS('height', '318px')
-  await expect(roles).toHaveAttribute('data-fade-bottom', 'false')
+  await expect(roles).toHaveCSS('height', '364px')
+  await expect(roles).toHaveCSS('scrollbar-width', 'none')
+  await expect(timeline).toHaveCSS('scrollbar-width', 'none')
+  await expect(roles).toHaveAttribute('data-fade-end', 'false')
   const reportTop = await reports.evaluate(
     (el) => el.getBoundingClientRect().top,
   )
   fixture.actorCount = 9
   await page.reload()
   await expect(cards).toHaveCount(9)
-  await expect(roles).toHaveAttribute('data-fade-bottom', 'true')
+  await expect(roles).toHaveAttribute('data-fade-end', 'true')
+  const visibleFifth = await cards.nth(4).evaluate((card) => {
+    const bounds = card.getBoundingClientRect()
+    const area = card.closest('.overview-role-list')!.getBoundingClientRect()
+    return (area.bottom - bounds.top) / bounds.height
+  })
+  expect(visibleFifth).toBeCloseTo(0.5, 2)
+  await page.locator('.overview-ai').screenshot({
+    path: testInfo.outputPath('ai-rail-four-and-a-half.png'),
+    animations: 'disabled',
+  })
   expect(await reports.evaluate((el) => el.getBoundingClientRect().top)).toBe(
     reportTop,
   )
 
   await roles.hover()
   await page.mouse.wheel(0, 150)
-  await expect(roles).toHaveAttribute('data-fade-top', 'true')
+  await expect(roles).toHaveAttribute('data-fade-start', 'true')
   const offset = await roles.evaluate((el) => el.scrollTop)
   expect(offset).toBeGreaterThan(0)
   expect(await timeline.evaluate((el) => el.scrollTop)).toBe(0)
@@ -338,6 +350,9 @@ test('the AI and report sections keep their positions and scroll independently',
     el.scrollTop = 160
   })
   expect(await timeline.evaluate((el) => el.scrollTop)).toBeGreaterThan(0)
+  await expect(timeline).toHaveAttribute('data-fade-start', 'true')
+  await expect(timeline).toHaveAttribute('data-fade-end', 'true')
+  await expect(timeline).toHaveCSS('mask-image', /linear-gradient/)
   expect(await roles.evaluate((el) => el.scrollTop)).toBe(offset)
   expect(await reports.evaluate((el) => el.getBoundingClientRect().top)).toBe(
     reportTop,
@@ -412,9 +427,10 @@ test('the original-sized tiles scroll continuously with fading edges, wheel, and
   const previous = board.getByRole('button', { name: '当前候选分组向左滚动' })
   const next = board.getByRole('button', { name: '当前候选分组向右滚动' })
   await expect(cards).toHaveCount(operationsGroups.length)
-  await expect(viewport).toHaveAttribute('data-fade-left', 'false')
-  await expect(viewport).toHaveAttribute('data-fade-right', 'true')
+  await expect(viewport).toHaveAttribute('data-fade-start', 'false')
+  await expect(viewport).toHaveAttribute('data-fade-end', 'true')
   await expect(viewport).toHaveCSS('mask-image', /linear-gradient/)
+  await expect(viewport).toHaveCSS('scrollbar-width', 'none')
   await expect(cards.first()).toHaveCSS('width', '186px')
   await expect(board.locator('.overview-icon--boxed')).toHaveCSS(
     'width',
@@ -442,8 +458,8 @@ test('the original-sized tiles scroll continuously with fading edges, wheel, and
   await expect(previous).toBeDisabled()
   await next.click()
   await expect.poll(offset).toBeGreaterThan(160)
-  await expect(viewport).toHaveAttribute('data-fade-left', 'true')
-  await expect(viewport).toHaveAttribute('data-fade-right', 'true')
+  await expect(viewport).toHaveAttribute('data-fade-start', 'true')
+  await expect(viewport).toHaveAttribute('data-fade-end', 'true')
   await expect(cards).toHaveCount(operationsGroups.length)
 
   const area = await viewport.boundingBox()
@@ -464,7 +480,7 @@ test('the original-sized tiles scroll continuously with fading edges, wheel, and
     el.scrollLeft = el.scrollWidth
   })
   await expect(next).toBeDisabled()
-  await expect(viewport).toHaveAttribute('data-fade-right', 'false')
+  await expect(viewport).toHaveAttribute('data-fade-end', 'false')
 })
 
 test('background group refresh preserves cards and scroll through delayed and failed reads', async ({
@@ -1104,4 +1120,65 @@ test('registered AI roles keep distinct identities, they open the actual convers
   actualRev = 'c'.repeat(64)
   await dialog.getByRole('button', { name: '刷新', exact: true }).click()
   await expect(dialog.getByText('已完成')).toBeVisible()
+})
+
+test('AI management keeps its size and fades through long and empty lists', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1755, height: 906 })
+  await stubBuiltSite(page)
+  const roles = Array.from({ length: 23 }, (_, index) => ({
+    id: 'ai-' + String(index + 1).padStart(32, '0'),
+    revision: 'b'.repeat(64), window: index + 1,
+    name: '测试岗位 ' + (index + 1), accountName: '', remark: '', systems: '运营中心',
+    description: '测试职责', enabled: index < 6, work: null,
+  }))
+  await page.route('**/api/v1/ai-management/roles', (route) =>
+    route.fulfill({ json: { connected: true, roles } }),
+  )
+  await page.goto('/')
+  await page.getByRole('button', { name: 'AI 管理', exact: true }).click()
+  const dialog = page.locator('.overview-modal--fixed')
+  const list = dialog.getByRole('region', { name: 'AI 账号列表' })
+  const search = dialog.getByRole('textbox', { name: '搜索 AI 岗位' })
+  await expect.poll(async () => (await dialog.boundingBox())?.height).toBeCloseTo(840, 0)
+  const original = await dialog.boundingBox()
+  await expect(list.locator('.overview-roster')).toHaveCount(23)
+  await expect(list).toHaveCSS('scrollbar-width', 'none')
+  await expect(list).toHaveAttribute('data-fade-start', 'false')
+  await expect(list).toHaveAttribute('data-fade-end', 'true')
+  expect(await list.evaluate((el) => el.offsetWidth - el.clientWidth)).toBe(0)
+  await dialog.screenshot({ path: testInfo.outputPath('ai-management-full.png') })
+  const toolbarTop = await search.evaluate((el) => el.getBoundingClientRect().top)
+  await list.hover()
+  await page.mouse.wheel(0, 230)
+  await expect(list).toHaveAttribute('data-fade-start', 'true')
+  await expect(list).toHaveAttribute('data-fade-end', 'true')
+  expect(await search.evaluate((el) => el.getBoundingClientRect().top)).toBe(toolbarTop)
+  await list.press('End')
+  await expect(list).toHaveAttribute('data-fade-end', 'false')
+  await expect(list.getByText('测试岗位 23', { exact: true })).toBeInViewport()
+  await search.fill('没有这个岗位')
+  await expect(list.getByText('暂无符合条件的岗位')).toBeVisible()
+  await expect(list).toHaveCSS('mask-image', 'none')
+  await expect(list).not.toHaveAttribute('tabindex')
+  expect(await dialog.boundingBox()).toEqual(original)
+  await dialog.screenshot({ path: testInfo.outputPath('ai-management-empty.png') })
+
+  await dialog.getByRole('button', { name: '连接设置' }).click()
+  await expect(dialog.getByText('比特同步和连接设置在桌面端管理')).toBeVisible()
+  expect(await dialog.boundingBox()).toEqual(original)
+  await dialog.getByRole('button', { name: '比特窗口' }).click()
+  await search.clear()
+  await expect(list.locator('.overview-roster')).toHaveCount(23)
+  await expect(list).toHaveAttribute('data-fade-start', 'false')
+  expect(await dialog.boundingBox()).toEqual(original)
+  await page.setViewportSize({ width: 390, height: 690 })
+  const phone = await dialog.boundingBox()
+  expect(phone).not.toBeNull()
+  expect(phone!.x).toBeGreaterThanOrEqual(0)
+  expect(phone!.y).toBeGreaterThanOrEqual(0)
+  expect(phone!.x + phone!.width).toBeLessThanOrEqual(390)
+  expect(phone!.y + phone!.height).toBeLessThanOrEqual(690)
+  await search.fill('没有这个岗位')
+  await expect(list.getByText('暂无符合条件的岗位')).toBeVisible()
+  expect(await dialog.boundingBox()).toEqual(phone)
 })

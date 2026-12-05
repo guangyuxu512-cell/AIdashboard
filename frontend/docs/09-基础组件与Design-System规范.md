@@ -629,3 +629,9 @@ AI Assets Library V1 验证后增加两个纯页面模式 Primitive：
 `AppInput`／`AppSelect`／`AppButton`／`AppRadio`／`AppTable`／`DataTable` 无需新增密度 API；它们消费显式列表边界主题。Radio按钮组在该局部主题内通过官方 `buttonHeightSmall/Medium` 与 `fontSizeSmall/Medium` 映射为28px／12px，不改变原组件结构、选中／禁用行为或颜色。边界外默认Radio及兄弟Overlay仍14px／34px。长标签 `AppSelect.labelTooltip`／`ShopSelector.labelTooltip` 仍默认 false；`ShopSelector.clearable` 仍默认 false。
 
 集成时须实测 Teleport 菜单、默认菜单／Tooltip、默认表单与详情尺寸，以及离开列表后的恢复。不能只断言存在 density 属性。测试用实际组件浏览器夹具不进入生产路由，不是业务页面或 Electron 验收。
+
+## 渐隐滚动区域
+
+`AppFadeScroll` 用于需要隐藏原生滚动条的局部区域。通过 `axis="horizontal"` 或 `axis="vertical"` 指定方向，`label` 提供区域名称，`content-class` 配置内容布局。它使用浏览器的原生滚动，保留滚轮、触摸和键盘操作。在仍可滚动的边缘显示渐隐，内容放得下时不显示渐隐。
+
+渐隐距离可用 `--app-scroll-fade` 对接现有尺寸 Token。组件由各使用处显式选用，普通文档和数据表保留原有滚动方式。需要自定义箭头或拖动时，调用处通过 `viewport`、`canScrollStart`、`canScrollEnd` 复用同一个滚动区域。

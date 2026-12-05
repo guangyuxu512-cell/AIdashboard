@@ -5,6 +5,7 @@ import { NAlert, NButton, NButtonGroup, NInput, useMessage } from 'naive-ui'
 import { computed, ref, watch } from 'vue'
 
 import StatusTag from '@/shared/components/StatusTag.vue'
+import AppFadeScroll from '@/shared/ui/AppFadeScroll.vue'
 
 import { roleVisual } from '../design/role-visual'
 import {
@@ -119,6 +120,7 @@ function choose(next: typeof tab.value) {
     :glyph="Bot"
     tone="blue"
     :scale="scale"
+    fixed-height
   >
     <template #description>
       <span class="overview-modal__inline">
@@ -222,7 +224,12 @@ function choose(next: typeof tab.value) {
       <NAlert v-if="failed" type="warning" class="overview-modal__notice"
         >AI 服务暂不可读{{ roles.length ? '，显示上次读取的岗位' : '' }}</NAlert
       >
-      <div class="overview-modal__stack">
+      <AppFadeScroll
+        :key="tab"
+        class="overview-modal__viewport"
+        content-class="overview-modal__stack"
+        label="AI 账号列表"
+      >
         <article
           v-for="role in visible"
           :key="role.id"
@@ -294,7 +301,7 @@ function choose(next: typeof tab.value) {
         <p v-if="!visible.length" class="overview-modal__empty">
           {{ fetching ? '读取岗位中' : '暂无符合条件的岗位' }}
         </p>
-      </div>
+      </AppFadeScroll>
     </template>
   </OverviewModal>
 </template>
