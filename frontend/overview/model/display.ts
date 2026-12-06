@@ -482,6 +482,7 @@ export interface ActorCard {
   reportedAt?: string
   activity?: string
   progressAt?: string
+  reasonCode?: string
   progress?: { completed: number; total: number }
 }
 
@@ -551,6 +552,8 @@ export function createActorCards(
       reportedAt: Number.isFinite(Date.parse(item.event.occurredAt ?? '')) ? item.event.occurredAt : undefined,
       activity: typeof detail.activity === 'string' && detail.activity.length <= 100 ? detail.activity : undefined,
       progressAt: Number.isFinite(progressAt) && progressAt <= occurredAt ? detail.progressAt as string : undefined,
+      reasonCode: typeof detail.reasonCode === 'string' && /^[A-Za-z0-9._:-]{1,64}$/.test(detail.reasonCode)
+        ? detail.reasonCode : undefined,
       progress: verifiedProgress ? { completed, total } : undefined,
     }
   })

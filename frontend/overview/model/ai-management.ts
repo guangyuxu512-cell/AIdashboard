@@ -145,7 +145,7 @@ export function createManagedActors(
       const state =
         report &&
         (report.active || unresolved ||
-          (reportIsNewer && (!running || ['失败', '待确认', '暂停'].includes(report.label))))
+          !running || (reportIsNewer && report.label === '失败'))
           ? report
           : running
           ? {
@@ -157,13 +157,8 @@ export function createManagedActors(
               group: null,
             }
           : {
-              ...(work &&
-              !(stale && ['running', 'pending'].includes(work.state))
-                ? aiStates[work.state]
-                : {
-                    label: stale ? '状态待确认' : '待上报',
-                    tone: 'neutral' as const,
-                  }),
+              label: stale ? '状态待确认' : '待上报',
+              tone: 'neutral' as const,
               active: false,
               // Registry activity does not count as a received business report.
               group: null,

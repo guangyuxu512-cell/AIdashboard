@@ -69,6 +69,9 @@ describe('AI and group reporting', () => {
       work: { state: 'running' as const, updatedAt: Math.floor(now / 1000) } }] }
     const card = createManagedActors([], directory, false, now)[0]
     expect(card).toMatchObject({ active: false, label: '等待上报' })
+    const finishedDirectory = { ...directory, roles: [{ ...directory.roles[0],
+      work: { ...directory.roles[0].work, state: 'completed' as const } }] }
+    expect(createManagedActors([], finishedDirectory, false, now)[0]).toMatchObject({ active: false, label: '待上报' })
   })
 
   it('does not let another source or a dispatch completion hide an unconfirmed group', () => {
@@ -89,10 +92,12 @@ describe('AI and group reporting', () => {
     item.event.detail.totalCount = 5
     item.event.detail.activity = '核对商品'
     item.event.detail.progressAt = '2026-12-06T00:03:00Z'
+    item.event.detail.reasonCode = 'SOURCE_UNAVAILABLE'
     expect(createActorCards([item], false, now)[0]).toMatchObject({
       group: 'a', reportedAt: '2026-12-06T00:04:00Z',
       acceptedAt: '2026-12-06T00:04:30Z', progress: { completed: 3, total: 5 },
       activity: '核对商品', progressAt: '2026-12-06T00:03:00Z',
+      reasonCode: 'SOURCE_UNAVAILABLE',
     })
     item.event.detail.progressAt = '2026-12-06T00:09:00Z'
     expect(createActorCards([item], false, now)[0].progressAt).toBeUndefined()

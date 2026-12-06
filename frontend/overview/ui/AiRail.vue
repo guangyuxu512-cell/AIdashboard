@@ -43,6 +43,7 @@ function actorDetails(actor: ActorCard, full = false): string {
     actor.group,
     reported ? `${actor.reportedAt ? '上报' : '收到'} ${time(reported)}` : undefined,
     actor.activity,
+    actor.reasonCode ? `原因 ${actor.reasonCode}` : undefined,
     actor.progress ? `${actor.progress.completed} / ${actor.progress.total}` : undefined,
     actor.progressAt ? `进度 ${time(actor.progressAt)}` : undefined,
   ].filter(Boolean).join(' · ')
