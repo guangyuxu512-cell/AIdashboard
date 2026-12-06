@@ -13,7 +13,7 @@ from app.modules.workers.api import router as worker_router
 from app.modules.workers.auth import get_worker_principal
 from app.modules.workers.service import WorkerPrincipal
 from app.modules.workers.watchdog_contract import WatchdogReport
-from app.modules.workers.watchdog_service import watchdog_overview
+from app.modules.workers.watchdog_service import save_watchdog_report, watchdog_overview
 
 
 def test_report_contract_rejects_credentials_unknown_fields_and_duplicate_items():
@@ -105,3 +105,11 @@ def test_listing_window_contract_and_per_window_freshness():
     row.listing_windows_received_at = now
     row.last_seen_at = now - timedelta(seconds=91)
     assert all(item.state == 'unknown' for item in watchdog_overview(session, [device], now=now)[0].items)
+
+
+def test_future_device_clock_cannot_permanently_fence_a_device():
+    device_id = uuid4()
+    session = SimpleNamespace(get=lambda *_: SimpleNamespace(enabled=True, deleted_at=None))
+    future_sequence = int((datetime.now(UTC).timestamp() + 3600) * 1_000_000_000)
+    report = WatchdogReport.model_validate({'version': '0.1.4', 'sequence': future_sequence, 'items': []})
+    assert save_watchdog_report(session, device_id, report) is False

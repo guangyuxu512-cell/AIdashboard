@@ -24,7 +24,9 @@ def downgrade():
     if op.get_context().as_sql:
         raise RuntimeError("Watchdog downgrade requires its isolated Feature database")
     connection = op.get_bind()
-    if connection.scalar(sa.text("SELECT current_database()")) != "control_center_feat_listing_watchdog_order":
+    if connection.scalar(sa.text("SELECT current_database()")) not in {
+        "control_center_feat_listing_watchdog_order", "control_center_feat_rpa_native_readiness",
+    }:
         raise RuntimeError("Watchdog sequencing is retained outside its isolated Feature database")
     connection.execute(sa.text("LOCK TABLE device_watchdog_status IN ACCESS EXCLUSIVE MODE"))
     if connection.scalar(sa.text("SELECT EXISTS (SELECT 1 FROM device_watchdog_status "

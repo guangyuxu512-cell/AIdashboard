@@ -9,6 +9,8 @@ import subprocess
 import sys
 
 import pytest
+from alembic.config import Config
+from alembic.script import ScriptDirectory
 from fastapi.testclient import TestClient
 from sqlalchemy import delete, select, text
 from sqlalchemy.orm import Session
@@ -504,8 +506,11 @@ def test_downgrade_refuses_to_delete_existing_workstation_data(devices):
     result = subprocess.run([sys.executable, "-m", "alembic", "-c", "alembic.ini", "downgrade", "20261129_0061"],
         cwd=Path(__file__).resolve().parents[2], env=env, capture_output=True, text=True, timeout=30)
     expected = ("Workstation reports exist" if engine.url.database == "control_center_feat_rpa_native_readiness"
-                else "Workstation status is retained outside its isolated Feature database")
+                else "Watchdog sequencing is retained outside its isolated Feature database")
     assert result.returncode != 0 and expected in result.stderr
+    config = Config(str(Path(__file__).resolve().parents[2] / "alembic.ini"))
+    config.set_main_option("script_location", str(Path(__file__).resolve().parents[2] / "migrations"))
+    expected_head = ScriptDirectory.from_config(config).get_current_head()
     with Session(engine) as session:
         assert session.get(WorkstationReadiness, device_id) is not None
-        assert session.scalar(text("SELECT version_num FROM alembic_version")) == "20261202_0062"
+        assert session.scalar(text("SELECT version_num FROM alembic_version")) == expected_head
