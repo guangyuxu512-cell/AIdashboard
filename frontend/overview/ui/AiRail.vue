@@ -21,6 +21,7 @@ defineProps<{
   events: ReportingEvent[]
   actorCount: number
   refreshSeconds: number
+  statusUnavailable: boolean
   canManage: boolean
 }>()
 const emit = defineEmits<{
@@ -33,6 +34,18 @@ function reportAccent(event: ReportingEvent): OverviewAccent {
   if (event.source === 'product-library') return 'cyan'
   if (event.source === 'listing-tool') return 'emerald'
   return 'blue'
+}
+
+function actorDetails(actor: ActorCard, full = false): string {
+  const time = full ? displayTime : displayClock
+  const reported = actor.reportedAt ?? actor.acceptedAt
+  return [
+    actor.group,
+    reported ? `${actor.reportedAt ? '上报' : '收到'} ${time(reported)}` : undefined,
+    actor.activity,
+    actor.progress ? `${actor.progress.completed} / ${actor.progress.total}` : undefined,
+    actor.progressAt ? `进度 ${time(actor.progressAt)}` : undefined,
+  ].filter(Boolean).join(' · ')
 }
 </script>
 
@@ -84,18 +97,7 @@ function reportAccent(event: ReportingEvent): OverviewAccent {
               />
               <div class="overview-heading-copy">
                 <strong :title="actor.name">{{ actor.name }}</strong>
-                <p :title="actor.group ?? undefined">
-                  <template v-if="actor.group">{{ actor.group }}</template>
-                  <template v-else-if="actor.acceptedAt"
-                    >上报 {{ displayTime(actor.acceptedAt) }}</template
-                  >
-                  <template v-if="actor.progress">
-                    <template v-if="actor.group || actor.acceptedAt">
-                      ·
-                    </template>
-                    {{ actor.progress.completed }} / {{ actor.progress.total }}
-                  </template>
-                </p>
+                <p :title="actorDetails(actor, true)">{{ actorDetails(actor) }}</p>
               </div>
             </div>
             <NTag
@@ -157,7 +159,8 @@ function reportAccent(event: ReportingEvent): OverviewAccent {
       </AppFadeScroll>
     </div>
     <footer class="overview-ai-foot overview-mono">
-      每 {{ refreshSeconds }} 秒刷新
+      <template v-if="statusUnavailable">上报暂不可读 · 每 {{ refreshSeconds }} 秒重试</template>
+      <template v-else>每 {{ refreshSeconds }} 秒刷新</template>
     </footer>
   </aside>
 </template>

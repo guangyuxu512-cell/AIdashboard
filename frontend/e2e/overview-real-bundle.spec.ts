@@ -863,6 +863,38 @@ test('the apex reuses the existing login and completed actors stay still', async
   ).toBeVisible()
 })
 
+test('AI group reports stay honest through partial completion, timeout, and final completion', async ({ page }) => {
+  const start = Date.parse('2026-12-06T00:05:00Z')
+  await page.clock.install({ time: new Date(start) })
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  const makeReport = (group: string, status: string, occurred: number): ActorReport => ({
+    acceptedAt: new Date(occurred).toISOString(), leaseState: 'active',
+    event: {
+      eventType: 'group.status', source: 'operations-center', occurredAt: new Date(occurred).toISOString(),
+      actor: { id: 'synthetic-ai', name: '测试 AI' }, group: { id: group, name: '测试组 ' + group }, status,
+      detail: { leaseUntil: new Date(occurred + 300_000).toISOString() },
+    },
+  })
+  let reports = [makeReport('1', 'working', start - 1000), makeReport('2', 'completed', start)]
+  await stubBuiltSite(page, { actors: () => [], groupActors: () => reports })
+  await page.goto('/')
+  const card = page.getByLabel('AI 岗位').locator('.overview-role').filter({ hasText: '测试 AI' })
+  await expect(card).toHaveAttribute('data-active', 'true')
+  await expect(card).toContainText('测试组 1')
+  await expect(card).toContainText('上报')
+
+  // Nothing reports for three minutes: the old five-minute lease cannot keep
+  // an uncertain task looking actively processed.
+  await page.clock.runFor(181_000)
+  await expect(card).toHaveAttribute('data-active', 'false')
+  await expect(card).toContainText('待确认')
+
+  reports = [makeReport('1', 'completed', start + 181_000), reports[1]]
+  await page.clock.runFor(31_000)
+  await expect(card).toHaveAttribute('data-active', 'false')
+  await expect(card).toContainText('已完成')
+})
+
 const releaseMeta = 'meta[name="mirageagent-release-assets"]'
 
 function manifestAssets(html: string): string[] {
@@ -1264,7 +1296,9 @@ test('registered AI roles keep distinct identities, they open the actual convers
   const rail = page.getByLabel('AI 岗位')
   await expect(rail.locator('.overview-role')).toHaveCount(1)
   await expect(rail.getByText('原上报名称')).toHaveCount(0)
-  await expect(rail.locator('.overview-role')).toHaveAttribute('data-active', 'true')
+  // A running dispatch does not by itself prove the AI has sent a heartbeat.
+  await expect(rail.locator('.overview-role')).toHaveAttribute('data-active', 'false')
+  await expect(rail).toContainText('等待上报')
   await page.getByRole('button', { name: 'AI 管理', exact: true }).click()
   const dialog = page.locator('.overview-modal')
   await expect(dialog.getByText('创建选品策略')).toBeVisible()

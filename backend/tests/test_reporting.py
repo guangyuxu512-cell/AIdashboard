@@ -241,6 +241,83 @@ def test_ai_presence_is_separate_from_product_work_and_cannot_go_backwards(store
                 actor={"id": "different"}, status="idle"))
 
 
+def test_actor_sequence_mode_conflicts_are_not_acknowledged_as_current(store):
+    factory, token = store
+    with factory() as session:
+        service = ReportingService(session)
+        common = {"eventType": "actor.status", "subject": {"type": "actor", "id": "muse-1"},
+                  "actor": {"id": "muse-1", "name": "AI"}, "taskId": None}
+        started = EventCreate.model_validate(event(**common, status="working", detail={"stateSequence": 1}))
+        service.ingest(started, token)
+        missing_sequence = EventCreate.model_validate(event(
+            **common, status="completed", detail={}, occurredAt="2026-12-02T00:02:00+08:00"))
+        with pytest.raises(ReportingConflict):
+            service.ingest(missing_sequence, token)
+        assert service.repository.get_event("product-library", missing_sequence.event_id) is None
+        assert service.ingest(started, token)[1] is True  # original lost ACK
+        complete = EventCreate.model_validate(event(
+            **common, status="completed", detail={"stateSequence": 2}, occurredAt="2026-12-02T00:02:00+08:00"))
+        service.ingest(complete, token)
+        assert service.repository.latest_actors("product-library", 1, 20)[0][0].status == "completed"
+
+
+def test_old_sequenced_actor_event_cannot_override_newer_unsequenced_state(store):
+    factory, token = store
+    with factory() as session:
+        service = ReportingService(session)
+        common = {"eventType": "actor.status", "subject": {"type": "actor", "id": "muse-1"},
+                  "actor": {"id": "muse-1", "name": "AI"}, "taskId": None}
+        service.ingest(EventCreate.model_validate(event(
+            **common, status="completed", detail={}, occurredAt="2026-12-02T00:03:00+08:00")), token)
+        service.ingest(EventCreate.model_validate(event(
+            **common, status="working", detail={"stateSequence": 1}, occurredAt="2026-12-02T00:02:00+08:00")), token)
+        assert service.repository.latest_actors("product-library", 1, 20)[0][0].status == "completed"
+        service.ingest(EventCreate.model_validate(event(
+            **common, status="working", detail={"stateSequence": 2}, occurredAt="2026-12-02T00:04:00+08:00")), token)
+        assert service.repository.latest_actors("product-library", 1, 20)[0][0].status == "working"
+
+
+def test_actor_sequence_conflict_is_visible_via_http(store):
+    factory, token = store
+    app = create_app()
+    app.dependency_overrides[get_reporting_principal] = lambda: HumanPrincipal(
+        user_id=uuid4(), display_name="test", api_token_id=token)
+    def session_override():
+        with factory() as session:
+            yield session
+    app.dependency_overrides[get_reporting_session] = session_override
+    common = {"eventType": "actor.status", "subject": {"type": "actor", "id": "muse-1"},
+              "actor": {"id": "muse-1", "name": "AI"}, "taskId": None}
+    with TestClient(app) as client:
+        assert client.post("/api/v1/reporting/events", json=event(
+            **common, status="working", detail={"stateSequence": 1})).status_code == 201
+        assert client.post("/api/v1/reporting/events", json=event(
+            **common, status="completed", detail={}, occurredAt="2026-12-02T00:02:00+08:00")).status_code == 409
+        response = client.get("/api/v1/reporting/actors", params={"sortBy": "identity"})
+        assert response.headers["x-reporting-sort"] == "identity"
+        assert response.json()["items"][0]["event"]["status"] == "working"
+        assert response.json()["items"][0]["event"]["taskId"] is None
+
+
+def test_identity_sort_header_is_available_to_authorized_cross_origin_ui(store, monkeypatch):
+    from app.core.config import Settings
+    factory, token = store
+    settings = Settings(runtime_environment="test", cors_allowed_origins=["https://overview.example.test"])
+    monkeypatch.setattr("app.main.get_settings", lambda: settings)
+    app = create_app()
+    app.dependency_overrides[get_reporting_principal] = lambda: HumanPrincipal(
+        user_id=uuid4(), display_name="test", api_token_id=token)
+    def session_override():
+        with factory() as session:
+            yield session
+    app.dependency_overrides[get_reporting_session] = session_override
+    with TestClient(app) as client:
+        response = client.get("/api/v1/reporting/actors", params={"sortBy": "identity"},
+                              headers={"Origin": "https://overview.example.test"})
+        assert response.status_code == 200 and response.headers["x-reporting-sort"] == "identity"
+        assert "x-reporting-sort" in response.headers["access-control-expose-headers"].lower()
+
+
 def group_actor_event(group_id="group-a", actor_id="ai-a", sequence=1, status="working", event_id=None):
     return EventCreate.model_validate(event(
         eventId=event_id or str(uuid4()), eventType="group.status", status=status,
@@ -309,6 +386,33 @@ def test_group_actor_api_requires_source_scope_and_keeps_expired_status(store):
         assert result.status_code == 200
         assert result.json()["total"] == 1 and result.json()["items"][0]["leaseState"] == "expired"
         assert result.json()["items"][0]["event"]["status"] == "working"
+
+
+def test_identity_sorted_pages_stay_stable_when_a_group_status_changes(store):
+    factory, token = store
+    app = create_app()
+    app.dependency_overrides[get_reporting_principal] = lambda: HumanPrincipal(
+        user_id=uuid4(), display_name="test", api_token_id=token)
+    def session_override():
+        with factory() as session:
+            yield session
+    app.dependency_overrides[get_reporting_session] = session_override
+    with TestClient(app) as client:
+        for group in ("a", "b", "c"):
+            assert client.post("/api/v1/reporting/events", json=group_actor_event(group_id=group).model_dump(
+                mode="json", by_alias=True, exclude_unset=True)).status_code == 201
+        params = {"source": "product-library", "pageSize": 2, "sortBy": "identity"}
+        first = client.get("/api/v1/reporting/group-actors", params=params)
+        assert first.headers["x-reporting-sort"] == "identity"
+        assert [item["event"]["group"]["id"] for item in first.json()["items"]] == ["a", "b"]
+        assert client.post("/api/v1/reporting/events", json=group_actor_event(
+            group_id="c", sequence=2, status="completed").model_dump(
+                mode="json", by_alias=True, exclude_unset=True)).status_code == 201
+        second = client.get("/api/v1/reporting/group-actors", params={**params, "page": 2})
+        assert [item["event"]["group"]["id"] for item in second.json()["items"]] == ["c"]
+        legacy = client.get("/api/v1/reporting/group-actors", params={"source": "product-library"})
+        assert "x-reporting-sort" not in legacy.headers
+        assert legacy.json()["items"][0]["event"]["taskId"] is None
 
 
 def snapshot(snapshot_id, sequence, part, count, groups, event_id=None):

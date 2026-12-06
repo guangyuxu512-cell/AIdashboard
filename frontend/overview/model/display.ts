@@ -375,25 +375,48 @@ const roleStates: Record<string, { label: string; tone: MetricTone }> = {
   idle: { label: '空闲', tone: 'neutral' },
   unknown: { label: '待确认', tone: 'neutral' },
 }
+// An unrefreshed claim of work is no longer fresh after three missed
+// one-minute reports, even if an older sender requested a longer lease.
+const configuredStatusAge = Number(import.meta.env.VITE_OVERVIEW_AI_STATUS_MAX_AGE_SECONDS)
+const aiStatusMaxAgeMs = Number.isInteger(configuredStatusAge) && configuredStatusAge >= 60 && configuredStatusAge <= 3600
+  ? configuredStatusAge * 1000
+  : 3 * 60_000
 
 function workActivity(status: string, live: boolean, expired = false) {
   const key = expired || (status === 'working' && !live) ? 'unknown' : status
   return {
     ...(roleStates[key] ?? roleStates.unknown),
     active: live && status === 'working',
-    live,
   }
 }
 
 function reportedActivity(item: ActorReport, now: number) {
   const { status, detail } = item.event
+  const occurredAt = Date.parse(item.event.occurredAt ?? '')
+  const acceptedAt = Date.parse(item.acceptedAt)
+  const activityAt = Number.isFinite(occurredAt) && Number.isFinite(acceptedAt)
+    ? Math.min(occurredAt, acceptedAt)
+    : occurredAt
   const expired =
     item.leaseState === 'expired' ||
-    (detail.leaseUntil !== undefined && Date.parse(detail.leaseUntil) <= now)
-  return workActivity(status, item.leaseState === 'active' && !expired, expired)
+    (detail.leaseUntil !== undefined && Date.parse(detail.leaseUntil) <= now) ||
+    (['working', 'waiting'].includes(status) && Number.isFinite(activityAt) &&
+      activityAt + aiStatusMaxAgeMs <= now)
+  // A terminal report is a recorded outcome, not a claim that the AI is
+  // still online. Keep it visible after its lease expires.
+  const terminal = status === 'completed' || status === 'failed'
+  return workActivity(status, item.leaseState === 'active' && !expired, expired && !terminal)
 }
 
-export function createGroupStates(reports: ActorReport[], now: number) {
+function activityPriority(item: ActorReport, now: number) {
+  const activity = reportedActivity(item, now)
+  if (activity.active) return 3
+  // Another actor's completion cannot resolve an unfinished or unknown state.
+  if (item.event.status === 'completed') return 0
+  return item.event.status === 'failed' ? 1 : 2
+}
+
+function latestGroupActorReports(reports: ActorReport[]) {
   const actorReports = new Map<
     string,
     {
@@ -420,21 +443,25 @@ export function createGroupStates(reports: ActorReport[], now: number) {
       actorReports.set(actorKey, { groupKey, acceptedAt, groupReport, item })
     }
   }
+  return actorReports
+}
 
+export function createGroupStates(reports: ActorReport[], now: number) {
   const states = new Map<
     string,
-    { acceptedAt: number; activity: ReturnType<typeof reportedActivity> }
+    { acceptedAt: number; priority: number; activity: ReturnType<typeof reportedActivity> }
   >()
-  for (const { groupKey, acceptedAt, item } of actorReports.values()) {
+  for (const { groupKey, acceptedAt, item } of latestGroupActorReports(reports).values()) {
     const activity = reportedActivity(item, now)
+    const priority = activityPriority(item, now)
     const previous = states.get(groupKey)
     if (
       !previous ||
-      (activity.active && !previous.activity.active) ||
-      (activity.active === previous.activity.active &&
+      priority > previous.priority ||
+      (priority === previous.priority &&
         acceptedAt > previous.acceptedAt)
     ) {
-      states.set(groupKey, { acceptedAt, activity })
+      states.set(groupKey, { acceptedAt, priority, activity })
     }
   }
   return new Map([...states].map(([key, { activity }]) => [key, activity]))
@@ -450,7 +477,11 @@ export interface ActorCard {
   label: string
   tone: MetricTone
   active: boolean
+  statusPriority?: number
   acceptedAt?: string
+  reportedAt?: string
+  activity?: string
+  progressAt?: string
   progress?: { completed: number; total: number }
 }
 
@@ -460,21 +491,25 @@ export function createActorCards(
   now = Date.now(),
 ): ActorCard[] {
   const selected = new Map<string, ActorReport>()
-  const groupNames = new Map<string, string>()
+  const workingGroups = new Map<string, string>()
+  const groupReports = latestGroupActorReports(reports)
   const sorted = [...reports].sort(
     (a, b) => Date.parse(b.acceptedAt) - Date.parse(a.acceptedAt),
   )
   for (const item of sorted) {
+    const { source, actor, group } = item.event
+    if (!actor || !group?.id || !group.name) continue
+    const key = JSON.stringify([source + ':' + group.id, actor.id])
+    if (groupReports.get(key)?.item !== item || !reportedActivity(item, now).active) continue
+    const id = source + ':' + actor.id
+    if (!workingGroups.has(id)) workingGroups.set(id, group.name)
+  }
+  for (const item of sorted) {
     if (!item.event.actor) continue
     const id = item.event.source + ':' + item.event.actor.id
-    if (!selected.has(id)) selected.set(id, item)
-    if (
-      !groupNames.has(id) &&
-      item.event.group?.name &&
-      item.leaseState === 'active'
-    ) {
-      groupNames.set(id, item.event.group.name)
-    }
+    const previous = selected.get(id)
+    if (!previous || activityPriority(item, now) > activityPriority(previous, now))
+      selected.set(id, item)
   }
   if (!selected.size) {
     return roleLabels.map((name, i) => ({
@@ -486,12 +521,15 @@ export function createActorCards(
     }))
   }
   return [...selected].map(([id, item]) => {
-    const { detail, actor, source } = item.event
-    const { live, ...state } = reportedActivity(item, now)
+    const { detail, actor, source, group } = item.event
+    const state = reportedActivity(item, now)
+    const groupKey = group?.id && actor ? JSON.stringify([source + ':' + group.id, actor.id]) : null
+    const groupEvidence = groupKey ? groupReports.get(groupKey) : undefined
+    const endedGroup = item.event.eventType === 'actor.status' && groupEvidence?.groupReport &&
+      !reportedActivity(groupEvidence.item, now).active
     const completed = detail.completedCount,
       total = detail.totalCount
     const verifiedProgress =
-      live &&
       typeof completed === 'number' &&
       typeof total === 'number' &&
       Number.isSafeInteger(completed) &&
@@ -499,14 +537,20 @@ export function createActorCards(
       total > 0 &&
       completed >= 0 &&
       completed <= total
+    const progressAt = typeof detail.progressAt === 'string' ? Date.parse(detail.progressAt) : NaN
+    const occurredAt = Date.parse(item.event.occurredAt ?? item.acceptedAt)
     return {
       id,
       name: actor?.name ?? actor?.id ?? id,
       actorId: actor?.id,
       source,
-      group: groupNames.get(id),
+      group: (endedGroup ? undefined : group?.name) ?? (state.active ? workingGroups.get(id) : undefined),
       ...state,
+      statusPriority: activityPriority(item, now),
       acceptedAt: item.acceptedAt,
+      reportedAt: Number.isFinite(Date.parse(item.event.occurredAt ?? '')) ? item.event.occurredAt : undefined,
+      activity: typeof detail.activity === 'string' && detail.activity.length <= 100 ? detail.activity : undefined,
+      progressAt: Number.isFinite(progressAt) && progressAt <= occurredAt ? detail.progressAt as string : undefined,
       progress: verifiedProgress ? { completed, total } : undefined,
     }
   })

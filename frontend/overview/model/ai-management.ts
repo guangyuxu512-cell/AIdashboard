@@ -122,10 +122,12 @@ export function createManagedActors(
   for (const card of reports) {
     if (card.actorId && ids.has(card.actorId)) {
       const previous = byId.get(card.actorId)
+      const priority = card.statusPriority ?? (card.active ? 3 : 0)
+      const previousPriority = previous?.statusPriority ?? (previous?.active ? 3 : 0)
       if (
         !previous ||
-        (card.active && !previous.active) ||
-        (card.active === previous.active &&
+        priority > previousPriority ||
+        (priority === previousPriority &&
           (card.acceptedAt ?? '') > (previous.acceptedAt ?? ''))
       )
         byId.set(card.actorId, card)
@@ -137,13 +139,23 @@ export function createManagedActors(
       const report = byId.get(role.id)
       const work = role.work
       const running = !stale && work?.state === 'running'
+      const unresolved = (report?.statusPriority ?? 0) >= 2
+      const reportIsNewer = !!report &&
+        Date.parse(report.acceptedAt ?? '') >= (work?.updatedAt ?? 0) * 1000
       const state =
         report &&
-        (report.active ||
-          (!running &&
-            Date.parse(report.acceptedAt ?? '') >=
-              (work?.updatedAt ?? 0) * 1000))
+        (report.active || unresolved ||
+          (reportIsNewer && (!running || ['失败', '待确认', '暂停'].includes(report.label))))
           ? report
+          : running
+          ? {
+              // A dispatch can remain running while its AI is blocked; it is
+              // not an AI heartbeat or proof of business progress.
+              label: '等待上报',
+              tone: 'neutral' as const,
+              active: false,
+              group: null,
+            }
           : {
               ...(work &&
               !(stale && ['running', 'pending'].includes(work.state))
@@ -152,7 +164,7 @@ export function createManagedActors(
                     label: stale ? '状态待确认' : '待上报',
                     tone: 'neutral' as const,
                   }),
-              active: running,
+              active: false,
               // Registry activity does not count as a received business report.
               group: null,
             }
