@@ -24,7 +24,9 @@ def downgrade():
     if op.get_context().as_sql:
         raise RuntimeError("Overview preference downgrade requires an isolated Feature database")
     connection = op.get_bind()
-    if connection.scalar(sa.text("SELECT current_database()")) != "control_center_feat_overview_preferences":
+    if connection.scalar(sa.text("SELECT current_database()")) not in {
+        "control_center_feat_overview_preferences", "control_center_feat_rpa_native_readiness",
+    }:
         raise RuntimeError("Overview preferences must be retained outside the isolated Feature database")
     connection.execute(sa.text("LOCK TABLE overview_user_preferences IN ACCESS EXCLUSIVE MODE"))
     if connection.scalar(sa.text("SELECT EXISTS (SELECT 1 FROM overview_user_preferences)")):
