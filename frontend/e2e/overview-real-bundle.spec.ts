@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { extname, join } from 'node:path'
 
 import type { ActorReport, ListingProgressSnapshot, OverviewReport } from '../overview/model/contracts'
+import type { DisplayPreference, PreferenceArea } from '../overview/model/display'
 
 const built = join(process.cwd(), 'overview', 'dist')
 const mime: Record<string, string> = {
@@ -14,6 +15,7 @@ const mime: Record<string, string> = {
 }
 const stamp = '2026-12-04T00:05:00+08:00'
 const overviewPath = '/api/v1/reporting/overview'
+type PreferenceStore = { version: number; preferences: Record<PreferenceArea, DisplayPreference> | null }
 const isOverviewSummary = (url: URL) =>
   url.pathname === overviewPath && url.searchParams.get('view') !== 'listing-progress'
 const operationsGroups = [
@@ -37,6 +39,8 @@ async function stubBuiltSite(
     listingProgress?: () => ListingProgressSnapshot
     actors?: () => ActorReport[]
     groupActors?: () => ActorReport[]
+    preferences?: PreferenceStore
+    preferencesUnavailable?: () => boolean
     operationSnapshot?: () => {
       snapshotId: string
       observedAt: string
@@ -51,6 +55,7 @@ async function stubBuiltSite(
       rows: operationsGroups,
     }
   let signedIn = !options.login
+  const preferences = options.preferences ?? { version: 0, preferences: null }
   await page.route('https://overview.test/**', async (route) => {
     const url = new URL(route.request().url()),
       path = url.pathname
@@ -67,6 +72,18 @@ async function stubBuiltSite(
       return json({ user_id: 'overview-user', display_name: '测试账号' })
     }
     if (path === '/api/v1/access/me/teams') return json([])
+    if (path === '/api/v1/users/me/overview-preferences') {
+      if (options.preferencesUnavailable?.())
+        return json({ code: 'TEMPORARILY_UNAVAILABLE', message: '暂不可用' }, 503)
+      if (route.request().method() === 'PUT') {
+        const command = route.request().postDataJSON()
+        if (command.expectedVersion !== preferences.version)
+          return json({ code: 'OVERVIEW_PREFERENCE_CONFLICT', message: '配置已变化' }, 409)
+        preferences.preferences = command.preferences
+        preferences.version++
+      }
+      return json(preferences)
+    }
     if (path === '/api/v1/access-management/me/module-access') {
       return json({
         module_codes: [],
@@ -420,6 +437,62 @@ test('date changes, real reported motion, card visibility, pinning, and reload',
   await expect(board.locator('.overview-track-card--pinned')).toContainText(
     '待采集',
   )
+})
+
+test('legacy pins migrate once and follow the same account on another browser', async ({ browser }) => {
+  const cloud: PreferenceStore = { version: 0, preferences: null }
+  const firstContext = await browser.newContext({ baseURL: 'https://overview.test' })
+  const secondContext = await browser.newContext({ baseURL: 'https://overview.test' })
+  const first = await firstContext.newPage()
+  const second = await secondContext.newPage()
+  await first.addInitScript(() => {
+    const area = () => ({ order: [], hidden: [], trackHidden: [], pinned: [] as string[] })
+    const operations = area()
+    operations.pinned.push('1')
+    localStorage.setItem('mirgeagent.cards.v1.overview-user', JSON.stringify({
+      operations, library: area(), afterSales: area(), listing: { ...area(), hidden: ['draft'] }, actors: area(),
+    }))
+  })
+  await stubBuiltSite(first, { preferences: cloud })
+  await stubBuiltSite(second, { preferences: cloud })
+  await second.goto('/overview/')
+  await second.getByRole('button', { name: '卡片设置', exact: true }).click()
+  await expect(second.getByRole('checkbox', { name: '置顶卡片', exact: true })).toBeEnabled()
+  expect(cloud.version).toBe(0)
+  await second.getByRole('button', { name: '完成', exact: true }).click()
+  await first.goto('/overview/')
+  await expect.poll(() => cloud.version).toBe(1)
+  await second.reload()
+  await expect(second.locator('[data-board=operations] .overview-track-card--pinned')).toContainText('待采集')
+  await second.getByRole('button', { name: '卡片设置', exact: true }).click()
+  await second.getByRole('checkbox', { name: '置顶卡片', exact: true }).uncheck()
+  await expect.poll(() => cloud.version).toBe(2)
+  await first.reload()
+  await expect(first.locator('[data-board=operations] .overview-track-card--pinned')).toHaveCount(0)
+  await firstContext.close()
+  await secondContext.close()
+})
+
+test('unavailable or conflicting settings never appear saved', async ({ page }) => {
+  const cloud: PreferenceStore = { version: 0, preferences: null }
+  let offline = true
+  await stubBuiltSite(page, { preferences: cloud, preferencesUnavailable: () => offline })
+  await page.goto('/overview/')
+  await page.getByRole('button', { name: '卡片设置', exact: true }).click()
+  await expect(page.getByText('看板设置暂未同步', { exact: false })).toBeVisible()
+  const pin = page.getByRole('checkbox', { name: '置顶卡片', exact: true })
+  await expect(pin).toBeDisabled()
+  offline = false
+  await page.getByRole('button', { name: '重试同步', exact: true }).click()
+  await expect(pin).toBeEnabled()
+  await pin.check()
+  await expect.poll(() => cloud.version).toBe(1)
+  cloud.preferences!.operations.pinned = ['2']
+  cloud.version++
+  await pin.click()
+  await expect(page.getByText('其他电脑修改了看板设置，正在同步，请重新操作')).toBeVisible()
+  await expect.poll(() => cloud.preferences!.operations.pinned).toEqual(['2'])
+  await expect(page.locator('[data-board=operations] .overview-track-card--pinned')).toContainText('找货源')
 })
 
 test('the original-sized tiles scroll continuously with fading edges, wheel, and mouse drag', async ({
