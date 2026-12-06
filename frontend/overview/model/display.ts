@@ -506,8 +506,16 @@ export function createActorCards(
     if (!workingGroups.has(id)) workingGroups.set(id, group.name)
   }
   for (const item of sorted) {
-    if (!item.event.actor) continue
-    const id = item.event.source + ':' + item.event.actor.id
+    const { source, actor, group, eventType, occurredAt } = item.event
+    if (!actor) continue
+    const key = group?.id ? JSON.stringify([source + ':' + group.id, actor.id]) : null
+    const groupEvidence = key ? groupReports.get(key) : undefined
+    if (eventType === 'actor.status' && groupEvidence?.groupReport) {
+      const actorTime = Date.parse(occurredAt ?? item.acceptedAt)
+      const groupTime = Date.parse(groupEvidence.item.event.occurredAt ?? groupEvidence.item.acceptedAt)
+      if (Number.isFinite(actorTime) && Number.isFinite(groupTime) && actorTime <= groupTime) continue
+    }
+    const id = source + ':' + actor.id
     const previous = selected.get(id)
     if (!previous || activityPriority(item, now) > activityPriority(previous, now))
       selected.set(id, item)

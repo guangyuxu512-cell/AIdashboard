@@ -53,6 +53,14 @@ describe('AI and group reporting', () => {
     })
   })
 
+  it('does not let older general activity keep a completed group working', () => {
+    const general = report('a', 'ai-1', 'working', '2026-12-06T00:04:00Z')
+    general.event.eventType = 'actor.status'
+    const completed = report('a', 'ai-1', 'completed', '2026-12-06T00:04:30Z')
+    const card = createActorCards([general, completed], false, now)[0]
+    expect(card).toMatchObject({ active: false, label: '已完成' })
+  })
+
   it('turns an old working report into pending after three minutes even with a longer lease', () => {
     const fresh = report('a', 'ai-1', 'working', '2026-12-06T00:02:01Z')
     const expired = report('a', 'ai-1', 'working', '2026-12-06T00:02:00Z')
