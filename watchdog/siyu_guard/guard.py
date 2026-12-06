@@ -11,7 +11,8 @@ from pathlib import Path
 
 import psutil
 
-from siyu_guard.listing import listing_presence, listing_windows
+from siyu_guard.listing import _read_snapshot, listing_presence, listing_windows
+from siyu_guard.listing_diagnostic import DIAGNOSTIC_ARGUMENT, diagnostic_presence, diagnostic_target
 from siyu_guard.probes import bit_api, bit_window_presence, collector_recovery_status, collector_status, open_bit_window, process_presence, rpa_presence, rpa_restart_readiness, sourcing_presence, worker_presence, worker_snapshot
 from siyu_guard.storage import InstanceLock, load_config, read_json, write_json
 
@@ -25,11 +26,12 @@ def no_window() -> int:
     return getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
 
 
-def start_program(path: str, *, worker: bool = False, rpa: bool = False) -> None:
+def start_program(path: str, *, worker: bool = False, rpa: bool = False, diagnostic: bool = False) -> None:
     executable = Path(path)
     if not executable.is_absolute() or not executable.is_file() or executable.suffix.lower() != ".exe":
         raise OSError("程序文件不可用")
-    args = ["--worker-core"] if worker else ["--start-integrated-execution"] if rpa else []
+    args = ([DIAGNOSTIC_ARGUMENT] if diagnostic else ["--worker-core"] if worker
+            else ["--start-integrated-execution"] if rpa else [])
     subprocess.Popen([str(executable)] + args,
                      cwd=str(executable.parent), stdin=subprocess.DEVNULL,
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -67,6 +69,9 @@ class Guard:
         self.missing_since: dict[str, float] = {}
         self.next_attempt: dict[str, float] = {}
         self.failures: dict[str, int] = {}
+        # A verified diagnostic process never starts business workers; its
+        # installation is checked once per PID/start time, not every 10 seconds.
+        self.verified_diagnostics: dict[str, tuple] = {}
 
     @staticmethod
     def _identity(item: dict) -> tuple:
@@ -103,7 +108,11 @@ class Guard:
             if item.get("enabled") is True and item.get("kind") == "listing" and row["state"] != "重复配置":
                 try:
                     root = Path(os.environ.get("APPDATA", ".")) / "jushuitan-douyin-publisher"
-                    window_rows.extend(listing_windows(str(item.get("path", "")), root, item["id"]))
+                    if row["state"] == "诊断运行中 · 待核查":
+                        window_rows.extend(listing_windows(str(item.get("path", "")), root, item["id"],
+                                                           allow_historical=True))
+                    else:
+                        window_rows.extend(listing_windows(str(item.get("path", "")), root, item["id"]))
                 except Exception:
                     # A malformed local snapshot must not block other monitored software.
                     pass
@@ -201,7 +210,34 @@ class Guard:
             presence, detail, sourcing_idle = sourcing_presence(str(item.get("path", "")), roaming / "1688采集")
         elif kind == "listing":
             roaming = Path(os.environ.get("APPDATA", "."))
-            presence, detail, listing_idle = listing_presence(str(item.get("path", "")), roaming / "jushuitan-douyin-publisher", False)
+            listing_root = roaming / "jushuitan-douyin-publisher"
+            executable = str(item.get("path", ""))
+            presence, detail, listing_idle = listing_presence(executable, listing_root, False)
+            target = diagnostic_target(self.root, item["id"], executable)
+            diagnostic_idle = False
+            if target:
+                diagnostic_state, diagnostic_detail, diagnostic_idle = diagnostic_presence(
+                    executable, listing_root, target, verify_integrity=False)
+                if diagnostic_state == "running":
+                    marker = _read_snapshot(listing_root / "watchdog-diagnostic.json") or {}
+                    fingerprint = (marker.get("processId"), marker.get("processStartedAt"), executable,
+                                   target["appVersion"], target["executableSha256"], target["appTreeSha256"],
+                                   target["installationTreeSha256"])
+                    if self.verified_diagnostics.get(item["id"]) != fingerprint:
+                        checked, _, _ = diagnostic_presence(executable, listing_root, target)
+                        current_marker = _read_snapshot(listing_root / "watchdog-diagnostic.json") or {}
+                        if checked != "running" or current_marker != marker:
+                            self.verified_diagnostics.pop(item["id"], None)
+                            return "诊断状态未确认"
+                        self.verified_diagnostics[item["id"]] = fingerprint
+                    presence, detail, listing_idle = "running", diagnostic_detail, False
+                elif presence != "running" and not listing_idle and diagnostic_idle:
+                    self.verified_diagnostics.pop(item["id"], None)
+                    presence, detail = "absent", diagnostic_detail
+                else:
+                    self.verified_diagnostics.pop(item["id"], None)
+            else:
+                self.verified_diagnostics.pop(item["id"], None)
         elif kind in ("task_app", "rpa") and Path(str(item.get("path", ""))).name.lower() == "店群自动化软件.exe":
             presence = rpa_presence(str(item.get("path", "")), Path(os.environ.get("APPDATA", ".")) / "店群自动化软件" / "data")
         elif kind in ("process", "bit", "task_app"):
@@ -228,7 +264,7 @@ class Guard:
             return "已退出 · 任务状态待核查"
         if kind == "sourcing" and not sourcing_idle:
             return "已退出 · " + detail
-        if kind == "listing" and not listing_idle:
+        if kind == "listing" and not listing_idle and not diagnostic_idle:
             return "已退出 · " + detail
         is_rpa = kind in ("task_app", "rpa") and Path(str(item.get("path", ""))).name.lower() == "店群自动化软件.exe"
         if is_rpa:
@@ -258,10 +294,27 @@ class Guard:
                 self.launcher(str(item.get("path", "")), rpa=True)
             elif kind == "listing":
                 # Recheck immediately before launch to avoid racing another app instance.
-                current, _, safe = listing_presence(str(item.get("path", "")), roaming / "jushuitan-douyin-publisher")
-                if current != "absent" or not safe:
-                    return "状态未确认"
-                self.launcher(str(item.get("path", "")))
+                if listing_idle:
+                    current, _, safe = listing_presence(executable, listing_root)
+                    if current != "absent" or not safe:
+                        return "状态未确认"
+                    self.launcher(executable)
+                else:
+                    configured = [entry for entry in load_config(self.root).get("items", [])
+                                  if isinstance(entry, dict) and entry.get("enabled") is True]
+                    matching = [entry for entry in configured if entry.get("id") == item["id"]]
+                    if (len(matching) != 1 or matching[0].get("kind") != "listing"
+                            or matching[0].get("restart") is not True
+                            or self._identity(matching[0]) != self._identity(item)
+                            or sum(self._identity(entry) == self._identity(item) for entry in configured) != 1):
+                        return "状态未确认"
+                    fresh_target = diagnostic_target(self.root, item["id"], executable)
+                    if fresh_target != target:
+                        return "状态未确认"
+                    current, _, safe = diagnostic_presence(executable, listing_root, fresh_target)
+                    if current != "absent" or not safe:
+                        return "状态未确认"
+                    self.launcher(executable, diagnostic=True)
             else:
                 self.launcher(str(item.get("path", "")), worker=kind == "worker")
             result = "启动中"
