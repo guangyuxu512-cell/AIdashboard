@@ -13,10 +13,16 @@ from siyu_guard.storage import write_json
 def checkpoint(tmp_path):
     app = tmp_path / 'publisher.exe'
     app.write_bytes(b'synthetic executable')
+    app_root = tmp_path / 'resources' / 'app'
+    write_json(app_root / 'package.json', {'name': 'jushuitan-douyin-publisher', 'version': '0.3.44', 'main': 'dist/main.cjs'})
+    (app_root / 'dist').mkdir()
+    (app_root / 'dist' / 'main.cjs').write_bytes(b'main')
+    (app_root / 'dist' / 'publisher-child.cjs').write_bytes(b'child')
     root = tmp_path / 'app-data'
     identity = {'version': 1, 'processId': 12, 'processStartedAt': 123.0, 'executablePath': str(app)}
     activity = {**identity, 'activeCount': 0, 'uncertain': False, 'appVersion': '0.3.44',
-                'executableSha256': hashlib.sha256(app.read_bytes()).hexdigest()}
+                'executableSha256': hashlib.sha256(app.read_bytes()).hexdigest(),
+                'appTreeSha256': listing.application_tree_digest(app_root)}
     write_json(root / 'watchdog-activity.json', activity)
     return app, root, identity, activity
 
@@ -27,7 +33,8 @@ def test_only_a_verified_idle_checkpoint_allows_start(checkpoint, monkeypatch):
     monkeypatch.setattr(listing, 'process_presence', lambda _: 'absent')
     assert listing.listing_presence(str(app), root) == ('absent', '已退出', True)
     for changes in ({'activeCount': 1}, {'uncertain': True}, {'activeCount': None},
-                    {'executableSha256': 'a' * 64}, {'appVersion': 'unknown'}):
+                    {'executableSha256': 'a' * 64}, {'appTreeSha256': 'a' * 64},
+                    {'appVersion': '0.3.45'}, {'appVersion': 'unknown'}):
         write_json(root / 'watchdog-activity.json', {**activity, **changes})
         assert listing.listing_presence(str(app), root)[2] is False
     write_json(root / 'watchdog-activity.json', activity)
@@ -35,6 +42,20 @@ def test_only_a_verified_idle_checkpoint_allows_start(checkpoint, monkeypatch):
     assert listing.listing_presence(str(app), root)[2] is False
     monkeypatch.setattr(listing, '_live', lambda _: None)
     assert listing.listing_presence(str(app), root)[2] is False
+
+
+def test_tree_digest_matches_shared_utf8_vector_and_detects_any_program_file_change(tmp_path, checkpoint, monkeypatch):
+    tree = tmp_path / 'vector'
+    tree.mkdir()
+    (tree / 'empty.txt').write_bytes(b'')
+    (tree / '中文.txt').write_bytes(b'hello')
+    assert listing.application_tree_digest(tree) == 'b7eb359bf64889e61c70f7b043fa7f07979ecbb6735d0194c98b225e5e1195c9'
+    app, root, _, _ = checkpoint
+    monkeypatch.setattr(listing, '_live', lambda _: False)
+    monkeypatch.setattr(listing, 'process_presence', lambda _: 'absent')
+    assert listing.listing_presence(str(app), root)[2] is True
+    (app.parent / 'resources' / 'app' / 'dist' / 'publisher-child.cjs').write_bytes(b'changed')
+    assert listing.listing_presence(str(app), root) == ('absent', '版本待核查', False)
 
 
 def test_running_activity_and_uncertainty_never_launch(checkpoint, monkeypatch):
@@ -122,3 +143,12 @@ def test_large_window_snapshot_is_bounded_and_does_not_block_other_software(tmp_
     rows = guard.Guard(tmp_path).poll()
     assert len(rows) == 1000 and rows[1]['id'] == 'bit' and rows[-1]['state'] == 'unknown'
     assert rows[-1]['name'] == '其余监测项目'
+
+
+def test_large_program_configuration_remains_compatible_with_old_storage_limit(tmp_path, monkeypatch):
+    items = [{'id': f'p-{i}', 'name': f'程序 {i}', 'kind': 'process', 'path': f'app-{i}.exe', 'enabled': False}
+             for i in range(150)]
+    write_json(tmp_path / 'config.json', {'items': items})
+    rows = guard.Guard(tmp_path).poll()
+    assert len(rows) == 100 and rows[-1]['name'] == '其余监测项目'
+    assert rows[-1]['kind'] == 'process' and rows[-1]['state'] == '状态未确认'

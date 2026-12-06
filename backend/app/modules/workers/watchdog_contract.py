@@ -28,12 +28,15 @@ class WatchdogItem(BaseModel):
 class WatchdogReport(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     version: str = Field(min_length=1, max_length=32, pattern=r"^[0-9A-Za-z.+-]+$")
+    sequence: int | None = Field(default=None, strict=True, gt=0, le=2**63 - 1)
     items: list[WatchdogItem] = Field(max_length=1000)
 
     @model_validator(mode="after")
     def unique_items(self):
         if len({item.id for item in self.items}) != len(self.items):
             raise ValueError("duplicate watchdog item")
+        if sum(item.kind != "listing_window" for item in self.items) > 100:
+            raise ValueError("too many monitored programs")
         return self
 
 

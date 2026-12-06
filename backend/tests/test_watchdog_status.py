@@ -23,9 +23,14 @@ def test_report_contract_rejects_credentials_unknown_fields_and_duplicate_items(
         {"version": "0.1.2", "items": [{**item, "cookie": "synthetic"}]},
         {"version": "0.1.2", "items": [item, item]},
         {"version": "0.1.2", "items": [{**item, "state": "arbitrary"}]},
+        {"version": "0.1.2", "sequence": True, "items": [item]},
+        {"version": "0.1.2", "sequence": 0, "items": [item]},
     ):
         with pytest.raises(ValidationError):
             WatchdogReport.model_validate(payload)
+    with pytest.raises(ValidationError):
+        WatchdogReport.model_validate({'version': '0.1.4', 'items': [
+            {**item, 'id': f'program-{i}'} for i in range(101)]})
 
 
 def test_report_endpoint_requires_device_credential_and_uses_device_identity(monkeypatch):
@@ -48,6 +53,9 @@ def test_report_endpoint_requires_device_credential_and_uses_device_identity(mon
     assert api.put("/api/v1/worker/watchdog-status", json=payload,
                    headers={"Authorization": "Bearer synthetic-device"}).status_code == 204
     assert saved[0][0] == device_id
+    monkeypatch.setattr("app.modules.workers.api.save_watchdog_report", lambda *_: False)
+    assert api.put("/api/v1/worker/watchdog-status", json={**payload, "sequence": 1},
+                   headers={"Authorization": "Bearer synthetic-device"}).status_code == 409
 
 
 def test_report_freshness_is_independent_of_worker_and_stale_details_are_dated():
@@ -88,8 +96,12 @@ def test_listing_window_contract_and_per_window_freshness():
         with pytest.raises(ValidationError):
             WatchdogReport.model_validate({'version': '0.1.4', 'items': [bad]})
     device = SimpleNamespace(device_id=device_id, display_name='测试设备', enabled=True)
-    row = SimpleNamespace(device_id=device_id, version='0.1.4', items=[fresh, stale, pending], last_seen_at=now)
+    row = SimpleNamespace(device_id=device_id, version='0.1.4', items=[], listing_windows=[fresh, stale, pending],
+                          listing_windows_received_at=now, last_seen_at=now)
     session = SimpleNamespace(scalars=lambda _: [row])
     assert [item.state for item in watchdog_overview(session, [device], now=now)[0].items] == ['valid', 'unknown', 'unknown']
+    row.listing_windows_received_at = now - timedelta(seconds=1)
+    assert all(item.state == 'unknown' for item in watchdog_overview(session, [device], now=now)[0].items)
+    row.listing_windows_received_at = now
     row.last_seen_at = now - timedelta(seconds=91)
     assert all(item.state == 'unknown' for item in watchdog_overview(session, [device], now=now)[0].items)

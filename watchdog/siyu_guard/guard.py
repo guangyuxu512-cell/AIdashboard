@@ -13,7 +13,7 @@ import psutil
 
 from siyu_guard.listing import listing_presence, listing_windows
 from siyu_guard.probes import bit_api, bit_window_presence, collector_recovery_status, collector_status, open_bit_window, process_presence, rpa_presence, rpa_restart_readiness, sourcing_presence, worker_presence, worker_snapshot
-from siyu_guard.storage import load_config, read_json, write_json
+from siyu_guard.storage import InstanceLock, load_config, read_json, write_json
 
 
 def worker_root(item: dict | None = None) -> Path:
@@ -107,6 +107,15 @@ class Guard:
                 except Exception:
                     # A malformed local snapshot must not block other monitored software.
                     pass
+        if len(rows) > 100:
+            rows = rows[:99]
+            used = {row["id"] for row in rows}
+            suffix = 0
+            overflow_id = "guard-overflow-0"
+            while overflow_id in used:
+                suffix += 1
+                overflow_id = f"guard-overflow-{suffix}"
+            rows.append({"id": overflow_id, "name": "其余监测项目", "kind": "process", "state": "状态未确认"})
         if len(rows) + len(window_rows) > 1000:
             # Preserve a visible indication rather than failing the whole report.
             rows = rows[:999]
@@ -192,7 +201,7 @@ class Guard:
             presence, detail, sourcing_idle = sourcing_presence(str(item.get("path", "")), roaming / "1688采集")
         elif kind == "listing":
             roaming = Path(os.environ.get("APPDATA", "."))
-            presence, detail, listing_idle = listing_presence(str(item.get("path", "")), roaming / "jushuitan-douyin-publisher")
+            presence, detail, listing_idle = listing_presence(str(item.get("path", "")), roaming / "jushuitan-douyin-publisher", False)
         elif kind in ("task_app", "rpa") and Path(str(item.get("path", ""))).name.lower() == "店群自动化软件.exe":
             presence = rpa_presence(str(item.get("path", "")), Path(os.environ.get("APPDATA", ".")) / "店群自动化软件" / "data")
         elif kind in ("process", "bit", "task_app"):
@@ -262,42 +271,6 @@ class Guard:
         self.failures[key] = count
         self.next_attempt[key] = now + min(30 * 2 ** (count - 1), 300)
         return result
-
-
-class InstanceLock:
-    """Per-user daemon lock; the OS releases it if the process exits."""
-    def __init__(self, root: Path, name: str = "daemon.lock"):
-        self.root = root
-        self.name = name
-        self.file = None
-
-    def __enter__(self):
-        self.root.mkdir(parents=True, exist_ok=True)
-        self.file = (self.root / self.name).open("a+b")
-        self.file.seek(0)
-        try:
-            if os.name == "nt":
-                import msvcrt
-                msvcrt.locking(self.file.fileno(), msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
-                fcntl.flock(self.file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            self.file.close()
-            self.file = None
-            return False
-        return True
-
-    def __exit__(self, *args):
-        if self.file is not None:
-            self.file.seek(0)
-            if os.name == "nt":
-                import msvcrt
-                msvcrt.locking(self.file.fileno(), msvcrt.LK_UNLCK, 1)
-            else:
-                import fcntl
-                fcntl.flock(self.file.fileno(), fcntl.LOCK_UN)
-            self.file.close()
 
 
 def peer_command(role: str) -> list[str]:

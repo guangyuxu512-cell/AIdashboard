@@ -71,8 +71,8 @@ def put_watchdog_status(
     principal: Annotated[WorkerPrincipal, Depends(get_worker_principal)],
     session: Annotated[Session, Depends(get_database_session)],
 ) -> Response:
-    save_watchdog_report(session, principal.device_id, data)
-    return Response(status_code=204, headers={"Cache-Control": "no-store"})
+    saved = save_watchdog_report(session, principal.device_id, data)
+    return Response(status_code=409 if saved is False else 204, headers={"Cache-Control": "no-store"})
 
 
 @router.post(

@@ -11,11 +11,36 @@ from uuid import UUID
 import httpx
 
 from siyu_guard import __version__
-from siyu_guard.storage import read_json
+from siyu_guard.storage import InstanceLock, read_json, write_json
 
 _KINDS = {"process", "task_app", "rpa", "worker", "sourcing", "bit", "service", "plugin", "listing", "listing_window"}
 _LISTING_STATES = {"valid", "expired", "needs_verification", "unknown"}
 _ID = re.compile(r"[A-Za-z0-9_-]{1,80}\Z")
+_MAX_SEQUENCE = 2**63 - 1
+
+
+def next_report_sequence(root: Path, *, clock=time.time_ns) -> int | None:
+    """Durably allocate a monotonic sequence before starting an HTTP request."""
+    try:
+        with InstanceLock(root, "report-sequence.lock") as acquired:
+            if not acquired:
+                return None
+            path = root / "report-sequence.json"
+            previous = read_json(path, None) if path.exists() else {"version": 1, "sequence": 0}
+            if (not isinstance(previous, dict) or type(previous.get("version")) is not int
+                    or previous["version"] != 1 or type(previous.get("sequence")) is not int
+                    or not 0 <= previous["sequence"] < _MAX_SEQUENCE):
+                return None
+            current = clock()
+            if type(current) is not int:
+                return None
+            sequence = max(current, previous["sequence"] + 1)
+            if not 1 <= sequence <= _MAX_SEQUENCE:
+                return None
+            write_json(path, {"version": 1, "sequence": sequence})
+            return sequence
+    except (OSError, ValueError, OverflowError):
+        return None
 
 
 def health_code(value: str) -> str:
@@ -84,10 +109,13 @@ def report_once(root: Path, execution_root: Path, unprotect, *, client_factory=h
                 items.append(item)
             else:
                 items.append({"id": item_id, "name": name.strip(), "kind": kind, "state": health_code(state)})
+        sequence = next_report_sequence(root)
+        if sequence is None:
+            return False
         with client_factory(timeout=5, trust_env=False, follow_redirects=False) as client:
             response = client.put(origin + "/api/v1/worker/watchdog-status",
                                   headers={"Authorization": "Bearer " + token, "X-Device-ID": device_id},
-                                  json={"version": __version__, "items": items})
+                                  json={"version": __version__, "sequence": sequence, "items": items})
         return response.status_code == 204
     except (KeyError, TypeError, ValueError, OSError, httpx.HTTPError):
         return False
