@@ -15,7 +15,7 @@ if (-not $Python) { $Python = Join-Path $root '.venv\Scripts\python.exe' }
 if (-not (Test-Path -LiteralPath $Python -PathType Leaf)) { throw 'Watchdog build Python is missing.' }
 & $Python -c 'import PyInstaller, psutil, httpx, pydantic, tkinter, cryptography'
 if ($LASTEXITCODE -ne 0) { throw 'Watchdog build dependencies are missing.' }
-$version = '0.1.3'
+$version = '0.1.4'
 $build = Join-Path $OutputRoot '.watchdog-build'
 $out = Join-Path $OutputRoot ("siyu-watchdog-$version-win-x64")
 if ((Test-Path -LiteralPath $build) -or (Test-Path -LiteralPath $out)) {

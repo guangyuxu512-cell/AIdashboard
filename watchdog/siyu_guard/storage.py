@@ -42,3 +42,39 @@ def load_config(root: Path) -> dict:
     if not isinstance(result, dict) or not isinstance(result.get("items"), list):
         return {"items": []}
     return result
+
+
+class InstanceLock:
+    """A per-user file lock released by the OS if its process exits."""
+    def __init__(self, root: Path, name: str = "daemon.lock"):
+        self.root = root
+        self.name = name
+        self.file = None
+
+    def __enter__(self):
+        self.root.mkdir(parents=True, exist_ok=True)
+        self.file = (self.root / self.name).open("a+b")
+        self.file.seek(0)
+        try:
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(self.file.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(self.file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            self.file.close()
+            self.file = None
+            return False
+        return True
+
+    def __exit__(self, *args):
+        if self.file is not None:
+            self.file.seek(0)
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(self.file.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(self.file.fileno(), fcntl.LOCK_UN)
+            self.file.close()

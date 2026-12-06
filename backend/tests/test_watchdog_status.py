@@ -13,7 +13,7 @@ from app.modules.workers.api import router as worker_router
 from app.modules.workers.auth import get_worker_principal
 from app.modules.workers.service import WorkerPrincipal
 from app.modules.workers.watchdog_contract import WatchdogReport
-from app.modules.workers.watchdog_service import watchdog_overview
+from app.modules.workers.watchdog_service import save_watchdog_report, watchdog_overview
 
 
 def test_report_contract_rejects_credentials_unknown_fields_and_duplicate_items():
@@ -23,9 +23,14 @@ def test_report_contract_rejects_credentials_unknown_fields_and_duplicate_items(
         {"version": "0.1.2", "items": [{**item, "cookie": "synthetic"}]},
         {"version": "0.1.2", "items": [item, item]},
         {"version": "0.1.2", "items": [{**item, "state": "arbitrary"}]},
+        {"version": "0.1.2", "sequence": True, "items": [item]},
+        {"version": "0.1.2", "sequence": 0, "items": [item]},
     ):
         with pytest.raises(ValidationError):
             WatchdogReport.model_validate(payload)
+    with pytest.raises(ValidationError):
+        WatchdogReport.model_validate({'version': '0.1.4', 'items': [
+            {**item, 'id': f'program-{i}'} for i in range(101)]})
 
 
 def test_report_endpoint_requires_device_credential_and_uses_device_identity(monkeypatch):
@@ -48,6 +53,9 @@ def test_report_endpoint_requires_device_credential_and_uses_device_identity(mon
     assert api.put("/api/v1/worker/watchdog-status", json=payload,
                    headers={"Authorization": "Bearer synthetic-device"}).status_code == 204
     assert saved[0][0] == device_id
+    monkeypatch.setattr("app.modules.workers.api.save_watchdog_report", lambda *_: False)
+    assert api.put("/api/v1/worker/watchdog-status", json={**payload, "sequence": 1},
+                   headers={"Authorization": "Bearer synthetic-device"}).status_code == 409
 
 
 def test_report_freshness_is_independent_of_worker_and_stale_details_are_dated():
@@ -72,3 +80,36 @@ def test_overview_requires_device_access():
     app.dependency_overrides[get_database_session] = lambda: object()
     app.dependency_overrides[get_device_service] = lambda: object()
     assert TestClient(app).get("/api/v1/devices/watchdog-overview").status_code == 403
+
+
+def test_listing_window_contract_and_per_window_freshness():
+    now, device_id = datetime.now(UTC), uuid4()
+    fresh = {'id': 'window-a', 'name': '窗口 A', 'kind': 'listing_window', 'state': 'valid',
+             'observed_at': now.isoformat()}
+    stale = {**fresh, 'id': 'window-b', 'name': '窗口 B', 'state': 'expired',
+             'observed_at': (now - timedelta(seconds=301)).isoformat()}
+    pending = {**fresh, 'id': 'window-c', 'name': '窗口 C', 'state': 'unknown', 'observed_at': None}
+    report = WatchdogReport.model_validate({'version': '0.1.4', 'items': [fresh, stale, pending]})
+    assert [item.state for item in report.items] == ['valid', 'expired', 'unknown']
+    for bad in ({**fresh, 'observed_at': None}, {**fresh, 'kind': 'listing'},
+                {**fresh, 'state': 'busy'}, {**fresh, 'cookie': 'synthetic'}):
+        with pytest.raises(ValidationError):
+            WatchdogReport.model_validate({'version': '0.1.4', 'items': [bad]})
+    device = SimpleNamespace(device_id=device_id, display_name='测试设备', enabled=True)
+    row = SimpleNamespace(device_id=device_id, version='0.1.4', items=[], listing_windows=[fresh, stale, pending],
+                          listing_windows_received_at=now, last_seen_at=now)
+    session = SimpleNamespace(scalars=lambda _: [row])
+    assert [item.state for item in watchdog_overview(session, [device], now=now)[0].items] == ['valid', 'unknown', 'unknown']
+    row.listing_windows_received_at = now - timedelta(seconds=1)
+    assert all(item.state == 'unknown' for item in watchdog_overview(session, [device], now=now)[0].items)
+    row.listing_windows_received_at = now
+    row.last_seen_at = now - timedelta(seconds=91)
+    assert all(item.state == 'unknown' for item in watchdog_overview(session, [device], now=now)[0].items)
+
+
+def test_future_device_clock_cannot_permanently_fence_a_device():
+    device_id = uuid4()
+    session = SimpleNamespace(get=lambda *_: SimpleNamespace(enabled=True, deleted_at=None))
+    future_sequence = int((datetime.now(UTC).timestamp() + 3600) * 1_000_000_000)
+    report = WatchdogReport.model_validate({'version': '0.1.4', 'sequence': future_sequence, 'items': []})
+    assert save_watchdog_report(session, device_id, report) is False

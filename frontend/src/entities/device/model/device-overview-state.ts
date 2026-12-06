@@ -7,6 +7,8 @@ const states: Record<WatchdogItemDto['state'], { label: string; tone: 'success' 
   starting:{ label:'恢复中', tone:'warning' }, disabled:{ label:'未启用', tone:'neutral' },
   uncertain:{ label:'待核查', tone:'warning' }, error:{ label:'异常', tone:'error' },
   paused:{ label:'已暂停', tone:'neutral' }, unconfigured:{ label:'未配置', tone:'neutral' },
+  valid:{ label:'有效', tone:'success' }, expired:{ label:'已失效', tone:'error' },
+  needs_verification:{ label:'需验证', tone:'warning' }, unknown:{ label:'未确认', tone:'neutral' },
 }
 
 export function overviewStatus(row: OverviewRow, now = Date.now()) {
@@ -19,6 +21,14 @@ export function overviewStatus(row: OverviewRow, now = Date.now()) {
     return { label: state === 'online' ? '守护在线' : state === 'offline' ? '守护未连接' : '守护未接入', tone: state === 'online' ? 'success' as const : 'neutral' as const }
   }
   if (row.kind === 'software') return !guardUnknown && row.guard?.connection_status === 'online' && row.item ? states[row.item.state] : { label:'未确认', tone:'neutral' as const }
+  if (row.kind === 'listing_window') {
+    const observed = row.item?.observed_at ? Date.parse(row.item.observed_at) : NaN
+    if (guardUnknown || row.guard?.connection_status !== 'online' || !row.item ||
+        !Number.isFinite(observed) || now - observed > 300_000 || now - observed < -30_000) {
+      return { label:'未确认', tone:'neutral' as const }
+    }
+    return states[row.item.state]
+  }
   if (row.kind === 'unlinked') return { label:row.ambiguous ? '身份冲突' : '待关联', tone:'warning' as const }
   if (row.kind === 'sourcing' && row.agent) return row.sourcingUncertain || (row.agent.online &&
     (now / 1000 - row.agent.lastSeenAt > 90 || now / 1000 - row.agent.lastSeenAt < -300))

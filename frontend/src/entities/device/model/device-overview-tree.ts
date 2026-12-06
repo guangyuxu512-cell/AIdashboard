@@ -5,7 +5,7 @@ import type {
 
 export interface OverviewRow {
   key: string
-  kind: 'device' | 'group' | 'guard' | 'software' | 'shop' | 'sourcing' | 'unlinked'
+  kind: 'device' | 'group' | 'guard' | 'software' | 'shop' | 'sourcing' | 'listing_window' | 'unlinked'
   name: string
   device?: DeviceShopOverviewDto
   guard?: WatchdogOverviewDto
@@ -61,7 +61,7 @@ export function buildOverviewTree(
     const guard = guardsByDevice.get(id)
     const software: OverviewRow[] = [
       { key: `guard:${id}`, kind: 'guard', name: '看门狗', guard, device, guardUncertain: uncertainty.guard },
-      ...(guard?.items ?? []).map((item): OverviewRow => ({
+      ...(guard?.items ?? []).filter((item) => item.kind !== 'listing_window').map((item): OverviewRow => ({
         key: `software:${id}:${item.id}`, kind: 'software', name: item.name, guard, item, device, guardUncertain: uncertainty.guard,
       })),
     ]
@@ -69,9 +69,15 @@ export function buildOverviewTree(
       key: `shop:${id}:${shop.local_shop_id}`, kind: 'shop', name: shop.shop_name, device, shop,
     }))
     const accounts = (attached.get(id) ?? []).flatMap(agentRows)
+    const listingWindows = (guard?.items ?? []).filter((item) => item.kind === 'listing_window')
+      .map((item): OverviewRow => ({
+        key: `listing-window:${id}:${item.id}`, kind: 'listing_window', name: item.name,
+        guard, item, device, guardUncertain: uncertainty.guard,
+      }))
     const children: OverviewRow[] = [{ key: `group:${id}:software`, kind: 'group', name: '软件', children: software }]
     if (shops.length) children.push({ key: `group:${id}:shops`, kind: 'group', name: '抖店', children: shops })
     if (accounts.length) children.push({ key: `group:${id}:sourcing`, kind: 'group', name: '1688 账号', children: accounts })
+    if (listingWindows.length) children.push({ key: `group:${id}:listing`, kind: 'group', name: '聚水潭窗口', children: listingWindows })
     return { key: `device:${id}`, kind: 'device', name: device.device_name, device, guard, guardUncertain: uncertainty.guard, children }
   })
   for (const agent of unlinked) {
