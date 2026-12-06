@@ -31,4 +31,17 @@ describe('device overview status', () => {
     expect(sourcingSession(row, 1100_000)?.label).toBe('有效')
     expect(sourcingSession(row, 3000_000)?.label).toBe('待复验')
   })
+
+  it('does not present a stale or disconnected listing session as a live result', () => {
+    const now = Date.parse('2026-12-06T03:20:00Z')
+    const row = { kind:'listing_window', name:'窗口', key:'window',
+      guard:{ connection_status:'online', last_seen_at:new Date(now).toISOString() },
+      item:{ state:'valid', observed_at:new Date(now).toISOString() } } as OverviewRow
+    expect(overviewStatus(row, now)?.label).toBe('有效')
+    expect(overviewStatus({ ...row, guardUncertain:true }, now)?.label).toBe('未确认')
+    expect(overviewStatus({ ...row, guard:{ ...row.guard!, connection_status:'offline' } }, now)?.label).toBe('未确认')
+    expect(overviewStatus({ ...row, guard:{ ...row.guard!, last_seen_at:new Date(now + 300_001).toISOString() } }, now + 300_001)?.label).toBe('未确认')
+    expect(overviewStatus({ ...row, item:{ ...row.item!, state:'needs_verification' } }, now)?.label).toBe('需验证')
+    expect(overviewStatus({ ...row, item:{ ...row.item!, state:'unknown', observed_at:null } }, now)?.label).toBe('未确认')
+  })
 })

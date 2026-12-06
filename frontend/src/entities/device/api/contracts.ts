@@ -19,8 +19,9 @@ export interface DeviceWorkstationRuntimeReadDto {
 export interface WatchdogItemDto {
   id: string
   name: string
-  kind: 'process' | 'task_app' | 'rpa' | 'worker' | 'sourcing' | 'bit' | 'service' | 'plugin'
-  state: 'running' | 'busy' | 'offline' | 'network_error' | 'starting' | 'disabled' | 'uncertain' | 'error' | 'paused' | 'unconfigured'
+  kind: 'process' | 'task_app' | 'rpa' | 'worker' | 'sourcing' | 'bit' | 'service' | 'plugin' | 'listing' | 'listing_window'
+  state: 'running' | 'busy' | 'offline' | 'network_error' | 'starting' | 'disabled' | 'uncertain' | 'error' | 'paused' | 'unconfigured' | 'valid' | 'expired' | 'needs_verification' | 'unknown'
+  observed_at?: string | null
 }
 
 export interface WatchdogOverviewDto {

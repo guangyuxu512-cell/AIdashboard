@@ -86,7 +86,7 @@ const formatTime = (value?: string | number | null) => {
 }
 const columns: DataTableColumns<OverviewRow> = [
   { title:'设备 / 软件 / 账号', key:'name', tree: true, minWidth:250, render:(row) => row.name },
-  { title:'类型', key:'kind', width:135, render:(row) => ({ device:'设备', group:'', guard:'看门狗', software:'软件', shop:'抖店', sourcing:'1688 账号', unlinked:'1688 程序' })[row.kind] },
+  { title:'类型', key:'kind', width:135, render:(row) => ({ device:'设备', group:'', guard:'看门狗', software:'软件', shop:'抖店', sourcing:'1688 账号', listing_window:'聚水潭窗口', unlinked:'1688 程序' })[row.kind] },
   { title:'状态', key:'status', width:140, render:(row) => overviewStatus(row) ? h(StatusTag, overviewStatus(row)!) : '—' },
   { title:'抖店 / 1688 会话', key:'session', width:150, render:(row) => row.shop
     ? h(StatusTag, workerShopSessionStatusMeta(row.shop.session_status, row.shop.status_observed_at))

@@ -1,5 +1,10 @@
 # 数据库与 Migration 协作规范
 
+## 2026-12-06 上架看门狗顺序（0063 active）
+
+- 为 `feat/listing-watchdog-status-v1` 分配 `20261206_0063`，down 为当前代码单一 head `20261202_0062`。只为设备看门狗增加可空顺序号与独立窗口状态、接收时间；原普通软件快照及其 100 项约束保持，独立窗口最多 1000 项。不修改 Session、商品、任务或设备关联。旧版无序号及回退读取仍兼容，具体语义见对应契约。
+- Feature 验证仅使用独立可重建库 `control_center_feat_listing_watchdog_order` 或 CI 临时库；Integration 只使用 `control_center_integration` 并先备份。生产需经独立 Gate 2、Green、Release Gate 和备份，0063 本登记不代表已发布或已应用。降级只允许无新语义记录的专用 Feature 库；其他环境保留 Schema 与快照。
+
 ## 2026-12-02 RPA 原生执行器状态（0062 reserved）
 
 - 为 `feat/rpa-native-readiness-20261202` 预留业务库唯一 Slot `20261202_0062`，down 为 `20261129_0061`。仅新增独立工作站实例、能力、无敏感会话的店铺快照和服务端 fencing；不改旧 Worker、现有店铺映射或任何任务租约。
