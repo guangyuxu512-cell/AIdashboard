@@ -11,6 +11,7 @@ import type { ReportingEvent } from '../model/contracts'
 import {
   displayClock,
   displayTime,
+  overviewBusinessDay,
   reportTitle,
   type ActorCard,
 } from '../model/display'
@@ -37,7 +38,11 @@ function reportAccent(event: ReportingEvent): OverviewAccent {
 }
 
 function actorDetails(actor: ActorCard, full = false): string {
-  const time = full ? displayTime : displayClock
+  const time = (value: string) => {
+    const stamp = Date.parse(value)
+    return full || !Number.isFinite(stamp) || overviewBusinessDay(stamp) !== overviewBusinessDay(Date.now())
+      ? displayTime(value) : displayClock(value)
+  }
   const reported = actor.reportedAt ?? actor.acceptedAt
   return [
     actor.group,
