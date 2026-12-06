@@ -221,7 +221,8 @@ class Guard:
                 if diagnostic_state == "running":
                     marker = _read_snapshot(listing_root / "watchdog-diagnostic.json") or {}
                     fingerprint = (marker.get("processId"), marker.get("processStartedAt"), executable,
-                                   target["appVersion"], target["executableSha256"], target["appTreeSha256"])
+                                   target["appVersion"], target["executableSha256"], target["appTreeSha256"],
+                                   target["installationTreeSha256"])
                     if self.verified_diagnostics.get(item["id"]) != fingerprint:
                         checked, _, _ = diagnostic_presence(executable, listing_root, target)
                         current_marker = _read_snapshot(listing_root / "watchdog-diagnostic.json") or {}

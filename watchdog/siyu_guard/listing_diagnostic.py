@@ -25,21 +25,22 @@ def diagnostic_target(guard_root: Path, item_id: str, executable: str) -> dict |
         return None
     target = config["targets"].get(item_id)
     if not isinstance(target, dict) or set(target) != {
-            "mode", "executablePath", "appVersion", "executableSha256", "appTreeSha256"}:
+            "mode", "executablePath", "appVersion", "executableSha256", "appTreeSha256", "installationTreeSha256"}:
         return None
-    path, version, digest, tree = (target.get(key) for key in
-                                   ("executablePath", "appVersion", "executableSha256", "appTreeSha256"))
+    path, version, digest, tree, installation = (target.get(key) for key in
+        ("executablePath", "appVersion", "executableSha256", "appTreeSha256", "installationTreeSha256"))
     if (target.get("mode") != DIAGNOSTIC_MODE or not isinstance(path, str)
             or not Path(path).is_absolute() or not Path(executable).is_absolute() or _norm(path) != _norm(executable)
             or not isinstance(version, str) or not _VERSION.fullmatch(version)
             or not isinstance(digest, str) or not _SHA256.fullmatch(digest)
-            or not isinstance(tree, str) or not _SHA256.fullmatch(tree)):
+            or not isinstance(tree, str) or not _SHA256.fullmatch(tree)
+            or not isinstance(installation, str) or not _SHA256.fullmatch(installation)):
         return None
     return target
 
 
 def bind_diagnostic_target(guard_root: Path, item_id: str, executable: str,
-                           version: str, digest: str, tree_digest: str) -> bool:
+                           version: str, digest: str, tree_digest: str, installation_digest: str) -> bool:
     """Pin externally verified release hashes for one already configured listing item."""
     if not isinstance(item_id, str) or not _ITEM_ID.fullmatch(item_id):
         return False
@@ -49,7 +50,8 @@ def bind_diagnostic_target(guard_root: Path, item_id: str, executable: str,
         if (len(matches) != 1 or matches[0].get("kind") != "listing" or matches[0].get("enabled") is not True
                 or not isinstance(matches[0].get("path"), str) or not Path(executable).is_absolute()
                 or _norm(matches[0]["path"]) != _norm(executable)
-                or not verified_listing_installation(executable, version, digest, tree_digest, diagnostic=True)):
+                or not verified_listing_installation(executable, version, digest, tree_digest, diagnostic=True,
+                                                     installation_tree_digest=installation_digest)):
             return False
         with InstanceLock(guard_root, "listing-diagnostic-targets.lock") as acquired:
             if not acquired:
@@ -70,7 +72,8 @@ def bind_diagnostic_target(guard_root: Path, item_id: str, executable: str,
             if item_id not in targets and len(targets) >= 100:
                 return False
             targets[item_id] = {"mode": DIAGNOSTIC_MODE, "executablePath": executable,
-                                "appVersion": version, "executableSha256": digest, "appTreeSha256": tree_digest}
+                                "appVersion": version, "executableSha256": digest, "appTreeSha256": tree_digest,
+                                "installationTreeSha256": installation_digest}
             write_json(path, {"version": 1, "targets": targets})
         return True
     except (OSError, ValueError, TypeError):
@@ -118,17 +121,26 @@ def diagnostic_presence(executable: str, root: Path, target: dict, *, verify_int
         if not stat.S_ISREG(marker_stat.st_mode) or marker_path.is_symlink():
             return "unknown", "诊断状态未确认", False
         marker = _read_snapshot(marker_path)
-        identity = _identity(marker, executable)
-        if (identity is None or not isinstance(marker, dict) or marker.get("mode") != "diagnostic"
-                or any(marker.get(key) != target[key] for key in
-                       ("appVersion", "executableSha256", "appTreeSha256"))):
+        marker_executable = marker.get("executablePath") if isinstance(marker, dict) else None
+        identity = _identity(marker, marker_executable) if isinstance(marker_executable, str) else None
+        version = marker.get("appVersion") if isinstance(marker, dict) else None
+        digest = marker.get("executableSha256") if isinstance(marker, dict) else None
+        tree = marker.get("appTreeSha256") if isinstance(marker, dict) else None
+        if (identity is None or marker.get("mode") != "diagnostic"
+                or Path(marker_executable).name.lower() != Path(executable).name.lower()
+                or not isinstance(version, str) or not _VERSION.fullmatch(version)
+                or not isinstance(digest, str) or not _SHA256.fullmatch(digest)
+                or not isinstance(tree, str) or not _SHA256.fullmatch(tree)):
             return "unknown", "诊断状态未确认", False
         live = _diagnostic_live(identity)
         if live is True:
-            if previous_live is not False:
+            if (previous_live is not False or _norm(marker_executable) != _norm(executable)
+                    or any(marker.get(key) != target[key] for key in
+                           ("appVersion", "executableSha256", "appTreeSha256"))):
                 return "unknown", "进程状态未确认", False
             if verify_integrity and not verified_listing_installation(
-                    executable, target["appVersion"], target["executableSha256"], target["appTreeSha256"], diagnostic=True):
+                    executable, target["appVersion"], target["executableSha256"], target["appTreeSha256"],
+                    diagnostic=True, installation_tree_digest=target["installationTreeSha256"]):
                 return "unknown", "版本待核查", False
             return "running", "诊断运行中 · 待核查", False
         if live is None:
@@ -137,6 +149,7 @@ def diagnostic_presence(executable: str, root: Path, target: dict, *, verify_int
     if previous_live is not False or process_presence(executable) != "absent":
         return "unknown", "进程状态未确认", False
     if verify_integrity and not verified_listing_installation(
-            executable, target["appVersion"], target["executableSha256"], target["appTreeSha256"], diagnostic=True):
+            executable, target["appVersion"], target["executableSha256"], target["appTreeSha256"],
+            diagnostic=True, installation_tree_digest=target["installationTreeSha256"]):
         return "unknown", "版本待核查", False
     return "absent", "任务状态待核查", True

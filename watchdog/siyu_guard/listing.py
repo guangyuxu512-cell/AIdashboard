@@ -109,11 +109,14 @@ def _live(identity: tuple[int, float, str]) -> bool | None:
         return None
 
 
-def verified_listing_installation(executable: str, version: str, digest: str, tree_digest: str, *, diagnostic: bool = False) -> bool:
+def verified_listing_installation(executable: str, version: str, digest: str, tree_digest: str, *,
+                                  diagnostic: bool = False, installation_tree_digest: str = "") -> bool:
     """Check the configured release, not the executable's self-reported version."""
     if (not isinstance(version, str) or not _VERSION.fullmatch(version)
             or not isinstance(digest, str) or not _SHA256.fullmatch(digest)
-            or not isinstance(tree_digest, str) or not _SHA256.fullmatch(tree_digest)):
+            or not isinstance(tree_digest, str) or not _SHA256.fullmatch(tree_digest)
+            or (diagnostic and (not isinstance(installation_tree_digest, str)
+                                or not _SHA256.fullmatch(installation_tree_digest)))):
         return False
     try:
         program = Path(executable)
@@ -131,7 +134,8 @@ def verified_listing_installation(executable: str, version: str, digest: str, tr
                     and package.get("version") == version and package.get("main") == "dist/main.cjs"
                     and (not diagnostic or (type(package.get("siyuWatchdogDiagnostic")) is int
                                             and package["siyuWatchdogDiagnostic"] == 1))
-                    and application_tree_digest(app_root) == tree_digest)
+                    and application_tree_digest(app_root) == tree_digest
+                    and (not diagnostic or application_tree_digest(program.parent) == installation_tree_digest))
     except (OSError, ValueError):
         return False
 

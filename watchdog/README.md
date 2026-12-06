@@ -20,9 +20,9 @@
 安装负责人先按发布流程确认新上架程序的来源、完整安装包及整棵 `resources/app` 的摘要，并将守护里该项目路径切到已验证的新程序。随后在同一 Windows 用户下调用守护程序：
 
 ```text
-思余软件守护.exe --bind-listing-diagnostic <监控ID> <上架EXE绝对路径> <版本号> <EXE的SHA256> <app整树SHA256>
+思余软件守护.exe --bind-listing-diagnostic <监控ID> <上架EXE绝对路径> <版本号> <EXE的SHA256> <app整树SHA256> <安装目录整树SHA256>
 ```
 
-程序要求该监控项已启用且路径完全一致，核对包名、版本、`main`、整数能力标记 `siyuWatchdogDiagnostic: 1`、EXE 及 app 整树后，才将指定身份原子写入当前用户 `%LOCALAPPDATA%\SiyuWatchdog\listing-diagnostic-targets.json`；失败返回非零并保留旧登记。摘要来自已验证的发行资料，不从旧活动文件或运行程序自报推断。登记不包含账号或密钥；更换发行包须重新验证和登记。
+程序要求该监控项已启用且路径完全一致，核对包名、版本、`main`、整数能力标记 `siyuWatchdogDiagnostic: 1`、EXE、app 整树及包含 DLL 等运行时文件的完整安装目录后，才将指定身份原子写入当前用户 `%LOCALAPPDATA%\SiyuWatchdog\listing-diagnostic-targets.json`；失败返回非零并保留旧登记。两个目录树均按 UTF-8 相对路径字节排序，逐文件输入路径、NUL、小写 SHA-256 文本与换行后计算整体 SHA-256，拒绝链接与不可读文件。摘要来自已验证的发行资料，不从旧活动文件或运行程序自报推断。安装目录使用不可变的版本目录，用户数据仍在 userData；登记不包含账号或密钥，更换发行包须重新验证和登记。
 
 守护在允许启动前再次核对登记、发行树和实际进程，并按原有 30 秒等待与退避处理。诊断进程首次出现时核验其真实 PID、进程创建时间和命令行；同一诊断进程持续运行期间复用该次发行树核验结果，退出后的下一次启动必须重新核验。守护重启后也会重新核验运行中的诊断进程。

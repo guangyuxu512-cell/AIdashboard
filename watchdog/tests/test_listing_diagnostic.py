@@ -24,7 +24,8 @@ def release(tmp_path):
     (tree / 'dist' / 'main.cjs').write_bytes(b'diagnostic program')
     target = {'mode': diagnostic.DIAGNOSTIC_MODE, 'executablePath': str(app), 'appVersion': '0.3.47',
               'executableSha256': hashlib.sha256(app.read_bytes()).hexdigest(),
-              'appTreeSha256': listing.application_tree_digest(tree)}
+              'appTreeSha256': listing.application_tree_digest(tree),
+              'installationTreeSha256': listing.application_tree_digest(app.parent)}
     return app, tree, target
 
 
@@ -45,7 +46,8 @@ def test_binding_requires_explicit_release_identity_and_capability(tmp_path):
     root = tmp_path / 'guard'
     write_json(root / 'config.json', {'items': [{'id': 'listing-1', 'kind': 'listing',
                'path': str(app), 'enabled': True, 'restart': True}]})
-    args = (root, 'listing-1', str(app), target['appVersion'], target['executableSha256'], target['appTreeSha256'])
+    args = (root, 'listing-1', str(app), target['appVersion'], target['executableSha256'],
+            target['appTreeSha256'], target['installationTreeSha256'])
     assert not diagnostic.bind_diagnostic_target(*args[:-1], '0' * 64)
     assert not (root / 'listing-diagnostic-targets.json').exists()
     assert diagnostic.bind_diagnostic_target(*args)
@@ -54,7 +56,7 @@ def test_binding_requires_explicit_release_identity_and_capability(tmp_path):
     package = tree / 'package.json'
     write_json(package, {'name': 'jushuitan-douyin-publisher', 'version': '0.3.47', 'main': 'dist/main.cjs'})
     changed_tree = listing.application_tree_digest(tree)
-    assert not diagnostic.bind_diagnostic_target(*args[:-1], changed_tree)
+    assert not diagnostic.bind_diagnostic_target(*args[:-2], changed_tree, listing.application_tree_digest(app.parent))
     assert diagnostic.diagnostic_target(root, 'listing-1', str(app)) == target
 
 
@@ -66,7 +68,8 @@ def test_binding_preserves_corrupt_existing_authority(tmp_path):
     authority = root / 'listing-diagnostic-targets.json'
     authority.write_bytes(b'{corrupt')
     assert not diagnostic.bind_diagnostic_target(root, 'listing-1', str(app), target['appVersion'],
-                                                 target['executableSha256'], target['appTreeSha256'])
+                                                 target['executableSha256'], target['appTreeSha256'],
+                                                 target['installationTreeSha256'])
     assert authority.read_bytes() == b'{corrupt'
 
 
@@ -97,6 +100,17 @@ def test_uncertain_checkpoint_may_only_start_verified_diagnostic(tmp_path, monke
     assert not diagnostic.diagnostic_presence(str(app), root, target)[2]
 
 
+def test_runtime_file_change_blocks_even_when_exe_and_app_tree_match(tmp_path, monkeypatch):
+    app, _, target = release(tmp_path)
+    root = tmp_path / 'data'
+    write_json(root / 'watchdog-activity.json', activity(app))
+    monkeypatch.setattr(diagnostic, '_live', lambda _: False)
+    monkeypatch.setattr(diagnostic, 'process_presence', lambda _: 'absent')
+    assert diagnostic.diagnostic_presence(str(app), root, target)[2]
+    (app.parent / 'resources.pak').write_bytes(b'unverified runtime')
+    assert diagnostic.diagnostic_presence(str(app), root, target) == ('unknown', '版本待核查', False)
+
+
 def test_old_process_path_and_malformed_markers_are_not_trusted(tmp_path, monkeypatch):
     app, _, target = release(tmp_path)
     root = tmp_path / 'data'
@@ -108,6 +122,30 @@ def test_old_process_path_and_malformed_markers_are_not_trusted(tmp_path, monkey
     write_json(root / 'watchdog-diagnostic.json', {'version': 1, 'mode': 'diagnostic'})
     assert not diagnostic.diagnostic_presence(str(app), root, target)[2]
     write_json(root / 'watchdog-activity.json', activity(app, old_path=old.with_name('different.exe')))
+    assert not diagnostic.diagnostic_presence(str(app), root, target)[2]
+
+
+def test_exited_prior_diagnostic_marker_allows_verified_new_release(tmp_path, monkeypatch):
+    app, _, target = release(tmp_path)
+    root = tmp_path / 'data'
+    old_path = tmp_path / 'previous-release' / app.name
+    write_json(root / 'watchdog-activity.json', activity(app, old_path=old_path))
+    prior = {'version': 1, 'mode': 'diagnostic', 'processId': 202, 'processStartedAt': 200.0,
+             'executablePath': str(old_path), 'appVersion': '0.3.46',
+             'executableSha256': 'c' * 64, 'appTreeSha256': 'd' * 64}
+    write_json(root / 'watchdog-diagnostic.json', prior)
+    before = (root / 'watchdog-diagnostic.json').read_bytes()
+    monkeypatch.setattr(diagnostic, '_live', lambda _: False)
+    monkeypatch.setattr(diagnostic, 'process_presence', lambda _: 'absent')
+    monkeypatch.setattr(diagnostic, '_diagnostic_live', lambda _: False)
+    assert diagnostic.diagnostic_presence(str(app), root, target) == ('absent', '任务状态待核查', True)
+    assert (root / 'watchdog-diagnostic.json').read_bytes() == before
+    monkeypatch.setattr(diagnostic, '_diagnostic_live', lambda _: True)
+    assert not diagnostic.diagnostic_presence(str(app), root, target)[2]
+    monkeypatch.setattr(diagnostic, '_diagnostic_live', lambda _: None)
+    assert not diagnostic.diagnostic_presence(str(app), root, target)[2]
+    write_json(root / 'watchdog-diagnostic.json', {**prior, 'appTreeSha256': 'invalid'})
+    monkeypatch.setattr(diagnostic, '_diagnostic_live', lambda _: False)
     assert not diagnostic.diagnostic_presence(str(app), root, target)[2]
 
 
@@ -291,10 +329,12 @@ def test_real_electron_diagnostic_identity_without_touching_prior_checkpoint(tmp
     original = (data / 'watchdog-activity.json').read_bytes()
     target = {'mode': diagnostic.DIAGNOSTIC_MODE, 'executablePath': str(app), 'appVersion': package['version'],
               'executableSha256': hashlib.sha256(app.read_bytes()).hexdigest(),
-              'appTreeSha256': listing.application_tree_digest(tree)}
+              'appTreeSha256': listing.application_tree_digest(tree),
+              'installationTreeSha256': listing.application_tree_digest(app.parent)}
     configure(root, app, target)
     assert diagnostic.bind_diagnostic_target(root, 'listing-1', str(app), target['appVersion'],
-                                             target['executableSha256'], target['appTreeSha256'])
+                                             target['executableSha256'], target['appTreeSha256'],
+                                             target['installationTreeSha256'])
     monkeypatch.setenv('APPDATA', str(roaming))
     env = dict(os.environ, JST_PUBLISHER_TEST='1', JST_TEST_USER_DATA=str(data))
     child = subprocess.Popen([str(app), diagnostic.DIAGNOSTIC_ARGUMENT], env=env, cwd=str(app.parent),
@@ -329,7 +369,7 @@ def test_packaged_guard_binds_only_matching_diagnostic_release(tmp_path):
                'path': str(app), 'enabled': True, 'restart': True}]})
     env = dict(os.environ, SIYU_GUARD_DATA_ROOT=str(root))
     args = [guard_exe, '--bind-listing-diagnostic', 'listing-1', str(app), target['appVersion'],
-            target['executableSha256'], target['appTreeSha256']]
+            target['executableSha256'], target['appTreeSha256'], target['installationTreeSha256']]
     result = subprocess.run(args, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL, timeout=30, check=False,
                             creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
