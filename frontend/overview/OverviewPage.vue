@@ -55,8 +55,8 @@ import {
   periodOptions,
   reportTitle,
   retainListingShopNames,
-  useOverviewPreferences,
 } from './model/display'
+import { useOverviewPreferences } from './model/preferences'
 import { useOverviewUpdate } from './model/useOverviewUpdate'
 import { createManagedActors, getAiDirectory } from './model/ai-management'
 import AiManagement from './ui/AiManagement.vue'
@@ -90,7 +90,9 @@ const period = computed<OverviewPeriod>({
 const now = useTimestamp({ interval: 5000 })
 const liveClock = computed(() => displayClock(now.value))
 const settingsOpen = ref(false)
-const { preferences, update } = useOverviewPreferences(userId)
+const { preferences, update, ready: preferencesReady, saving: preferencesSaving,
+  syncing: preferencesSyncing, syncFailed: preferencesSyncFailed, synchronize: synchronizePreferences } =
+  useOverviewPreferences(userId, (text) => message.warning(text))
 const detailOpen = ref(false)
 const controlOpen = ref(false)
 const aiOpen = ref(false)
@@ -539,7 +541,10 @@ async function fullscreen() {
       :boards="boards"
       :actors="dashboardActors"
       :preferences="preferences"
+      :disabled="!preferencesReady || preferencesSaving || preferencesSyncing"
+      :sync-failed="preferencesSyncFailed"
       @update="update"
+      @retry="synchronizePreferences"
     />
     <ReportDetails v-model:show="detailOpen" v-bind="detail" />
     <ControlDetails
