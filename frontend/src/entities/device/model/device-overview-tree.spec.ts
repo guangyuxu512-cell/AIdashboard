@@ -50,4 +50,18 @@ describe('device overview hierarchy', () => {
     const result = buildOverviewTree(devices, guards, [moved], [{ installation_id:'installation', device_id:'two', host_name:'PC-HOST' }])
     expect(result.at(-1)?.kind).toBe('unlinked')
   })
+
+  it('shows listing windows as separate account rows under their reporting device', () => {
+    const window = { id:'window-a', name:'同名窗口', kind:'listing_window' as const, state:'valid' as const,
+      observed_at:'2026-12-06T03:20:00Z' }
+    const items = [{ id:'listing', name:'上架软件', kind:'listing' as const, state:'running' as const }, window]
+    const result = buildOverviewTree(devices, guards.map((guard) => ({ ...guard, items })), [], [])
+    for (const row of result) {
+      expect(row.children?.find((group) => group.name === '软件')?.children?.map((entry) => entry.name))
+        .toEqual(['看门狗', '上架软件'])
+      expect(row.children?.find((group) => group.name === '聚水潭窗口')?.children?.[0]?.name).toBe('同名窗口')
+    }
+    expect(result[0]?.children?.at(-1)?.children?.[0]?.key).not.toBe(result[1]?.children?.at(-1)?.children?.[0]?.key)
+    expect(filterOverviewTree(result, '同名窗口')).toHaveLength(2)
+  })
 })

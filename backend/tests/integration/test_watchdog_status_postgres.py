@@ -110,6 +110,19 @@ def test_actual_reporter_to_device_api_and_database(postgresql_engine, tmp_path)
             assert row is not None
             assert row.items == [{"id":"rpa", "name":"店群", "kind":"rpa", "state":"running"}]
             assert session.get(DeviceRuntime, device_id) is None
+        observed = datetime.now(UTC).isoformat()
+        write_json(root / "status.json", {"updated_at":time.time(), "items":[
+            {"id":"listing", "name":"上架", "kind":"listing", "state":"工作中"},
+            {"id":"window-a", "name":"窗口 A", "kind":"listing_window", "state":"valid", "observed_at":observed},
+            {"id":"window-b", "name":"窗口 B", "kind":"listing_window", "state":"needs_verification", "observed_at":observed}]})
+        assert report_once(root, runtime, lambda _: token, client_factory=client_factory)
+        with Session(postgresql_engine) as session:
+            row = session.get(DeviceWatchdogStatus, device_id)
+            assert [item['state'] for item in row.items] == ['busy', 'valid', 'needs_verification']
+            device = session.get(Device, device_id)
+            projected = watchdog_overview(session, [device])[0]
+            assert [item.state for item in projected.items] == ['busy', 'valid', 'needs_verification']
+            assert projected.items[1].observed_at is not None
     finally:
         with Session(postgresql_engine) as session:
             session.execute(delete(DeviceWatchdogStatus).where(DeviceWatchdogStatus.device_id == device_id))

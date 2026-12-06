@@ -28,6 +28,16 @@ interface HealthPanel {
 
 function present(row: OverviewRow, now: number): HealthLine {
   const runtime = overviewStatus(row, now)
+  if (row.kind === 'listing_window') {
+    return {
+      key: row.key,
+      name: row.name,
+      meta: '聚水潭',
+      statuses: runtime ? [{ ...runtime, label: '会话 ' + runtime.label }] : [],
+      time: row.item?.observed_at,
+      abnormal: runtime?.tone !== 'success',
+    }
+  }
   if (row.shop) {
     const session = workerShopSessionStatusMeta(
       row.shop.session_status,
@@ -87,7 +97,7 @@ export function presentHealth(rows: OverviewRow[], now: number): HealthPanel[] {
       .filter((entry) => entry.kind === 'software' || entry.kind === 'guard')
       .map((entry) => present(entry, now))
     const accounts = entries
-      .filter((entry) => entry.kind === 'shop' || entry.kind === 'sourcing')
+      .filter((entry) => entry.kind === 'shop' || entry.kind === 'sourcing' || entry.kind === 'listing_window')
       .map((entry) => present(entry, now))
     const state = overviewStatus(row, now) ?? {
       label: '未确认',

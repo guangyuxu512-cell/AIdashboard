@@ -23,7 +23,7 @@ from siyu_guard.probes import bit_windows, collector_windows, sourcing_bootstrap
 from siyu_guard.storage import data_root, load_config, read_json, write_json
 
 
-KINDS = {"普通程序": "process", "店群执行端": "rpa", "任务型程序": "task_app", "Worker": "worker", "1688 采集": "sourcing", "比特浏览器": "bit",
+KINDS = {"普通程序": "process", "店群执行端": "rpa", "任务型程序": "task_app", "Worker": "worker", "1688 采集": "sourcing", "聚水潭上架": "listing", "比特浏览器": "bit",
          "Windows 服务": "service", "采集插件": "plugin"}
 
 

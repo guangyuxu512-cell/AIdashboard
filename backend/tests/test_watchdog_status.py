@@ -72,3 +72,24 @@ def test_overview_requires_device_access():
     app.dependency_overrides[get_database_session] = lambda: object()
     app.dependency_overrides[get_device_service] = lambda: object()
     assert TestClient(app).get("/api/v1/devices/watchdog-overview").status_code == 403
+
+
+def test_listing_window_contract_and_per_window_freshness():
+    now, device_id = datetime.now(UTC), uuid4()
+    fresh = {'id': 'window-a', 'name': '窗口 A', 'kind': 'listing_window', 'state': 'valid',
+             'observed_at': now.isoformat()}
+    stale = {**fresh, 'id': 'window-b', 'name': '窗口 B', 'state': 'expired',
+             'observed_at': (now - timedelta(seconds=301)).isoformat()}
+    pending = {**fresh, 'id': 'window-c', 'name': '窗口 C', 'state': 'unknown', 'observed_at': None}
+    report = WatchdogReport.model_validate({'version': '0.1.4', 'items': [fresh, stale, pending]})
+    assert [item.state for item in report.items] == ['valid', 'expired', 'unknown']
+    for bad in ({**fresh, 'observed_at': None}, {**fresh, 'kind': 'listing'},
+                {**fresh, 'state': 'busy'}, {**fresh, 'cookie': 'synthetic'}):
+        with pytest.raises(ValidationError):
+            WatchdogReport.model_validate({'version': '0.1.4', 'items': [bad]})
+    device = SimpleNamespace(device_id=device_id, display_name='测试设备', enabled=True)
+    row = SimpleNamespace(device_id=device_id, version='0.1.4', items=[fresh, stale, pending], last_seen_at=now)
+    session = SimpleNamespace(scalars=lambda _: [row])
+    assert [item.state for item in watchdog_overview(session, [device], now=now)[0].items] == ['valid', 'unknown', 'unknown']
+    row.last_seen_at = now - timedelta(seconds=91)
+    assert all(item.state == 'unknown' for item in watchdog_overview(session, [device], now=now)[0].items)

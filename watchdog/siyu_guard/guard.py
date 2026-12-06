@@ -11,6 +11,7 @@ from pathlib import Path
 
 import psutil
 
+from siyu_guard.listing import listing_presence, listing_windows
 from siyu_guard.probes import bit_api, bit_window_presence, collector_recovery_status, collector_status, open_bit_window, process_presence, rpa_presence, rpa_restart_readiness, sourcing_presence, worker_presence, worker_snapshot
 from siyu_guard.storage import load_config, read_json, write_json
 
@@ -70,14 +71,14 @@ class Guard:
     @staticmethod
     def _identity(item: dict) -> tuple:
         kind = item.get("kind")
-        if kind in ("process", "task_app", "rpa", "worker", "bit", "sourcing"):
+        if kind in ("process", "task_app", "rpa", "worker", "bit", "sourcing", "listing"):
             return ("path", os.path.normcase(os.path.realpath(os.path.abspath(str(item.get("path", ""))))))
         if kind == "service":
             return ("service", str(item.get("service", "")).lower())
         return (str(kind), str(item.get("url", "")), str(item.get("browser_id", "")))
 
     def poll(self) -> list[dict]:
-        rows = []
+        rows, window_rows = [], []
         config = load_config(self.root)
         items = [item for item in config.get("items", []) if isinstance(item, dict)]
         identities = [self._identity(item) for item in items if item.get("enabled") is True]
@@ -99,6 +100,26 @@ class Guard:
                     # Do not leak paths, tokens, exception text, or response bodies.
                     row["state"] = "检查异常"
             rows.append(row)
+            if item.get("enabled") is True and item.get("kind") == "listing" and row["state"] != "重复配置":
+                try:
+                    root = Path(os.environ.get("APPDATA", ".")) / "jushuitan-douyin-publisher"
+                    window_rows.extend(listing_windows(str(item.get("path", "")), root, item["id"]))
+                except Exception:
+                    # A malformed local snapshot must not block other monitored software.
+                    pass
+        if len(rows) + len(window_rows) > 1000:
+            # Preserve a visible indication rather than failing the whole report.
+            rows = rows[:999]
+            rows.extend(window_rows[:999 - len(rows)])
+            used = {row["id"] for row in rows}
+            suffix = 0
+            overflow_id = "listing-window-overflow-0"
+            while overflow_id in used:
+                suffix += 1
+                overflow_id = f"listing-window-overflow-{suffix}"
+            rows.append({"id": overflow_id, "name": "其余监测项目", "kind": "listing_window", "state": "unknown"})
+        else:
+            rows.extend(window_rows)
         write_json(self.root / "status.json", {"pid": os.getpid(), "updated_at": time.time(), "items": rows})
         return rows
 
@@ -169,6 +190,9 @@ class Guard:
         elif kind == "sourcing":
             roaming = Path(os.environ.get("APPDATA", "."))
             presence, detail, sourcing_idle = sourcing_presence(str(item.get("path", "")), roaming / "1688采集")
+        elif kind == "listing":
+            roaming = Path(os.environ.get("APPDATA", "."))
+            presence, detail, listing_idle = listing_presence(str(item.get("path", "")), roaming / "jushuitan-douyin-publisher")
         elif kind in ("task_app", "rpa") and Path(str(item.get("path", ""))).name.lower() == "店群自动化软件.exe":
             presence = rpa_presence(str(item.get("path", "")), Path(os.environ.get("APPDATA", ".")) / "店群自动化软件" / "data")
         elif kind in ("process", "bit", "task_app"):
@@ -185,13 +209,17 @@ class Guard:
                 return "运行中 · " + bit_api()
             if kind == "sourcing":
                 return detail
+            if kind == "listing":
+                return detail
             return "运行中"
         if presence != "absent":
             self.missing_since.pop(key, None)
-            return detail if kind == "sourcing" else "状态未确认"
+            return detail if kind in ("sourcing", "listing") else "状态未确认"
         if kind == "worker" and not worker_snapshot(worker_root(item))[1]:
             return "已退出 · 任务状态待核查"
         if kind == "sourcing" and not sourcing_idle:
+            return "已退出 · " + detail
+        if kind == "listing" and not listing_idle:
             return "已退出 · " + detail
         is_rpa = kind in ("task_app", "rpa") and Path(str(item.get("path", ""))).name.lower() == "店群自动化软件.exe"
         if is_rpa:
@@ -219,6 +247,12 @@ class Guard:
                 if rpa_presence(str(item.get("path", "")), data) != "absent":
                     return "状态未确认"
                 self.launcher(str(item.get("path", "")), rpa=True)
+            elif kind == "listing":
+                # Recheck immediately before launch to avoid racing another app instance.
+                current, _, safe = listing_presence(str(item.get("path", "")), roaming / "jushuitan-douyin-publisher")
+                if current != "absent" or not safe:
+                    return "状态未确认"
+                self.launcher(str(item.get("path", "")))
             else:
                 self.launcher(str(item.get("path", "")), worker=kind == "worker")
             result = "启动中"

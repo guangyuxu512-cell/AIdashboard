@@ -13,7 +13,8 @@ import httpx
 from siyu_guard import __version__
 from siyu_guard.storage import read_json
 
-_KINDS = {"process", "task_app", "rpa", "worker", "sourcing", "bit", "service", "plugin"}
+_KINDS = {"process", "task_app", "rpa", "worker", "sourcing", "bit", "service", "plugin", "listing", "listing_window"}
+_LISTING_STATES = {"valid", "expired", "needs_verification", "unknown"}
 _ID = re.compile(r"[A-Za-z0-9_-]{1,80}\Z")
 
 
@@ -61,7 +62,7 @@ def report_once(root: Path, execution_root: Path, unprotect, *, client_factory=h
         if not token or any(c in token for c in "\r\n\x00"):
             return False
         source = status.get("items")
-        if not isinstance(source, list) or len(source) > 100:
+        if not isinstance(source, list) or len(source) > 1000:
             return False
         items, seen = [], set()
         for row in source:
@@ -74,7 +75,15 @@ def report_once(root: Path, execution_root: Path, unprotect, *, client_factory=h
                     or kind not in _KINDS or not isinstance(state, str)):
                 return False
             seen.add(item_id)
-            items.append({"id": item_id, "name": name.strip(), "kind": kind, "state": health_code(state)})
+            if kind == "listing_window":
+                if state not in _LISTING_STATES:
+                    return False
+                item = {"id": item_id, "name": name.strip(), "kind": kind, "state": state}
+                if row.get("observed_at") is not None:
+                    item["observed_at"] = row["observed_at"]
+                items.append(item)
+            else:
+                items.append({"id": item_id, "name": name.strip(), "kind": kind, "state": health_code(state)})
         with client_factory(timeout=5, trust_env=False, follow_redirects=False) as client:
             response = client.put(origin + "/api/v1/worker/watchdog-status",
                                   headers={"Authorization": "Bearer " + token, "X-Device-ID": device_id},

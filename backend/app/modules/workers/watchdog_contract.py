@@ -3,21 +3,32 @@ from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
 
 class WatchdogItem(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     id: str = Field(min_length=1, max_length=80, pattern=r"^[A-Za-z0-9_-]+$")
     name: str = Field(min_length=1, max_length=100, pattern=r"^[^\x00-\x1f\x7f]+$")
-    kind: Literal["process", "task_app", "rpa", "worker", "sourcing", "bit", "service", "plugin"]
-    state: Literal["running", "busy", "offline", "network_error", "starting", "disabled", "uncertain", "error", "paused", "unconfigured"]
+    kind: Literal["process", "task_app", "rpa", "worker", "sourcing", "bit", "service", "plugin", "listing", "listing_window"]
+    state: Literal["running", "busy", "offline", "network_error", "starting", "disabled", "uncertain", "error", "paused", "unconfigured", "valid", "expired", "needs_verification", "unknown"]
+    observed_at: AwareDatetime | None = None
+
+    @model_validator(mode="after")
+    def window_state(self):
+        window_states = {"valid", "expired", "needs_verification", "unknown"}
+        if self.kind == "listing_window":
+            if self.state not in window_states or (self.state != "unknown" and self.observed_at is None):
+                raise ValueError("invalid listing window observation")
+        elif self.state in window_states or self.observed_at is not None:
+            raise ValueError("session observations apply only to listing windows")
+        return self
 
 
 class WatchdogReport(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     version: str = Field(min_length=1, max_length=32, pattern=r"^[0-9A-Za-z.+-]+$")
-    items: list[WatchdogItem] = Field(max_length=100)
+    items: list[WatchdogItem] = Field(max_length=1000)
 
     @model_validator(mode="after")
     def unique_items(self):
