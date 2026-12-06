@@ -19,6 +19,7 @@ from app.modules.assets.api import router as assets_router
 from app.modules.devices.api import router as devices_router
 from app.modules.human_auth.api import router as human_auth_router
 from app.modules.notifications.api import router as notifications_router
+from app.modules.overview_preferences.api import router as overview_preferences_router
 from app.modules.reporting.api import router as reporting_router
 from app.modules.ai_management.api import router as ai_management_router
 from app.modules.operating_dashboard.api import router as operating_dashboard_router
@@ -104,6 +105,7 @@ def create_app() -> FastAPI:
     application.include_router(audit_log_router)
     application.include_router(assets_router)
     application.include_router(users_router)
+    application.include_router(overview_preferences_router)
     application.include_router(devices_router)
     application.include_router(notifications_router)
     application.include_router(reporting_router)
