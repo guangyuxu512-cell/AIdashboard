@@ -93,6 +93,33 @@ def test_group_actor_concurrent_retry_is_ordered_and_isolated(store):
             ReportingEvent.source == source, ReportingEvent.event_id == "group-old-unknown")) == 0
 
 
+def test_actor_mixed_sequence_rejects_ambiguous_concurrent_completion(store):
+    factory, source, token = store
+    def actor_event(event_id, status, detail):
+        return EventCreate.model_validate({"schemaVersion": "1.0", "eventId": event_id,
+            "eventType": "actor.status", "source": source, "occurredAt": "2026-12-02T08:00:00+08:00",
+            "subject": {"type": "actor", "id": "synthetic-ai"}, "actor": {"id": "synthetic-ai"},
+            "status": status, "detail": detail})
+    with factory() as session:
+        ReportingService(session).ingest(actor_event("actor-start", "working", {"stateSequence": 1}), token)
+    sequenced = actor_event("actor-end", "completed", {"stateSequence": 2})
+    unsequenced = actor_event("actor-ambiguous", "completed", {})
+    def send(data):
+        with factory() as session:
+            try:
+                ReportingService(session).ingest(data, token)
+                return "accepted"
+            except ReportingConflict:
+                return "conflict"
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert list(pool.map(send, [sequenced, unsequenced])) == ["accepted", "conflict"]
+    with factory() as session:
+        rows, total = ReportingService(session).repository.latest_actors(source, 1, 10, identity_order=True)
+        assert total == 1 and rows[0].event_id == "actor-end" and rows[0].status == "completed"
+        assert session.scalar(select(func.count()).select_from(ReportingEvent).where(
+            ReportingEvent.source == source, ReportingEvent.event_id == "actor-ambiguous")) == 0
+
+
 def test_overview_reads_large_reporting_history_with_product_deduplication(store):
     factory, _, _ = store
     with factory() as session:
