@@ -1,3 +1,6 @@
+import { useStorage } from '@vueuse/core'
+import { computed } from 'vue'
+
 import type {
   ActorReport,
   Board,
@@ -526,7 +529,7 @@ const emptyPreference = (): DisplayPreference => ({
   trackHidden: [],
   pinned: [],
 })
-export const defaultPreferences = () =>
+const defaultPreferences = () =>
   Object.fromEntries(
     [...boardIds, 'actors'].map((id) => [
       id,
@@ -550,21 +553,31 @@ export function orderedCards<T extends { id: string }>(
 
 function stringArray(value: unknown): string[] {
   return Array.isArray(value)
-    ? [...new Set(value.filter((id): id is string => typeof id === 'string' && id.length > 0 && id.length <= 200))].slice(0, 500)
+    ? [...new Set(value.filter((id): id is string => typeof id === 'string'))]
     : []
 }
 
-export function normalizePreferences(input: Partial<Record<PreferenceArea, DisplayPreference>> | null | undefined) {
-  const values = defaultPreferences()
-  for (const id of [...boardIds, 'actors'] as const) {
-    const raw = input?.[id]
-    if (!raw) continue
-    values[id] = {
-      order: stringArray(raw.order),
-      hidden: stringArray(raw.hidden),
-      trackHidden: stringArray(raw.trackHidden),
-      pinned: stringArray(raw.pinned),
+export function useOverviewPreferences(userId: string) {
+  const stored = useStorage<Record<PreferenceArea, DisplayPreference>>(
+    'mirgeagent.cards.v1.' + userId,
+    defaultPreferences(),
+  )
+  const preferences = computed(() => {
+    const values = defaultPreferences()
+    for (const id of [...boardIds, 'actors'] as const) {
+      const raw = stored.value?.[id]
+      if (!raw) continue
+      values[id] = {
+        order: stringArray(raw.order),
+        hidden: stringArray(raw.hidden),
+        trackHidden: stringArray(raw.trackHidden),
+        pinned: stringArray(raw.pinned),
+      }
     }
+    return values
+  })
+  function update(area: PreferenceArea, value: DisplayPreference) {
+    stored.value = { ...preferences.value, [area]: value }
   }
-  return values
+  return { preferences, update }
 }

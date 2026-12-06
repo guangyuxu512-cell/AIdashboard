@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { NAlert, NCheckbox, NModal, NSelect } from 'naive-ui'
+import { NCheckbox, NModal, NSelect } from 'naive-ui'
 import { computed, ref, watch } from 'vue'
 
 import AppButton from '@/shared/ui/AppButton.vue'
@@ -18,12 +18,9 @@ const props = defineProps<{
   boards: Board[]
   actors: ActorCard[]
   preferences: Record<PreferenceArea, DisplayPreference>
-  disabled: boolean
-  syncFailed: boolean
 }>()
 const emit = defineEmits<{
   update: [area: PreferenceArea, value: DisplayPreference]
-  retry: []
 }>()
 const area = ref<PreferenceArea>('operations')
 const trackId = ref<string | null>(null)
@@ -108,10 +105,6 @@ function pinTrack(pinned: boolean) {
     :bordered="false"
   >
     <div class="overview-form">
-      <NAlert v-if="syncFailed" type="warning" :show-icon="false">
-        看板设置暂未同步，当前显示本机保存的配置。
-        <AppButton size="small" @click="emit('retry')">重试同步</AppButton>
-      </NAlert>
       <label for="overview-setting-area">区域</label>
       <NSelect
         v-model:value="area"
@@ -123,22 +116,20 @@ function pinTrack(pinned: boolean) {
         <li v-for="(item, i) in cards" :key="item.id">
           <NCheckbox
             :checked="!preference.hidden.includes(item.id)"
-            :disabled="disabled"
-            :aria-disabled="disabled"
             @update:checked="showMetric(item.id, $event)"
           >
             {{ item.label }}
           </NCheckbox>
           <div class="overview-actions">
             <AppButton
-              :disabled="disabled || i === 0"
+              :disabled="i === 0"
               size="small"
               :aria-label="'上移 ' + item.label"
               @click="move(i, -1)"
               >↑</AppButton
             >
             <AppButton
-              :disabled="disabled || i === cards.length - 1"
+              :disabled="i === cards.length - 1"
               size="small"
               :aria-label="'下移 ' + item.label"
               @click="move(i, 1)"
@@ -158,15 +149,11 @@ function pinTrack(pinned: boolean) {
         <div v-if="trackId" class="overview-actions">
           <NCheckbox
             :checked="!preference.trackHidden.includes(trackId)"
-            :disabled="disabled"
-            :aria-disabled="disabled"
             @update:checked="showTrack"
             >显示卡片</NCheckbox
           >
           <NCheckbox
             :checked="preference.pinned.includes(trackId)"
-            :disabled="disabled"
-            :aria-disabled="disabled"
             @update:checked="pinTrack"
             >置顶卡片</NCheckbox
           >
