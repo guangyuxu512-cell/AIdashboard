@@ -92,7 +92,7 @@ def create_app() -> FastAPI:
                 "X-Request-ID",
                 "X-Team-ID",
             ],
-            expose_headers=["X-Request-ID"],
+            expose_headers=["X-Request-ID", "X-Reporting-Sort"],
         )
     application.add_middleware(RequestLoggingMiddleware)
     install_exception_handlers(application)

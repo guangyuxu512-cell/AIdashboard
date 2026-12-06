@@ -31,21 +31,34 @@ class ReportingRepository:
             values["group_id"] = event.group_id
         insert = insert_fn(model).values(**values)
         new, current = insert.excluded, model
+        newer_time = tuple_(new.occurred_at, new.accepted_at, new.event_id) > tuple_(
+            current.occurred_at, current.accepted_at, current.event_id)
         is_newer = or_(
-            and_(new.state_sequence.is_not(None), current.state_sequence.is_(None)),
+            and_(new.state_sequence.is_not(None), current.state_sequence.is_(None),
+                 newer_time if event.event_type == "actor.status" else True),
             and_(new.state_sequence.is_not(None), current.state_sequence.is_not(None),
                  new.state_sequence > current.state_sequence),
-            and_(new.state_sequence.is_(None), current.state_sequence.is_(None),
-                 tuple_(new.occurred_at, new.accepted_at, new.event_id) >
-                 tuple_(current.occurred_at, current.accepted_at, current.event_id)),
+            and_(new.state_sequence.is_(None), current.state_sequence.is_(None), newer_time),
         )
         changes = {"event_id": new.event_id, "state_sequence": new.state_sequence,
                    "occurred_at": new.occurred_at, "accepted_at": new.accepted_at}
         if group:
             changes["group_id"] = new.group_id
-        self.session.execute(insert.on_conflict_do_update(
+        statement = insert.on_conflict_do_update(
             index_elements=[current.source, getattr(current, key)], set_=changes, where=is_newer,
-        ))
+        )
+        if event.event_type == "actor.status" and event.state_sequence is None:
+            # A producer cannot safely switch back to timestamps once a
+            # monotonic sequence exists. Report a conflict instead of accepting
+            # an apparently successful event that can never update the card.
+            updated = self.session.scalar(statement.returning(current.event_id))
+            if updated is None:
+                sequence = self.session.scalar(select(current.state_sequence).where(
+                    current.source == event.source, getattr(current, key) == value))
+                if sequence is not None:
+                    raise ReportingConflict()
+        else:
+            self.session.execute(statement)
 
     def _check_listing_shop(self, event: ReportingEvent) -> None:
         if self.session.get_bind().dialect.name == "postgresql":
@@ -172,20 +185,24 @@ class ReportingRepository:
         )).all()
         return rows, total or 0
 
-    def latest_actors(self, source: str | None, page: int, page_size: int):
+    def latest_actors(self, source: str | None, page: int, page_size: int, *, identity_order: bool = False):
         current = ReportingActorCurrent
         filters = [] if source is None else [current.source == source]
         total = self.session.scalar(select(func.count()).select_from(current).where(*filters))
-        page_rows = select(current.source, current.event_id, current.occurred_at).where(*filters).order_by(
-            current.occurred_at.desc(), current.source, current.event_id,
+        order = (current.source, current.actor_id) if identity_order else (
+            current.occurred_at.desc(), current.source, current.event_id)
+        page_rows = select(current.source, current.event_id, current.occurred_at, current.actor_id).where(*filters).order_by(
+            *order,
         ).offset((page - 1) * page_size).limit(page_size).subquery()
+        page_order = (page_rows.c.source, page_rows.c.actor_id) if identity_order else (
+            page_rows.c.occurred_at.desc(), page_rows.c.source, page_rows.c.event_id)
         query = select(ReportingEvent).join(
             page_rows, (page_rows.c.source == ReportingEvent.source) & (page_rows.c.event_id == ReportingEvent.event_id),
-        ).order_by(page_rows.c.occurred_at.desc(), page_rows.c.source, page_rows.c.event_id)
+        ).order_by(*page_order)
         return self.session.scalars(query).all(), total or 0
 
     def latest_group_actors(self, source: str | None, group_id: str | None, actor_id: str | None,
-                            page: int, page_size: int):
+                            page: int, page_size: int, *, identity_order: bool = False):
         current = ReportingGroupActorCurrent
         filters = []
         if source is not None:
@@ -195,12 +212,16 @@ class ReportingRepository:
         if actor_id is not None:
             filters.append(current.actor_id == actor_id)
         total = self.session.scalar(select(func.count()).select_from(current).where(*filters))
-        page_rows = select(current.source, current.event_id, current.occurred_at).where(*filters).order_by(
-            current.occurred_at.desc(), current.source, current.event_id,
+        order = (current.source, current.group_id, current.actor_id) if identity_order else (
+            current.occurred_at.desc(), current.source, current.event_id)
+        page_rows = select(current.source, current.event_id, current.occurred_at, current.group_id, current.actor_id).where(*filters).order_by(
+            *order,
         ).offset((page - 1) * page_size).limit(page_size).subquery()
+        page_order = (page_rows.c.source, page_rows.c.group_id, page_rows.c.actor_id) if identity_order else (
+            page_rows.c.occurred_at.desc(), page_rows.c.source, page_rows.c.event_id)
         query = select(ReportingEvent).join(
             page_rows, (page_rows.c.source == ReportingEvent.source) & (page_rows.c.event_id == ReportingEvent.event_id),
-        ).order_by(page_rows.c.occurred_at.desc(), page_rows.c.source, page_rows.c.event_id)
+        ).order_by(*page_order)
         return self.session.scalars(query).all(), total or 0
 
     def group_collections(self, source: str | None, page: int, page_size: int):

@@ -121,9 +121,12 @@ def list_latest_actors(response: Response,
                        service: Annotated[ReportingService, Depends(get_service)],
                        source: str | None = Query(default=None, max_length=80),
                        page: int = Query(default=1, ge=1, le=10000),
-                       page_size: int = Query(default=20, alias="pageSize", ge=1, le=100)) -> WorkPage:
-    rows, total = service.repository.latest_actors(source, page, page_size)
+                       page_size: int = Query(default=20, alias="pageSize", ge=1, le=100),
+                       sort_by: Literal["recent", "identity"] = Query(default="recent", alias="sortBy")) -> WorkPage:
+    rows, total = service.repository.latest_actors(source, page, page_size, identity_order=sort_by == "identity")
     response.headers["Cache-Control"] = "no-store"
+    if sort_by == "identity":
+        response.headers["X-Reporting-Sort"] = "identity"
     items = []
     for row in rows:
         event = EventCreate.model_validate(row.payload)
@@ -144,14 +147,18 @@ def list_latest_group_actors(response: Response,
                              group_id: str | None = Query(default=None, alias="groupId", max_length=200),
                              actor_id: str | None = Query(default=None, alias="actorId", max_length=200),
                              page: int = Query(default=1, ge=1, le=10000),
-                             page_size: int = Query(default=20, alias="pageSize", ge=1, le=100)) -> WorkPage:
+                             page_size: int = Query(default=20, alias="pageSize", ge=1, le=100),
+                             sort_by: Literal["recent", "identity"] = Query(default="recent", alias="sortBy")) -> WorkPage:
     # A producer can reconcile its own source, but cannot read another source.
     if principal.api_token_id is not None and (
         source is None or not service.repository.authorized(source, principal.api_token_id)
     ):
         raise ReportingForbidden()
-    rows, total = service.repository.latest_group_actors(source, group_id, actor_id, page, page_size)
+    rows, total = service.repository.latest_group_actors(source, group_id, actor_id, page, page_size,
+                                                         identity_order=sort_by == "identity")
     response.headers["Cache-Control"] = "no-store"
+    if sort_by == "identity":
+        response.headers["X-Reporting-Sort"] = "identity"
     items = []
     for row in rows:
         event = EventCreate.model_validate(row.payload)
