@@ -1,6 +1,6 @@
 import json
 import re
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, TypeAdapter, field_validator, model_validator
@@ -180,6 +180,13 @@ class EventRead(Contract):
     event: EventCreate
     accepted_at: datetime
     producer_token_id: str | None = None
+
+    @field_validator("accepted_at")
+    @classmethod
+    def accepted_at_has_timezone(cls, value: datetime) -> datetime:
+        # SQLite's CURRENT_TIMESTAMP is UTC but drops tzinfo on read. Without
+        # an offset, browsers would interpret that timestamp in local time.
+        return value.replace(tzinfo=UTC) if value.tzinfo is None else value
 
 
 class EventPage(Contract):

@@ -86,6 +86,7 @@ export interface ActorReport {
   event: {
     eventType?: 'actor.status' | 'group.status'
     source: string
+    occurredAt?: string
     actor: { id: string; name: string | null } | null
     group: { id: string | null; name: string | null } | null
     status: string
@@ -94,6 +95,8 @@ export interface ActorReport {
       totalCount?: unknown
       reasonCode?: unknown
       leaseUntil?: string
+      activity?: unknown
+      progressAt?: unknown
     }
   }
 }

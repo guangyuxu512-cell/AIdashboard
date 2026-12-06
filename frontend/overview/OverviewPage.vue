@@ -531,6 +531,7 @@ async function fullscreen() {
         :events="overview.data.value.recent"
         :actor-count="actorCount"
         :refresh-seconds="interval / 1000"
+        :status-unavailable="actorQuery.isError.value"
         :can-manage="auth.isSuperAccount"
         @event="eventDetails"
         @manage="showAi"

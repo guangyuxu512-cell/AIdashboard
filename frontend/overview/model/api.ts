@@ -15,6 +15,7 @@ interface ReportPage<T> {
 }
 const path = '/api/v1/reporting'
 const pageSize = 100
+const maxActorRows = 5000
 
 export async function getOverview(
   period: OverviewPeriod,
@@ -75,14 +76,38 @@ export async function readGroupCards(
 export async function readActors(signal?: AbortSignal): Promise<ActorReport[]> {
   const result = await Promise.all(
     ['actors', 'group-actors'].map(async (route) => {
-      const { data } = await httpClient.get<ReportPage<ActorReport>>(
-        path + '/' + route,
-        {
-          params: { pageSize },
-          signal,
-        },
-      )
-      return data.items
+      const items: ActorReport[] = []
+      const identities = new Set<string>()
+      let total: number | undefined
+      for (let page = 1; page <= 10_000; page++) {
+        const response = await httpClient.get<ReportPage<ActorReport>>(
+          path + '/' + route,
+          { params: { page, pageSize, sortBy: 'identity' }, signal },
+        )
+        const { data } = response
+        if (total === undefined) total = data.total
+        if (
+          !Number.isSafeInteger(data.total) || data.total < 0 || data.total > maxActorRows || data.total !== total ||
+          !Array.isArray(data.items) ||
+          (data.total > pageSize && response.headers?.['x-reporting-sort'] !== 'identity') ||
+          (!data.items.length && items.length < total)
+        ) throw new ApiError({ message: 'AI 状态正在更新', code: 'OVERVIEW_ACTORS_CHANGED' })
+        for (const item of data.items) {
+          const actor = item.event.actor?.id
+          const group = route === 'group-actors' ? item.event.group?.id : null
+          if (!actor || (route === 'group-actors' && !group))
+            throw new ApiError({ message: 'AI 状态暂不可读', code: 'OVERVIEW_ACTORS_INVALID' })
+          const identity = JSON.stringify([item.event.source, group, actor])
+          if (identities.has(identity))
+            throw new ApiError({ message: 'AI 状态正在更新', code: 'OVERVIEW_ACTORS_CHANGED' })
+          identities.add(identity)
+          items.push(item)
+        }
+        if (items.length === total) return items
+        if (items.length > total)
+          throw new ApiError({ message: 'AI 状态正在更新', code: 'OVERVIEW_ACTORS_CHANGED' })
+      }
+      throw new ApiError({ message: 'AI 状态暂不可读', code: 'OVERVIEW_ACTORS_INVALID' })
     }),
   )
   return result.flat()
