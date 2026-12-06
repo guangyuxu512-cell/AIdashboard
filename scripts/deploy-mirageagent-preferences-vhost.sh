@@ -18,9 +18,14 @@ old_sha=4b498e0db93d1822ffbfa602682df433029d68aaab27da75f879914a754e1ee1
 }
 exec 9>"$root/.deploy.lock"
 flock -n 9 || { echo 'Another deployment holds the server lock' >&2; exit 75; }
+[[ -f "$candidate" && ! -L "$candidate" && -f "$target" && ! -L "$target" &&
+   "$(sha256sum "$candidate" | cut -d' ' -f1)" == "$expected" ]] || {
+    echo 'Candidate or existing vhost changed while waiting for the lock' >&2; exit 2;
+}
 current="$(sha256sum "$target" | cut -d' ' -f1)"
 if [[ "$current" == "$expected" ]]; then
-    nginx -t && nginx -s reload
+    if ! nginx -t; then echo 'Existing vhost failed nginx validation' >&2; exit 1; fi
+    if ! nginx -s reload; then echo 'Existing vhost reload failed' >&2; exit 1; fi
     echo 'MirageAgent vhost already matches and was reloaded'
     exit 0
 fi

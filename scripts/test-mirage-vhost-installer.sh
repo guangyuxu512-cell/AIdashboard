@@ -34,6 +34,14 @@ bash "$test_root/installer.sh" "$test_root/new.conf" "$new_sha"
 [[ "$(sha256sum "$target" | cut -d' ' -f1)" == "$new_sha" ]]
 bash "$test_root/installer.sh" "$test_root/new.conf" "$new_sha"
 [[ "$(sha256sum "$test_root/production/backups/mirageagent-vhost-before-preferences-$new_sha.conf" | cut -d' ' -f1)" == "$old_sha" ]]
+for mode in fail-test fail-reload; do
+    : > "$NGINX_CALLS"
+    export NGINX_MODE="$mode"
+    if bash "$test_root/installer.sh" "$test_root/new.conf" "$new_sha"; then
+        echo "Unexpected idempotent success for $mode" >&2; exit 1
+    fi
+    [[ "$(sha256sum "$target" | cut -d' ' -f1)" == "$new_sha" ]]
+done
 
 for mode in fail-test fail-reload; do
     install -m 0644 "$test_root/old.conf" "$target"
