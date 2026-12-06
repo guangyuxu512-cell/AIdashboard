@@ -23,6 +23,7 @@ from app.modules.automation_apps.models import (
 from app.modules.devices.models import Device, DeviceSourcingInstallation
 from app.modules.human_auth.models import HumanSession
 from app.modules.notifications.models import NotificationChannel
+from app.modules.overview_preferences.models import OverviewPreference
 from app.modules.operating_dashboard.models import (
     OperatingDataCollectionItem,
     OperatingDataCollectionJob,
@@ -59,6 +60,7 @@ _MODELS = (
     WorkstationReadiness,
     HumanSession,
     NotificationChannel,
+    OverviewPreference,
     OperatingDataCollectionItem,
     OperatingDataCollectionJob,
     Schedule,
