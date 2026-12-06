@@ -385,6 +385,10 @@ def test_group_actor_api_requires_source_scope_and_keeps_expired_status(store):
         })
         assert result.status_code == 200
         assert result.json()["total"] == 1 and result.json()["items"][0]["leaseState"] == "expired"
+        # SQLite strips timezone information, so the API must restore its UTC
+        # offset before a browser interprets the accepted time in local time.
+        accepted = datetime.fromisoformat(result.json()["items"][0]["acceptedAt"])
+        assert accepted.utcoffset() == timedelta(0)
         assert result.json()["items"][0]["event"]["status"] == "working"
 
 
