@@ -109,6 +109,33 @@ def _live(identity: tuple[int, float, str]) -> bool | None:
         return None
 
 
+def verified_listing_installation(executable: str, version: str, digest: str, tree_digest: str, *, diagnostic: bool = False) -> bool:
+    """Check the configured release, not the executable's self-reported version."""
+    if (not isinstance(version, str) or not _VERSION.fullmatch(version)
+            or not isinstance(digest, str) or not _SHA256.fullmatch(digest)
+            or not isinstance(tree_digest, str) or not _SHA256.fullmatch(tree_digest)):
+        return False
+    try:
+        program = Path(executable)
+        if not program.is_absolute() or _link(program) or not program.is_file() or program.suffix.lower() != ".exe":
+            return False
+        with program.open("rb") as stream:
+            if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
+                return False
+        resources = program.parent / "resources"
+        if _link(resources):
+            return False
+        app_root = resources / "app"
+        package = _read_snapshot(app_root / "package.json")
+        return bool(package and package.get("name") == "jushuitan-douyin-publisher"
+                    and package.get("version") == version and package.get("main") == "dist/main.cjs"
+                    and (not diagnostic or (type(package.get("siyuWatchdogDiagnostic")) is int
+                                            and package["siyuWatchdogDiagnostic"] == 1))
+                    and application_tree_digest(app_root) == tree_digest)
+    except (OSError, ValueError):
+        return False
+
+
 def listing_presence(executable: str, root: Path, verify_integrity: bool = True) -> tuple[str, str, bool]:
     """An exited app is restartable only when its durable idle record is trustworthy."""
     value = _read_snapshot(root / "watchdog-activity.json")
@@ -129,39 +156,34 @@ def listing_presence(executable: str, root: Path, verify_integrity: bool = True)
         return "unknown", "进程状态未确认", False
     if active or uncertain:
         return "absent", "任务状态待核查", False
-    try:
-        program = Path(executable)
-        if _link(program) or not program.is_file() or program.suffix.lower() != ".exe":
-            return "absent", "版本待核查", False
-        if not verify_integrity:
-            return "absent", "已退出", True
-        with program.open("rb") as stream:
-            if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
-                return "absent", "版本待核查", False
-        resources = program.parent / "resources"
-        if _link(resources):
-            return "absent", "版本待核查", False
-        app_root = resources / "app"
-        package = _read_snapshot(app_root / "package.json")
-        if (not package or package.get("name") != "jushuitan-douyin-publisher"
-                or package.get("version") != version or package.get("main") != "dist/main.cjs"
-                or application_tree_digest(app_root) != tree_digest):
-            return "absent", "版本待核查", False
-    except (OSError, ValueError):
+    program = Path(executable)
+    if _link(program) or not program.is_file() or program.suffix.lower() != ".exe":
+        return "absent", "版本待核查", False
+    if verify_integrity and not verified_listing_installation(executable, version, digest, tree_digest):
         return "absent", "版本待核查", False
     return "absent", "已退出", True
 
 
-def listing_windows(executable: str, root: Path, owner: str, *, now: datetime | None = None) -> list[dict]:
+def listing_windows(executable: str, root: Path, owner: str, *, now: datetime | None = None,
+                    allow_historical: bool = False) -> list[dict]:
     """Project each window independently, without transmitting local process details."""
     snapshot = _read_snapshot(root / "watchdog-windows.json")
     activity = _read_snapshot(root / "watchdog-activity.json")
     identity = _identity(snapshot, executable)
     activity_identity = _identity(activity, executable)
     windows = snapshot.get("windows") if snapshot else None
+    historical = False
+    if identity is None and allow_historical and isinstance(activity, dict):
+        previous = activity.get("executablePath")
+        if isinstance(previous, str) and Path(previous).name.lower() == Path(executable).name.lower():
+            identity = _identity(snapshot, previous)
+            activity_identity = _identity(activity, previous)
+            historical = identity is not None and identity == activity_identity
+            if not historical:
+                identity = None
     if identity is None or not isinstance(windows, list) or len(windows) > 5000:
         return []
-    live = identity == activity_identity and _live(identity) is True
+    live = not historical and identity == activity_identity and _live(identity) is True
     current = now or datetime.now(timezone.utc)
     result: dict[str, dict] = {}
     for entry in windows:
