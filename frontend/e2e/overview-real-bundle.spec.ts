@@ -1079,8 +1079,13 @@ test('a refused session guard prevents automatic navigation', async ({ page }) =
   await expect(page.locator('[data-metric=candidates] strong')).toHaveText('5')
   await page.evaluate(() => {
     const store = Storage.prototype.setItem
+    const testWindow = window as Window & { releaseGuardBlocks: number }
+    testWindow.releaseGuardBlocks = 0
     Storage.prototype.setItem = function (key, value) {
-      if (key === 'mirageagent.release-attempts.v1') throw new DOMException('Storage blocked')
+      if (key === 'mirageagent.release-attempts.v1') {
+        testWindow.releaseGuardBlocks++
+        throw new DOMException('Storage blocked')
+      }
       return store.call(this, key, value)
     }
   })
@@ -1092,6 +1097,7 @@ test('a refused session guard prevents automatic navigation', async ({ page }) =
   )
   await pollEntry()
   await checkedAsset
+  await expect.poll(() => page.evaluate(() => (window as Window & { releaseGuardBlocks: number }).releaseGuardBlocks)).toBe(1)
   await pollEntry()
   expect(state.loads).toBe(1)
   await expect(page.locator('[data-metric=candidates] strong')).toHaveText('5')
