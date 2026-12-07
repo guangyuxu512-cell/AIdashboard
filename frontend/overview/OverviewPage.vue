@@ -28,6 +28,7 @@ import {
 import {
   getListingProgress,
   getOverview,
+  getSystemActivity,
   readActors,
   readGroupCards,
   type DetailFilter,
@@ -55,6 +56,8 @@ import {
   periodOptions,
   reportTitle,
   retainListingShopNames,
+  mergeSystemGroupStates,
+  systemBoardStatus,
 } from './model/display'
 import { useOverviewPreferences } from './model/preferences'
 import { useOverviewUpdate } from './model/useOverviewUpdate'
@@ -152,6 +155,11 @@ const actorQuery = useQuery({
   queryFn: ({ signal }) => readActors(signal),
   refetchInterval: interval,
 })
+const systemActivity = useQuery({
+  queryKey: ['overview-system-activity'],
+  queryFn: ({ signal }) => getSystemActivity(signal),
+  refetchInterval: 15_000,
+})
 const aiDirectory = useQuery({
   queryKey: computed(() => ['overview-ai-directory', auth.currentUser?.userId] as const),
   queryFn: ({ signal }) => getAiDirectory(signal),
@@ -196,11 +204,16 @@ const boards = computed(() =>
     overview.data.value,
     operationGroups.data.value,
     libraryGroups.data.value,
-    createGroupStates(actorQuery.data.value ?? [], now.value),
+    mergeSystemGroupStates(createGroupStates(actorQuery.data.value ?? [], now.value), systemActivity.data.value, now.value),
     now.value,
     listingProgress.data.value,
   ).map((board) => ({
     ...board,
+    status: board.id === 'operations' || board.id === 'library'
+      ? systemBoardStatus(systemActivity.data.value,
+          board.id === 'operations' ? 'operations-center' : 'product-library', now.value, systemActivity.isError.value)
+        ?? board.status
+      : board.status,
     empty:
       (board.id === 'operations' && operationGroups.isError.value) ||
       (board.id === 'library' && libraryGroups.isError.value)

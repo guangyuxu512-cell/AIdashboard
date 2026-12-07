@@ -2,7 +2,7 @@ import { expect, test, type Page } from '@playwright/test'
 import { readFile } from 'node:fs/promises'
 import { extname, join } from 'node:path'
 
-import type { ActorReport, ListingProgressSnapshot, OverviewReport } from '../overview/model/contracts'
+import type { ActorReport, ListingProgressSnapshot, OverviewReport, SystemActivitySnapshot } from '../overview/model/contracts'
 import type { DisplayPreference, PreferenceArea } from '../overview/model/display'
 
 const built = join(process.cwd(), 'overview', 'dist')
@@ -37,6 +37,7 @@ async function stubBuiltSite(
     reportCount?: number
     overview?: (report: OverviewReport) => OverviewReport
     listingProgress?: () => ListingProgressSnapshot
+    systemActivity?: () => SystemActivitySnapshot
     actors?: () => ActorReport[]
     groupActors?: () => ActorReport[]
     preferences?: PreferenceStore
@@ -90,6 +91,9 @@ async function stubBuiltSite(
         is_super_account: true,
         is_access_administrator: true,
       })
+    }
+    if (path === overviewPath + '/system-activity') {
+      return json(options.systemActivity?.() ?? { generatedAt: stamp, items: [] })
     }
     if (path === overviewPath) {
       if (url.searchParams.get('view') === 'listing-progress' && options.listingProgress) {
@@ -1402,6 +1406,32 @@ test('AI management keeps its size and fades through long and empty lists', asyn
   await search.fill('没有这个岗位')
   await expect(list.getByText('暂无符合条件的岗位')).toBeVisible()
   expect(await dialog.boundingBox()).toEqual(phone)
+})
+
+test('system selection and listing share active motion and stop when evidence expires', async ({ page }) => {
+  const start = Date.parse('2026-12-04T16:00:00Z')
+  await page.clock.install({ time: new Date(start) })
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  const count = (working: number) => ({ working, waiting: 0, unknown: 0, paused: 0 })
+  const system: SystemActivitySnapshot = { generatedAt: new Date(start).toISOString(), items: [{
+    source: 'operations-center', groupId: '2', counts: { selection: count(1) },
+    observedAt: new Date(start).toISOString(), idle: false,
+    workingUntil: new Date(start + 45_000).toISOString(), waitingUntil: null,
+  }] }
+  await stubBuiltSite(page, { actors: () => [], groupActors: () => [], systemActivity: () => system })
+  await page.goto('/')
+  const board = page.locator('[data-board=operations]')
+  const cards = board.locator('.overview-track-card')
+  const active = cards.filter({ hasText: '找货源' })
+  await expect(cards.first()).toContainText('找货源')
+  await expect(active).toHaveAttribute('data-active', 'true')
+  await expect(active).toHaveCSS('animation-name', 'overview-flow')
+  await expect(board.locator('.overview-panel-heading > .overview-status')).toContainText('选品中')
+  await page.clock.fastForward(46_000)
+  await expect(active).toHaveAttribute('data-active', 'false')
+  await expect(active).toHaveCSS('animation-name', 'none')
+  await expect(active).toContainText('待确认')
+  await expect(board.locator('.overview-panel-heading > .overview-status')).toContainText('待确认')
 })
 
 test('listing uses real shop names and the shared active-first flow without double-counting progress', async ({ page }) => {

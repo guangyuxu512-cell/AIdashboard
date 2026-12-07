@@ -11,6 +11,8 @@ import type {
   MetricTone,
   OverviewReport,
   ReportingEvent,
+  SystemActivityItem,
+  SystemActivitySnapshot,
   TrackCard,
 } from './contracts'
 
@@ -465,6 +467,75 @@ export function createGroupStates(reports: ActorReport[], now: number) {
     }
   }
   return new Map([...states].map(([key, { activity }]) => [key, activity]))
+}
+
+const systemNames: Record<string, string> = {
+  selection: '选品', writeback: '入池', collection: '采集',
+  attributes: '补属性', sourcing: '找货源', product: '商品处理',
+}
+
+function systemActivity(item: SystemActivityItem, now: number): NonNullable<TrackCard['activity']> | undefined {
+  const workingUntil = Date.parse(item.workingUntil ?? '')
+  const waitingUntil = Date.parse(item.waitingUntil ?? '')
+  const workingFresh = Number.isFinite(workingUntil) && workingUntil > now
+  const waitingFresh = Number.isFinite(waitingUntil) && waitingUntil > now
+  if (item.idle) return waitingFresh ? { label: '已结束', tone: 'neutral', active: false } : undefined
+  const working = Object.entries(item.counts).filter(([, value]) => value.working > 0 && workingFresh)
+  if (working.length) {
+    const name = working.length === 1 ? systemNames[working[0][0]] : undefined
+    return { label: name ? name + '中' : '系统处理中', tone: 'info', active: true }
+  }
+  const unknown = Object.values(item.counts).some((value) =>
+    value.unknown > 0 || (value.working > 0 && !workingFresh) || (value.waiting > 0 && !waitingFresh),
+  )
+  if (unknown) return { label: '待确认', tone: 'neutral', active: false }
+  const waiting = Object.entries(item.counts).filter(([, value]) => value.waiting > 0 && waitingFresh)
+  if (waiting.length) {
+    const name = waiting.length === 1 ? systemNames[waiting[0][0]] : undefined
+    return { label: name ? name + '等待' : '等待中', tone: 'warning', active: false }
+  }
+  return { label: '已暂停', tone: 'warning', active: false }
+}
+
+function stateRank(value: NonNullable<TrackCard['activity']>) {
+  if (value.active) return 4
+  if (value.label === '待确认') return 3
+  if (value.label === '已结束') return 1
+  if (value.label === '已完成') return 0
+  return 2
+}
+
+/** Combine independent work sources without letting one completion hide another active job. */
+export function mergeSystemGroupStates(
+  actors: ReadonlyMap<string, NonNullable<TrackCard['activity']>>,
+  system: SystemActivitySnapshot | undefined,
+  now: number,
+) {
+  const result = new Map(actors)
+  for (const item of system?.items ?? []) {
+    if (!item.groupId) continue
+    const key = item.source + ':' + item.groupId
+    const activity = systemActivity(item, now)
+    if (!activity) continue
+    const previous = result.get(key)
+    if (!previous || stateRank(activity) > stateRank(previous)) result.set(key, activity)
+  }
+  return result
+}
+
+export function systemBoardStatus(
+  snapshot: SystemActivitySnapshot | undefined,
+  source: SystemActivityItem['source'],
+  now: number,
+  unavailable = false,
+): string | undefined {
+  const relevant = (snapshot?.items ?? []).filter((item) => item.source === source)
+  const activities = relevant.map((item) => systemActivity(item, now)).filter((item) => item !== undefined)
+  const active = [...new Set(activities.filter((value) => value.active).map((value) => value.label))]
+  if (active.length) return active.length === 1 ? active[0] : '系统处理中'
+  if (activities.some((value) => value.label === '待确认') || unavailable) return '系统状态待确认'
+  const labels = [...new Set(activities.map((value) => value.label))]
+  return labels.length === 1 ? labels[0] : labels.length ? '系统等待中' : undefined
 }
 
 export interface ActorCard {

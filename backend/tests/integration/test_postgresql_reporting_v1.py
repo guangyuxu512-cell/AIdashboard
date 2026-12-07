@@ -1,6 +1,6 @@
 """CI regression for reporting migrations, concurrent writes and snapshot ordering."""
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
@@ -8,7 +8,7 @@ from sqlalchemy import create_engine, event as sqlalchemy_event, func, make_url,
 from sqlalchemy.orm import sessionmaker
 
 from app.core.config import get_settings
-from app.modules.reporting.models import ReportingEvent, ReportingSourceToken
+from app.modules.reporting.models import ReportingEvent, ReportingSourceToken, ReportingWorkCurrent
 from app.modules.reporting.exceptions import ReportingConflict
 from app.modules.reporting.overview import read_listing_progress, read_overview
 from app.modules.reporting.schemas import EventCreate
@@ -39,6 +39,37 @@ def _event(source, event_id, event_type, status, subject, detail, task_id=None):
     return EventCreate.model_validate({"schemaVersion": "1.0", "eventId": event_id, "eventType": event_type,
         "source": source, "occurredAt": "2026-12-02T08:00:00+08:00", "subject": subject,
         "taskId": task_id, "status": status, "detail": detail})
+
+
+def test_system_status_compaction_preserves_current_and_late_retries_on_postgres(store):
+    factory, _, token = store
+    source, group = 'operations-center', 'ci-system-' + uuid4().hex
+    task = 'operations-activity:' + group
+    at = datetime.now(UTC)
+    counts = {name: {'working': int(name == 'selection'), 'waiting': 0, 'unknown': 0}
+              for name in ('selection', 'writeback', 'collection', 'attributes', 'sourcing')}
+
+    def snapshot(sequence):
+        return EventCreate.model_validate({'schemaVersion': '1.0', 'eventId': str(uuid4()),
+            'eventType': 'work.status', 'source': source, 'occurredAt': at.isoformat(),
+            'subject': {'type': 'system-activity', 'id': group}, 'group': {'id': group},
+            'action': 'system.activity', 'taskId': task, 'status': 'working',
+            'detail': {'stateSequence': sequence, 'aggregateIdle': False, 'counts': counts,
+                       'leaseUntil': (at + timedelta(seconds=120)).isoformat()}})
+
+    first, second = snapshot(1), snapshot(2)
+    with factory() as session:
+        session.add(ReportingSourceToken(source=source, token_id=token))
+        session.commit()
+        ReportingService(session).ingest(first, token)
+        old = session.get(ReportingEvent, (source, first.event_id))
+        old.accepted_at = at - timedelta(days=2)
+        session.commit()
+        ReportingService(session).ingest(second, token)
+        assert session.get(ReportingEvent, (source, first.event_id)) is None
+        assert session.get(ReportingWorkCurrent, (source, task)).state_sequence == 2
+        ReportingService(session).ingest(first, token)
+        assert session.get(ReportingWorkCurrent, (source, task)).state_sequence == 2
 
 
 def test_concurrent_dedup_and_snapshot_completeness(store):

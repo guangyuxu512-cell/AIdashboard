@@ -21,6 +21,7 @@ from app.modules.reporting.models import ReportingSourceToken, ReportingSourceTo
 from app.modules.reporting.overview import (
     OverviewListingProgressRead, OverviewRange, OverviewRead, read_listing_progress, read_overview,
 )
+from app.modules.reporting.system_activity import SystemActivityRead, read_system_activity
 from app.modules.reporting.pagination import decode_cursor, encode_cursor
 from app.modules.reporting.schemas import (DailySummary, EventCreate, EventPage, EventRead, GroupCollectionPage,
     GroupCollectionRead, GroupSnapshotPage, GroupSnapshotRead, Receipt, ReceivedSnapshotPart, SnapshotStatus, SnapshotWatermark,
@@ -197,6 +198,16 @@ def get_overview(response: Response,
         return read_listing_progress(service.session)
     _consistent_snapshot_read(service.session)
     return read_overview(service.session, period)
+
+
+@router.get('/overview/system-activity', tags=['reporting'], response_model=SystemActivityRead)
+def get_system_activity(response: Response,
+                        principal: Annotated[HumanPrincipal, Depends(get_reporting_principal)],
+                        service: Annotated[ReportingService, Depends(get_service)]) -> SystemActivityRead:
+    if principal.api_token_id is not None:
+        raise ReportingForbidden()
+    response.headers['Cache-Control'] = 'no-store'
+    return read_system_activity(service.session)
 
 
 @router.get("/group-collections/watermark", tags=["reporting"], response_model=SnapshotWatermark)
