@@ -1,6 +1,12 @@
 # 数据库与 Migration 协作规范
 
-## 2026-12-06 MirageAgent 个人卡片配置（0064 active）
+## 2026-12-07 上架看门狗双状态回滚兼容（0065 active）
+
+- Integration 核对 Green dev `fab35023ce76ec5ed01dcb1eacf40b3344e42e26` 和正式版本均包含 `20261206_0064`，其发布完成，0064 槽释放。为 `feat/listing-watchdog-dual-status-v1` 分配唯一新槽 `20261207_0065`，down 为 `20261206_0064`。
+- 仅允许新增按设备隔离的看门狗进程状态独立存储；既有 `device_watchdog_status.items` 和窗口结构必须保持旧版可读。附加状态须与被接受的心跳在同一事务写入，读取时核对同一快照；旧心跳、离线设备、乱序和回滚不得误显示在线或丢掉待核查。
+- Feature 的 PostgreSQL 验证使用 CI 自动创建并销毁的独立 `control_center_feat_watchdog_reporting`，不连接 Integration、Main 或生产库开发。Integration Gate 2 再在指定 Integration 库验证。应用回退保留新增存储；只允许在可重建的隔离测试库验证空表降级，不得为回退清除生产状态。
+
+## 2026-12-06 MirageAgent 个人卡片配置（0064 released）
 
 - 已核对 0063 已进入 Green dev `cf2329b15b42a3a3729a4e6d59f9896fc3190c14` 并在生产部署；为 `hotfix/mirageagent-preference-sync-v1` 分配唯一新槽 `20261206_0064`，down 为 `20261206_0063`。仅新增按人员 user_id 隔离的看板卡片配置和乐观并发版本，不存凭据或更改商品、任务、汇总状态。
 - Feature 测试使用隔离数据库 `control_center_feat_overview_preferences` 或 CI 临时库；Integration 只使用已备份的 `control_center_integration`。回退保留该表和已有配置；只允许配置表为空的本 Feature 库或既有工作站迁移测试库降级，生产不删配置。
