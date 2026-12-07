@@ -28,3 +28,22 @@ class DeviceWatchdogStatus(Base):
     listing_windows_received_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     report_sequence: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class DeviceWatchdogProcessDetails(Base):
+    """Optional process details tied to exactly one accepted watchdog snapshot."""
+
+    __tablename__ = "device_watchdog_process_details"
+    __table_args__ = (
+        CheckConstraint("jsonb_typeof(process_states) = 'object'", name="process_states_object"),
+        CheckConstraint("report_sequence IS NULL OR report_sequence > 0", name="report_sequence_positive"),
+    )
+
+    device_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("device_watchdog_status.device_id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    snapshot_received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    report_sequence: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    process_states: Mapped[dict[str, str]] = mapped_column(JSONB, nullable=False)
