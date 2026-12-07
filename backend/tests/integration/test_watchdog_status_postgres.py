@@ -248,7 +248,7 @@ def test_new_details_are_fenced_by_the_accepted_snapshot_and_old_writer(postgres
             session.expire_all()
             snapshot = session.get(DeviceWatchdogStatus, device_a)
             session.execute(update(DeviceWatchdogStatus).where(DeviceWatchdogStatus.device_id == device_a).values(
-                last_seen_at=snapshot.last_seen_at + timedelta(seconds=1), report_sequence=15))
+                last_seen_at=snapshot.last_seen_at + timedelta(seconds=1)))
             session.commit()
             session.expire_all()
             assert watchdog_overview(session, devices)[0].items[0].process_state is None
