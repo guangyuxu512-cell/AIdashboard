@@ -77,6 +77,57 @@ def test_listing_window_report_has_observation_without_local_process_details(tmp
     assert b'private path' not in calls[0].content
 
 
+def test_pending_listing_preserves_process_detail_without_exporting_private_data(tmp_path):
+    import json
+    guard, runtime = tmp_path / 'guard', tmp_path / 'runtime'
+    write_json(runtime / 'config.json', {'server_url': 'https://center.example', 'device_id': str(uuid4()),
+                                        'device_token_protected': 'protected'})
+    cases = [
+        ('运行中 · 结果待核查', 'running'), ('工作中 · 结果待核查', 'busy'),
+        ('已退出 · 任务状态待核查', 'offline'), ('诊断运行中 · 待核查', 'diagnostic'),
+        ('等待恢复 · 任务待核查', 'starting'), ('启动失败 · 任务待核查', 'error'),
+    ]
+    rows = [{'id': f'listing-{i}', 'name': f'上架 {i}', 'kind': 'listing', 'state': state,
+             'executablePath': 'private path', 'account': 'private account'}
+            for i, (state, _) in enumerate(cases)]
+    write_json(guard / 'status.json', {'updated_at': time.time(), 'items': rows})
+    calls = []
+    def factory(**options):
+        return httpx.Client(transport=httpx.MockTransport(lambda request: calls.append(request) or httpx.Response(204)), **options)
+    assert report_once(guard, runtime, lambda _: 'synthetic-token', client_factory=factory)
+    body = json.loads(calls[0].content)
+    assert [(item['state'], item['process_state']) for item in body['items']] == [
+        ('uncertain', process) for _, process in cases]
+    assert b'private path' not in calls[0].content and b'private account' not in calls[0].content
+
+
+def test_pending_listing_falls_back_to_prior_contract_only_on_validation_rejection(tmp_path):
+    import json
+    guard, runtime = tmp_path / 'guard', tmp_path / 'runtime'
+    write_json(runtime / 'config.json', {'server_url': 'https://center.example', 'device_id': str(uuid4()),
+                                        'device_token_protected': 'protected'})
+    write_json(guard / 'status.json', {'updated_at': time.time(), 'items': [
+        {'id': 'listing', 'name': '上架', 'kind': 'listing', 'state': '工作中 · 结果待核查'},
+    ]})
+    calls = []
+    def factory(**options):
+        def send(request):
+            calls.append(json.loads(request.content))
+            return httpx.Response(422 if len(calls) == 1 else 204)
+        return httpx.Client(transport=httpx.MockTransport(send), **options)
+    assert report_once(guard, runtime, lambda _: 'token', client_factory=factory)
+    assert len(calls) == 2 and calls[0]['sequence'] == calls[1]['sequence']
+    assert calls[0]['items'][0]['process_state'] == 'busy'
+    assert calls[1]['items'][0]['state'] == 'uncertain' and 'process_state' not in calls[1]['items'][0]
+
+    for code in (401, 409, 500):
+        attempts = []
+        def refused(**options):
+            return httpx.Client(transport=httpx.MockTransport(lambda request: attempts.append(request) or httpx.Response(code)), **options)
+        assert not report_once(guard, runtime, lambda _: 'token', client_factory=refused)
+        assert len(attempts) == 1
+
+
 def test_sequence_is_persisted_before_send_and_survives_restart_and_clock_regression(tmp_path):
     first = next_report_sequence(tmp_path, clock=lambda: 1000)
     second = next_report_sequence(tmp_path, clock=lambda: 900)

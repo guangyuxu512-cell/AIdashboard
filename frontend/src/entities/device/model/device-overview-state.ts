@@ -11,6 +11,12 @@ const states: Record<WatchdogItemDto['state'], { label: string; tone: 'success' 
   needs_verification:{ label:'需验证', tone:'warning' }, unknown:{ label:'未确认', tone:'neutral' },
 }
 
+const uncertainProcesses: Record<NonNullable<WatchdogItemDto['process_state']>, { label: string; tone: 'success' | 'warning' | 'error' }> = {
+  running: { label:'运行中', tone:'success' }, busy: { label:'工作中', tone:'success' },
+  offline: { label:'未运行', tone:'error' }, diagnostic: { label:'诊断运行', tone:'warning' },
+  starting: { label:'恢复中', tone:'warning' }, error: { label:'启动失败', tone:'error' },
+}
+
 export function overviewStatus(row: OverviewRow, now = Date.now()) {
   const seen = row.guard?.last_seen_at ? Date.parse(row.guard.last_seen_at) : NaN
   const guardUnknown = !row.guard || row.guardUncertain || (row.guard.connection_status === 'online' &&
@@ -37,6 +43,20 @@ export function overviewStatus(row: OverviewRow, now = Date.now()) {
     : !row.account ? { label:'程序在线', tone:'success' as const }
       : { label:row.account.workStatus === 'working' ? '工作中' : '空闲', tone:'success' as const }
   return null
+}
+
+export function overviewStatuses(row: OverviewRow, now = Date.now()) {
+  const status = overviewStatus(row, now)
+  if (!status) return []
+  if (row.kind === 'software' && row.item?.state === 'uncertain' && status.label === '未确认') {
+    return [status, { label:'上次待核查', tone:'warning' as const }]
+  }
+  if (row.kind === 'software' && status === states.uncertain && row.item?.process_state) {
+    const process = uncertainProcesses[row.item.process_state]
+    const isWorking = row.item.process_state === 'running' || row.item.process_state === 'busy'
+    if (process) return [process, { label:isWorking ? '结果待核查' : '任务待核查', tone:'warning' as const }]
+  }
+  return [status]
 }
 
 export function sourcingSession(row: OverviewRow, now = Date.now()) {

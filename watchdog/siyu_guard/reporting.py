@@ -17,6 +17,16 @@ _KINDS = {"process", "task_app", "rpa", "worker", "sourcing", "bit", "service", 
 _LISTING_STATES = {"valid", "expired", "needs_verification", "unknown"}
 _ID = re.compile(r"[A-Za-z0-9_-]{1,80}\Z")
 _MAX_SEQUENCE = 2**63 - 1
+_LISTING_PENDING_PROCESS = {
+    "运行中 · 结果待核查": "running",
+    "工作中 · 结果待核查": "busy",
+    "已退出 · 任务状态待核查": "offline",
+    "诊断运行中 · 待核查": "diagnostic",
+    "等待恢复 · 任务待核查": "starting",
+    "等待重试 · 任务待核查": "starting",
+    "启动中 · 任务待核查": "starting",
+    "启动失败 · 任务待核查": "error",
+}
 
 
 def next_report_sequence(root: Path, *, clock=time.time_ns) -> int | None:
@@ -108,14 +118,24 @@ def report_once(root: Path, execution_root: Path, unprotect, *, client_factory=h
                     item["observed_at"] = row["observed_at"]
                 items.append(item)
             else:
-                items.append({"id": item_id, "name": name.strip(), "kind": kind, "state": health_code(state)})
+                item = {"id": item_id, "name": name.strip(), "kind": kind, "state": health_code(state)}
+                if kind == "listing" and state in _LISTING_PENDING_PROCESS:
+                    item["process_state"] = _LISTING_PENDING_PROCESS[state]
+                items.append(item)
         sequence = next_report_sequence(root)
         if sequence is None:
             return False
         with client_factory(timeout=5, trust_env=False, follow_redirects=False) as client:
-            response = client.put(origin + "/api/v1/worker/watchdog-status",
-                                  headers={"Authorization": "Bearer " + token, "X-Device-ID": device_id},
-                                  json={"version": __version__, "sequence": sequence, "items": items})
+            url = origin + "/api/v1/worker/watchdog-status"
+            headers = {"Authorization": "Bearer " + token, "X-Device-ID": device_id}
+            payload = {"version": __version__, "sequence": sequence, "items": items}
+            response = client.put(url, headers=headers, json=payload)
+            if response.status_code == 422 and any("process_state" in item for item in items):
+                # Older receivers reject additional fields before saving. Keep
+                # the same sequence and the conservative uncertain state.
+                legacy_items = [{key: value for key, value in item.items() if key != "process_state"}
+                                for item in items]
+                response = client.put(url, headers=headers, json={**payload, "items": legacy_items})
         return response.status_code == 204
     except (KeyError, TypeError, ValueError, OSError, httpx.HTTPError):
         return False

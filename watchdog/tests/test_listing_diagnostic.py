@@ -257,12 +257,12 @@ def test_guard_grace_rechecks_and_only_launches_diagnostic(tmp_path, monkeypatch
     now, calls = [0], []
     monitor = guard.Guard(root, clock=lambda: now[0], launcher=lambda *a, **k: calls.append((a, k)))
     item = {'id': 'listing-1', 'kind': 'listing', 'path': str(app), 'restart': True}
-    assert monitor.check(item) == '等待恢复'
+    assert monitor.check(item) == '等待恢复 · 任务待核查'
     now[0] = 30
-    assert monitor.check(item) == '启动中'
+    assert monitor.check(item) == '启动中 · 任务待核查'
     assert calls == [((str(app),), {'diagnostic': True})]
     assert (data / 'watchdog-activity.json').read_bytes() == before
-    assert monitor.check(item) == '等待重试'
+    assert monitor.check(item) == '等待重试 · 任务待核查'
 
 
 def test_guard_does_not_start_when_trust_changes_or_restart_disabled(tmp_path, monkeypatch):
@@ -279,12 +279,12 @@ def test_guard_does_not_start_when_trust_changes_or_restart_disabled(tmp_path, m
     now, calls = [0], []
     monitor = guard.Guard(root, clock=lambda: now[0], launcher=lambda *a, **k: calls.append((a, k)))
     item = {'id': 'listing-1', 'kind': 'listing', 'path': str(app), 'restart': False}
-    assert monitor.check(item) == '未运行'
+    assert monitor.check(item) == '已退出 · 任务状态待核查'
     item['restart'] = True
-    assert monitor.check(item) == '等待恢复'
+    assert monitor.check(item) == '等待恢复 · 任务待核查'
     now[0] = 30
     write_json(root / 'listing-diagnostic-targets.json', {'version': 1, 'targets': {}})
-    assert not monitor.check(item) == '启动中'
+    assert monitor.check(item) == '已退出 · 任务状态待核查'
     assert not calls
 
 
@@ -302,7 +302,7 @@ def test_config_change_during_wait_prevents_diagnostic_start(tmp_path, monkeypat
     now, calls = [0], []
     monitor = guard.Guard(root, clock=lambda: now[0], launcher=lambda *a, **k: calls.append((a, k)))
     item = {'id': 'listing-1', 'kind': 'listing', 'path': str(app), 'restart': True}
-    assert monitor.check(item) == '等待恢复'
+    assert monitor.check(item) == '等待恢复 · 任务待核查'
     now[0] = 30
     write_json(root / 'config.json', {'items': []})
     assert monitor.check(item) == '状态未确认'

@@ -64,7 +64,10 @@ test('the Real bundle keeps execution navigation and removes retired pages', asy
         '/api/v1/devices/watchdog-overview': [{
           device_id: '00000000-0000-4000-8000-000000000091', device_name: '设备一',
           device_enabled: true, connection_status: 'online', version: '0.1.2', last_seen_at: new Date().toISOString(),
-          items: [{ id: 'rpa', name: '店群执行端', kind: 'rpa', state: 'running' }],
+          items: [
+            { id: 'rpa', name: '店群执行端', kind: 'rpa', state: 'running' },
+            { id: 'listing', name: '上架软件', kind: 'task_app', state: 'uncertain', process_state: 'busy' },
+          ],
         }, {
           device_id: '00000000-0000-4000-8000-000000000092', device_name: 'SY0005',
           device_enabled:true, connection_status:'online', version:'0.1.3', last_seen_at:new Date().toISOString(),
@@ -151,6 +154,8 @@ test('the Real bundle keeps execution navigation and removes retired pages', asy
   await expect(firstRow).toContainText('未确认')
   await expect(page.getByText('罗盘', { exact: true }).first()).toBeVisible()
   await expect(page.getByRole('row', { name: /1688 采集/ })).toContainText('连接异常')
+  await expect(page.getByRole('row', { name: /上架软件/ })).toContainText('工作中')
+  await expect(page.getByRole('row', { name: /上架软件/ })).toContainText('结果待核查')
   await expect(page.getByRole('row', { name: /1688 测试账号/ })).toContainText('有效')
   const device = page.getByRole('row', { name: /设备一/ })
   await device.locator('.n-data-table-expand-trigger').click()

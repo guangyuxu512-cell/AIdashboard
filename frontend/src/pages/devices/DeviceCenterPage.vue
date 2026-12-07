@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { useQuery } from '@tanstack/vue-query'
 import dayjs from 'dayjs'
-import { NAlert, type DataTableColumns, type DataTableRowKey, useMessage } from 'naive-ui'
+import { NAlert, NSpace, type DataTableColumns, type DataTableRowKey, useMessage } from 'naive-ui'
 import { computed, h, ref, watch } from 'vue'
 
 import { deviceOverviewDataSource, workerShopSessionStatusMeta, type SourcingAgentPresenceDto } from '@/entities/device'
@@ -18,7 +18,7 @@ import AppSelect from '@/shared/ui/AppSelect.vue'
 import { useAuthStore } from '@/stores/auth'
 import DeviceManagementOverlays from './DeviceManagementOverlays.vue'
 import { buildOverviewTree, expandableOverviewKeys, filterOverviewTree, type OverviewRow } from '@/entities/device/model/device-overview-tree'
-import { overviewStatus, sourcingSession } from '@/entities/device/model/device-overview-state'
+import { overviewStatuses, sourcingSession } from '@/entities/device/model/device-overview-state'
 
 const auth = useAuthStore()
 const message = useMessage()
@@ -87,7 +87,10 @@ const formatTime = (value?: string | number | null) => {
 const columns: DataTableColumns<OverviewRow> = [
   { title:'设备 / 软件 / 账号', key:'name', tree: true, minWidth:250, render:(row) => row.name },
   { title:'类型', key:'kind', width:135, render:(row) => ({ device:'设备', group:'', guard:'看门狗', software:'软件', shop:'抖店', sourcing:'1688 账号', listing_window:'聚水潭窗口', unlinked:'1688 程序' })[row.kind] },
-  { title:'状态', key:'status', width:140, render:(row) => overviewStatus(row) ? h(StatusTag, overviewStatus(row)!) : '—' },
+  { title:'状态', key:'status', width:140, render:(row) => {
+    const statuses = overviewStatuses(row)
+    return statuses.length ? h(NSpace, { size:'small', wrap:true }, { default:() => statuses.map((status) => h(StatusTag, status)) }) : '—'
+  } },
   { title:'抖店 / 1688 会话', key:'session', width:150, render:(row) => row.shop
     ? h(StatusTag, workerShopSessionStatusMeta(row.shop.session_status, row.shop.status_observed_at))
     : sourcingSession(row) ? h(StatusTag, sourcingSession(row)!) : '—' },
