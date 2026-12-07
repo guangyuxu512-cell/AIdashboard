@@ -1244,6 +1244,45 @@ test('device details preserve the reference modal proportions and read real stat
   await expect(dialog).toBeHidden()
 })
 
+test('old completed reports do not remain on AI cards and actual self-reported work still moves', async ({ page }) => {
+  const role = {
+    id: 'ai-' + '1'.repeat(32), revision: 'b'.repeat(64), window: 17,
+    name: '运营中心选品', accountName: '', remark: '', systems: '', description: '', enabled: true,
+    work: null,
+  }
+  let status = 'working'
+  let connected = true
+  await page.clock.setFixedTime(new Date(stamp))
+  await stubBuiltSite(page, { actors: () => [
+    { acceptedAt: '2026-12-02T00:00:00Z', leaseState: 'expired', event: {
+      eventType: 'actor.status', source: 'operations-center', occurredAt: '2026-12-02T00:00:00Z',
+      actor: { id: 'legacy', name: '旧选品 AI' }, group: { id: '1', name: '旧组' }, status: 'completed', detail: {},
+    } },
+    { acceptedAt: stamp, leaseState: 'active', event: {
+      eventType: 'actor.status', source: 'operations-center', occurredAt: stamp,
+      actor: { id: role.id, name: '上报名' }, group: { id: '2', name: '找货源' }, status, detail: {},
+    } },
+  ] })
+  await page.route('**/api/v1/ai-management/roles', (route) =>
+    route.fulfill({ json: { connected, roles: connected ? [role] : [] } }),
+  )
+  await page.goto('/')
+  const rail = page.getByLabel('AI 岗位')
+  await expect(rail.locator('.overview-role')).toHaveCount(1)
+  await expect(rail).toContainText('运营中心选品')
+  await expect(rail).not.toContainText('旧选品 AI')
+  await expect(rail.locator('.overview-role')).toHaveAttribute('data-active', 'true')
+  status = 'completed'
+  await page.reload()
+  await expect(rail.locator('.overview-role')).toHaveAttribute('data-active', 'false')
+  await expect(rail).toContainText('已完成')
+  status = 'working'
+  connected = false
+  await page.reload()
+  await expect(rail.locator('.overview-role')).toHaveAttribute('data-active', 'true')
+  await expect(rail).not.toContainText('旧选品 AI')
+})
+
 test('registered AI roles keep distinct identities, they open the actual conversation and stop motion at completion', async ({ page }, testInfo) => {
   const base = '/api/v1/ai-management/roles'
   const role = {
