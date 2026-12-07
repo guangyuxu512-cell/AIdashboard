@@ -31,6 +31,28 @@ export interface ListingProgressSnapshot {
   shops: ListingShopProgress[]
 }
 
+export interface SystemActivityCount {
+  working: number
+  waiting: number
+  unknown: number
+  paused: number
+}
+
+export interface SystemActivityItem {
+  source: 'operations-center' | 'product-library'
+  groupId: string | null
+  counts: Record<string, SystemActivityCount>
+  observedAt: string
+  idle: boolean
+  workingUntil: string | null
+  waitingUntil: string | null
+}
+
+export interface SystemActivitySnapshot {
+  generatedAt: string
+  items: SystemActivityItem[]
+}
+
 export interface GroupSnapshot {
   source: string
   collection: string

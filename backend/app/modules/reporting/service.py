@@ -47,6 +47,13 @@ class ReportingService:
             self.repository.update_current_actor(row)
             self.repository.update_current_group_actor(row)
             accept_snapshot_part(self.session, data)
+            if (data.source == 'operations-center' and data.event_type == 'work.status'
+                    and data.action == 'system.activity' and data.subject.type == 'system-activity'
+                    and data.task_id == 'operations-activity:' + data.subject.id
+                    and data.subject.id == ((data.group.id if data.group else None) or 'unassigned')):
+                # These observations are a transient view, not business results.
+                from app.modules.reporting.system_activity import prune_old_snapshots
+                prune_old_snapshots(self.session, data.task_id, datetime.now(UTC))
             self.session.commit()
             # PostgreSQL/SQLite upserts bypass ORM identity synchronization.
             self.session.expire_all()

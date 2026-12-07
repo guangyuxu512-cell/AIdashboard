@@ -213,20 +213,26 @@ def test_overview_uses_human_reporting_auth_and_returns_no_store(store):
     app = create_app()
     app.dependency_overrides[get_reporting_session] = lambda: factory()
     live_path = "/api/v1/reporting/overview?view=listing-progress"
+    system_path = "/api/v1/reporting/overview/system-activity"
     with TestClient(app) as client:
         assert client.get("/api/v1/reporting/overview").status_code == 401
         assert client.get(live_path).status_code == 401
+        assert client.get(system_path).status_code == 401
         app.dependency_overrides[get_reporting_principal] = lambda: HumanPrincipal(
             user_id=uuid4(), display_name="test", api_token_id=token,
         )
         assert client.get("/api/v1/reporting/overview").status_code == 403
         assert client.get(live_path).status_code == 403
+        assert client.get(system_path).status_code == 403
         app.dependency_overrides[get_reporting_principal] = lambda: HumanPrincipal(
             user_id=uuid4(), display_name="test",
         )
         response = client.get("/api/v1/reporting/overview", params={"period": "week"})
         assert response.status_code == 200
         assert response.headers["Cache-Control"] == "no-store"
+        system = client.get(system_path)
+        assert system.status_code == 200 and system.headers['Cache-Control'] == 'no-store'
+        assert system.json()['items'] == []
         assert response.json()["operations"] is None
         assert client.get("/api/v1/reporting/overview", params={"period": "invalid"}).status_code == 422
         assert client.get("/api/v1/reporting/overview", params={"view": "invalid"}).status_code == 422
