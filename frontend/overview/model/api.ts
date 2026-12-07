@@ -1,4 +1,5 @@
 import { ApiError, httpClient } from '@/shared/api'
+import { z } from 'zod'
 import type {
   ActorReport,
   GroupRecord,
@@ -7,6 +8,7 @@ import type {
   OverviewPeriod,
   OverviewReport,
   ReportingEvent,
+  SystemActivitySnapshot,
 } from './contracts'
 
 interface ReportPage<T> {
@@ -38,6 +40,34 @@ export async function getListingProgress(signal?: AbortSignal): Promise<ListingP
     throw new ApiError({ message: '独立上架进度暂不可用', code: 'LISTING_PROGRESS_UNAVAILABLE' })
   }
   return data
+}
+
+const activityCount = z.object({
+  working: z.number().int().min(0).max(2147483647),
+  waiting: z.number().int().min(0).max(2147483647),
+  unknown: z.number().int().min(0).max(2147483647),
+  paused: z.number().int().min(0).max(2147483647),
+})
+const activityTime = z.string().datetime({ offset: true })
+const systemActivityResponse = z.object({
+  generatedAt: activityTime,
+  items: z.array(z.object({
+    source: z.enum(['operations-center', 'product-library']),
+    groupId: z.string().nullable(),
+    counts: z.record(z.string(), activityCount),
+    observedAt: activityTime,
+    idle: z.boolean(),
+    workingUntil: activityTime.nullable(),
+    waitingUntil: activityTime.nullable(),
+  })),
+})
+
+export async function getSystemActivity(signal?: AbortSignal): Promise<SystemActivitySnapshot> {
+  const result = systemActivityResponse.safeParse((await httpClient.get<unknown>(
+    path + '/overview/system-activity', { signal },
+  )).data)
+  if (!result.success) throw new ApiError({ message: '系统状态暂不可读', code: 'SYSTEM_ACTIVITY_INVALID' })
+  return result.data
 }
 
 export async function readGroupCards(
