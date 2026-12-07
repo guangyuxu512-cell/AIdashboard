@@ -17,6 +17,6 @@ describe('overview listing watchdog status', () => {
     })
     expect(filterHealth(panels, true)[0]?.software).toHaveLength(1)
     expect(presentHealth([device], now + 91_000)[0]?.software[0]?.statuses)
-      .toEqual([{ label:'未确认', tone:'neutral' }])
+      .toEqual([{ label:'未确认', tone:'neutral' }, { label:'上次待核查', tone:'warning' }])
   })
 })

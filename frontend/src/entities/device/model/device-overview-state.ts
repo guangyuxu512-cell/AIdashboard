@@ -48,6 +48,9 @@ export function overviewStatus(row: OverviewRow, now = Date.now()) {
 export function overviewStatuses(row: OverviewRow, now = Date.now()) {
   const status = overviewStatus(row, now)
   if (!status) return []
+  if (row.kind === 'software' && row.item?.state === 'uncertain' && status.label === '未确认') {
+    return [status, { label:'上次待核查', tone:'warning' as const }]
+  }
   if (row.kind === 'software' && status === states.uncertain && row.item?.process_state) {
     const process = uncertainProcesses[row.item.process_state]
     const isWorking = row.item.process_state === 'running' || row.item.process_state === 'busy'

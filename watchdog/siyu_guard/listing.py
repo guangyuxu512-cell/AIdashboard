@@ -7,6 +7,7 @@ import json
 import math
 import os
 import re
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -109,6 +110,27 @@ def _live(identity: tuple[int, float, str]) -> bool | None:
         return None
 
 
+def _snapshot_matches_live_process(root: Path, identity: tuple[int, float, str], expected: dict,
+                                   name: str = "watchdog-activity.json") -> bool:
+    """A recycled PID must not make an older checkpoint look current."""
+    path = root / name
+    try:
+        before = path.stat()
+        current = _read_snapshot(path)
+        after = path.stat()
+        if (current != expected or
+                (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns) !=
+                (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns)):
+            return False
+        created = psutil.Process(identity[0]).create_time()
+        if (not math.isfinite(created) or not 0 <= before.st_mtime <= time.time()
+                or before.st_mtime < created or _live(identity) is not True):
+            return False
+        return psutil.Process(identity[0]).create_time() == created
+    except (psutil.Error, OSError, ValueError):
+        return False
+
+
 def verified_listing_installation(executable: str, version: str, digest: str, tree_digest: str, *,
                                   diagnostic: bool = False, installation_tree_digest: str = "") -> bool:
     """Check the configured release, not the executable's self-reported version."""
@@ -155,6 +177,8 @@ def listing_presence(executable: str, root: Path, verify_integrity: bool = True)
         return "unknown", "任务状态未确认", False
     running = _live(identity)
     if running is True:
+        if not _snapshot_matches_live_process(root, identity, value):
+            return "running", "结果待核查" if uncertain else "进程状态未确认", False
         if uncertain:
             return "running", "工作中 · 结果待核查" if active else "运行中 · 结果待核查", False
         return "running", "工作中" if active else "运行中", False
@@ -189,7 +213,9 @@ def listing_windows(executable: str, root: Path, owner: str, *, now: datetime | 
                 identity = None
     if identity is None or not isinstance(windows, list) or len(windows) > 5000:
         return []
-    live = not historical and identity == activity_identity and _live(identity) is True
+    live = (not historical and identity == activity_identity and _live(identity) is True
+            and _snapshot_matches_live_process(root, identity, activity)
+            and _snapshot_matches_live_process(root, identity, snapshot, "watchdog-windows.json"))
     current = now or datetime.now(timezone.utc)
     result: dict[str, dict] = {}
     for entry in windows:

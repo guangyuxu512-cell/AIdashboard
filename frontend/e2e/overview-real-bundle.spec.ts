@@ -1129,11 +1129,12 @@ test('device details preserve the reference modal proportions and read real stat
   await page.clock.setFixedTime(new Date(stamp))
   await stubBuiltSite(page)
   let reads = 0
+  let guardConnected = true
   const longShopName = '陶瓷家居收纳厨房用品官方旗舰店（跨区测试）'
   await page.route('**/api/v1/devices/watchdog-overview', (route) => route.fulfill({
     json: [{
       device_enabled: true, device_id: 'd-1', device_name: '自动化2号',
-      connection_status: 'online', version: '0.1.3', last_seen_at: stamp,
+      connection_status: guardConnected ? 'online' : 'offline', version: '0.1.3', last_seen_at: stamp,
       items: [
         { id: 'worker', name: '工作站', kind: 'rpa', state: 'running' },
         { id: 'bit', name: '比特浏览器', kind: 'bit', state: 'offline' },
@@ -1186,6 +1187,14 @@ test('device details preserve the reference modal proportions and read real stat
   await expect(listingLine).toHaveAttribute('data-abnormal', 'true')
   await expect(listingLine.getByText('工作中', { exact: true })).toBeVisible()
   await expect(listingLine.getByText('结果待核查', { exact: true })).toBeVisible()
+  guardConnected = false
+  await dialog.getByRole('button', { name: '刷新', exact: true }).click()
+  await expect(listingLine.getByText('未确认', { exact: true })).toBeVisible()
+  await expect(listingLine.getByText('上次待核查', { exact: true })).toBeVisible()
+  await expect(listingLine.getByText('工作中', { exact: true })).toHaveCount(0)
+  guardConnected = true
+  await dialog.getByRole('button', { name: '刷新', exact: true }).click()
+  await expect(listingLine.getByText('工作中', { exact: true })).toBeVisible()
   await expect(dialog.getByText('测试上架窗口 A')).toBeVisible()
   await expect(dialog.getByText('测试上架窗口 B')).toBeVisible()
   await expect(dialog.getByText('会话 需验证')).toBeVisible()

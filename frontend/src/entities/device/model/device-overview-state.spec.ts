@@ -54,7 +54,8 @@ describe('device overview status', () => {
     expect(overviewStatuses({ ...row, item:{ ...row.item!, process_state:'diagnostic' } }, 100_000)[0]?.label).toBe('诊断运行')
     expect(overviewStatuses({ ...row, item:{ ...row.item!, process_state:'starting' } }, 100_000)[0]?.label).toBe('恢复中')
     expect(overviewStatuses({ ...row, item:{ ...row.item!, process_state:null } }, 100_000)).toEqual([{ label:'待核查', tone:'warning' }])
-    expect(overviewStatuses(row, 200_001)).toEqual([{ label:'未确认', tone:'neutral' }])
-    expect(overviewStatuses({ ...row, guardUncertain:true }, 100_000)).toEqual([{ label:'未确认', tone:'neutral' }])
+    const stale = [{ label:'未确认', tone:'neutral' }, { label:'上次待核查', tone:'warning' }]
+    expect(overviewStatuses(row, 200_001)).toEqual(stale)
+    expect(overviewStatuses({ ...row, guardUncertain:true }, 100_000)).toEqual(stale)
   })
 })
