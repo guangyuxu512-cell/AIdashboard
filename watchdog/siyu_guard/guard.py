@@ -266,6 +266,7 @@ class Guard:
             return "已退出 · " + detail
         if kind == "listing" and not listing_idle and not diagnostic_idle:
             return "已退出 · " + detail
+        pending_diagnostic = kind == "listing" and diagnostic_idle and not listing_idle
         is_rpa = kind in ("task_app", "rpa") and Path(str(item.get("path", ""))).name.lower() == "店群自动化软件.exe"
         if is_rpa:
             data = Path(os.environ.get("APPDATA", ".")) / "店群自动化软件" / "data"
@@ -275,14 +276,14 @@ class Guard:
         elif kind in ("task_app", "rpa"):
             return "已退出 · 任务状态待核查"
         if item.get("restart") is not True:
-            return "未运行"
+            return "已退出 · 任务状态待核查" if pending_diagnostic else "未运行"
         now = self.clock()
         since = self.missing_since.setdefault(key, now)
         # Wait for transient exits and signed Worker update handoffs.
         if now - since < 30:
-            return "等待恢复"
+            return "等待恢复 · 任务待核查" if pending_diagnostic else "等待恢复"
         if now < self.next_attempt.get(key, 0):
-            return "等待重试"
+            return "等待重试 · 任务待核查" if pending_diagnostic else "等待重试"
         try:
             if kind == "service":
                 self.service_launcher(str(item.get("service", "")))
@@ -323,7 +324,7 @@ class Guard:
         count = min(self.failures.get(key, 0) + 1, 5)
         self.failures[key] = count
         self.next_attempt[key] = now + min(30 * 2 ** (count - 1), 300)
-        return result
+        return result + " · 任务待核查" if pending_diagnostic else result
 
 
 def peer_command(role: str) -> list[str]:

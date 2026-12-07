@@ -22,6 +22,7 @@ export interface WatchdogItemDto {
   kind: 'process' | 'task_app' | 'rpa' | 'worker' | 'sourcing' | 'bit' | 'service' | 'plugin' | 'listing' | 'listing_window'
   state: 'running' | 'busy' | 'offline' | 'network_error' | 'starting' | 'disabled' | 'uncertain' | 'error' | 'paused' | 'unconfigured' | 'valid' | 'expired' | 'needs_verification' | 'unknown'
   observed_at?: string | null
+  process_state?: 'running' | 'busy' | 'offline' | 'diagnostic' | 'starting' | 'error' | null
 }
 
 export interface WatchdogOverviewDto {

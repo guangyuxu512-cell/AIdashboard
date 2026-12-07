@@ -1,5 +1,6 @@
 import hashlib
 import os
+import time
 from datetime import datetime, timedelta, timezone
 
 import psutil
@@ -61,7 +62,11 @@ def test_tree_digest_matches_shared_utf8_vector_and_detects_any_program_file_cha
 def test_running_activity_and_uncertainty_never_launch(checkpoint, monkeypatch):
     app, root, _, activity = checkpoint
     monkeypatch.setattr(listing, '_live', lambda _: True)
-    for changes, expected in (({'activeCount': 3}, '工作中'), ({'uncertain': True}, '结果待核查'), ({}, '运行中')):
+    monkeypatch.setattr(listing, '_snapshot_matches_live_process', lambda *_: True)
+    for changes, expected in (({'activeCount': 3}, '工作中'),
+                              ({'uncertain': True}, '运行中 · 结果待核查'),
+                              ({'activeCount': 3, 'uncertain': True}, '工作中 · 结果待核查'),
+                              ({}, '运行中')):
         write_json(root / 'watchdog-activity.json', {**activity, **changes})
         assert listing.listing_presence(str(app), root) == ('running', expected, False)
 
@@ -74,6 +79,7 @@ def test_window_identity_freshness_and_duplicates_are_isolated(checkpoint, monke
            'observedAt': (now - timedelta(seconds=301)).isoformat()}
     write_json(root / 'watchdog-windows.json', {**identity, 'windows': [one, two, {'profileId': 'bad'}, one]})
     monkeypatch.setattr(listing, '_live', lambda _: True)
+    monkeypatch.setattr(listing, '_snapshot_matches_live_process', lambda *_: True)
     rows = listing.listing_windows(str(app), root, 'listing', now=now)
     assert len(rows) == 2
     assert [row['state'] for row in rows] == ['unknown', 'unknown']
@@ -100,6 +106,60 @@ def test_process_identity_uses_actual_windows_process_creation_time():
     identity = (process.pid, process.create_time(), process.exe())
     assert listing._live(identity) is True
     assert listing._live((process.pid, process.create_time() - 30, process.exe())) is False
+
+
+def test_fresh_checkpoint_matches_a_real_process(tmp_path):
+    process = psutil.Process(os.getpid())
+    identity = (process.pid, process.create_time(), process.exe())
+    checkpoint = {'version': 1, 'processId': identity[0], 'processStartedAt': identity[1],
+                  'executablePath': identity[2], 'activeCount': 1, 'uncertain': True}
+    write_json(tmp_path / 'watchdog-activity.json', checkpoint)
+    assert listing._snapshot_matches_live_process(tmp_path, identity, checkpoint)
+
+
+def test_reused_pid_cannot_turn_an_older_pending_checkpoint_or_window_into_a_live_fact(checkpoint, monkeypatch):
+    app, root, identity, activity = checkpoint
+    observed = datetime.now(timezone.utc).isoformat()
+    write_json(root / 'watchdog-activity.json', {**activity, 'activeCount': 1, 'uncertain': True})
+    write_json(root / 'watchdog-windows.json', {**identity, 'windows': [
+        {'profileId': 'a' * 32, 'name': '窗口 A', 'status': 'valid', 'observedAt': observed},
+    ]})
+    class ReusedProcess:
+        def exe(self): return str(app)
+        def create_time(self): return 124.5
+        def cmdline(self): return [str(app)]
+    monkeypatch.setattr(listing.psutil, 'Process', lambda _: ReusedProcess())
+    path = root / 'watchdog-activity.json'
+    window_path = root / 'watchdog-windows.json'
+    os.utime(path, (124, 124))
+    os.utime(window_path, (124, 124))
+    assert listing._live((identity['processId'], identity['processStartedAt'], str(app))) is True
+    assert listing.listing_presence(str(app), root) == ('running', '结果待核查', False)
+    assert listing.listing_windows(str(app), root, 'listing')[0]['state'] == 'unknown'
+    write_json(path, {**activity, 'activeCount': 1, 'uncertain': False})
+    os.utime(path, (124, 124))
+    assert listing.listing_presence(str(app), root) == ('running', '进程状态未确认', False)
+    write_json(path, {**activity, 'activeCount': 1, 'uncertain': True})
+    os.utime(path, (125, 125))
+    assert listing.listing_presence(str(app), root) == ('running', '工作中 · 结果待核查', False)
+    assert listing.listing_windows(str(app), root, 'listing')[0]['state'] == 'unknown'
+    os.utime(window_path, (125, 125))
+    assert listing.listing_windows(str(app), root, 'listing')[0]['state'] == 'valid'
+
+    future = time.time() + 3600
+    os.utime(path, (future, future))
+    assert listing.listing_presence(str(app), root) == ('running', '结果待核查', False)
+    assert listing.listing_windows(str(app), root, 'listing')[0]['state'] == 'unknown'
+    os.utime(path, (125, 125))
+
+    read = listing._read_snapshot
+    calls = []
+    def changed_during_check(file):
+        value = read(file)
+        calls.append(True)
+        return value if len(calls) == 1 else {**value, 'activeCount': 0}
+    monkeypatch.setattr(listing, '_read_snapshot', changed_during_check)
+    assert listing.listing_presence(str(app), root) == ('running', '结果待核查', False)
 
 
 def test_restart_waits_and_rechecks_after_race(tmp_path, monkeypatch):
