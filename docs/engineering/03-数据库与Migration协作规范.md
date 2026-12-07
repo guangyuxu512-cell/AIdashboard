@@ -4,7 +4,7 @@
 
 - Integration 核对 Green dev `fab35023ce76ec5ed01dcb1eacf40b3344e42e26` 和正式版本均包含 `20261206_0064`，其发布完成，0064 槽释放。为 `feat/listing-watchdog-dual-status-v1` 分配唯一新槽 `20261207_0065`，down 为 `20261206_0064`。
 - 仅允许新增按设备隔离的看门狗进程状态独立存储；既有 `device_watchdog_status.items` 和窗口结构必须保持旧版可读。附加状态须与被接受的心跳在同一事务写入，读取时核对同一快照；旧心跳、离线设备、乱序和回滚不得误显示在线或丢掉待核查。
-- Feature 的 PostgreSQL 验证使用 CI 自动创建并销毁的独立 `control_center_feat_watchdog_reporting`，不连接 Integration、Main 或生产库开发。Integration Gate 2 再在指定 Integration 库验证。应用回退保留新增存储；只允许在可重建的隔离测试库验证空表降级，不得为回退清除生产状态。
+- Feature 的 PostgreSQL 验证使用 CI 自动创建并销毁的独立 `control_center_feat_watchdog_reporting`，不连接 Integration、Main 或生产库开发。既有 CI 独立库 `control_center_feat_rpa_native_readiness` 仅为工作站历史迁移保护测试，允许在本表为空时穿过 0065；不得因此清除任何数据。Integration Gate 2 再在指定 Integration 库验证。应用回退保留新增存储；只允许在上述可重建的隔离测试库验证空表降级，不得为回退清除生产状态。
 
 ## 2026-12-06 MirageAgent 个人卡片配置（0064 released）
 
