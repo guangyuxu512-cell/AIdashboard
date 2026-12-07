@@ -214,16 +214,19 @@ def test_overview_uses_human_reporting_auth_and_returns_no_store(store):
     app.dependency_overrides[get_reporting_session] = lambda: factory()
     live_path = "/api/v1/reporting/overview?view=listing-progress"
     system_path = "/api/v1/reporting/overview/system-activity"
+    proxied_system_path = "/api/v1/reporting/overview?view=system-activity"
     with TestClient(app) as client:
         assert client.get("/api/v1/reporting/overview").status_code == 401
         assert client.get(live_path).status_code == 401
         assert client.get(system_path).status_code == 401
+        assert client.get(proxied_system_path).status_code == 401
         app.dependency_overrides[get_reporting_principal] = lambda: HumanPrincipal(
             user_id=uuid4(), display_name="test", api_token_id=token,
         )
         assert client.get("/api/v1/reporting/overview").status_code == 403
         assert client.get(live_path).status_code == 403
         assert client.get(system_path).status_code == 403
+        assert client.get(proxied_system_path).status_code == 403
         app.dependency_overrides[get_reporting_principal] = lambda: HumanPrincipal(
             user_id=uuid4(), display_name="test",
         )
@@ -233,6 +236,9 @@ def test_overview_uses_human_reporting_auth_and_returns_no_store(store):
         system = client.get(system_path)
         assert system.status_code == 200 and system.headers['Cache-Control'] == 'no-store'
         assert system.json()['items'] == []
+        proxied_system = client.get(proxied_system_path)
+        assert proxied_system.status_code == 200 and proxied_system.headers['Cache-Control'] == 'no-store'
+        assert proxied_system.json()['items'] == []
         assert response.json()["operations"] is None
         assert client.get("/api/v1/reporting/overview", params={"period": "invalid"}).status_code == 422
         assert client.get("/api/v1/reporting/overview", params={"view": "invalid"}).status_code == 422
@@ -243,6 +249,13 @@ def test_overview_uses_human_reporting_auth_and_returns_no_store(store):
         with factory() as session:
             emit(session, token, "listing-tool", action="listing.published", shopId="jst:20")
             ReportingService(session).ingest(EventCreate.model_validate(event), token)
+            emit(session, token, "product-library", eventType="work.status", taskId="product-task",
+                 group={"id": "group-a"}, status="working", at=observed_at.isoformat(), detail={
+                     "stateSequence": 1, "leaseUntil": (observed_at + timedelta(seconds=60)).isoformat(),
+                 })
+        system_item, = client.get(proxied_system_path).json()['items']
+        assert system_item['source'] == 'product-library' and system_item['groupId'] == 'group-a'
+        assert system_item['counts']['product']['working'] == 1
         live = client.get(live_path)
         assert live.status_code == 200
         assert live.headers["Cache-Control"] == "no-store"

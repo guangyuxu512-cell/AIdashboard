@@ -27,7 +27,7 @@ http {
     include /test/vhost.conf;
     server {
         listen 127.0.0.1:18001;
-        location / { default_type text/plain; return 200 "$request_method|$uri"; }
+        location / { default_type text/plain; return 200 "$request_method|$uri$is_args$args"; }
     }
     server { listen 127.0.0.1:18080; location / { return 200 "frontend"; } }
 }
@@ -49,5 +49,6 @@ for method in POST DELETE PATCH; do
 done
 test "$(curl -ksS -H 'Host: mirageagent.cn' -o /dev/null -w '%{http_code}' "$origin$pref/extra")" = 404
 test "$(curl -ksS -H 'Host: mirageagent.cn' "$origin/api/v1/reporting/overview")" = 'GET|/api/v1/reporting/overview'
+test "$(curl -ksS -H 'Host: mirageagent.cn' "$origin/api/v1/reporting/overview?view=system-activity")" = 'GET|/api/v1/reporting/overview?view=system-activity'
 test "$(curl -ksS -X PUT -H 'Host: mirageagent.cn' -o /dev/null -w '%{http_code}' "$origin/api/v1/reporting/overview")" = 403
 printf 'PASS: MirageAgent exact preference route, methods and existing reporting boundary\n'

@@ -17,7 +17,7 @@ const stamp = '2026-12-04T00:05:00+08:00'
 const overviewPath = '/api/v1/reporting/overview'
 type PreferenceStore = { version: number; preferences: Record<PreferenceArea, DisplayPreference> | null }
 const isOverviewSummary = (url: URL) =>
-  url.pathname === overviewPath && url.searchParams.get('view') !== 'listing-progress'
+  url.pathname === overviewPath && !['listing-progress', 'system-activity'].includes(url.searchParams.get('view') ?? '')
 const operationsGroups = [
   { id: '1', name: '待采集', productCount: 2, snapshotId: 'ops-1' },
   { id: '2', name: '找货源', productCount: 9, snapshotId: 'ops-1' },
@@ -92,10 +92,10 @@ async function stubBuiltSite(
         is_access_administrator: true,
       })
     }
-    if (path === overviewPath + '/system-activity') {
-      return json(options.systemActivity?.() ?? { generatedAt: stamp, items: [] })
-    }
     if (path === overviewPath) {
+      if (url.searchParams.get('view') === 'system-activity') {
+        return json(options.systemActivity?.() ?? { generatedAt: stamp, items: [] })
+      }
       if (url.searchParams.get('view') === 'listing-progress' && options.listingProgress) {
         return json(options.listingProgress())
       }

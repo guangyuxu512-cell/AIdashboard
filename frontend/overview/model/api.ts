@@ -64,7 +64,7 @@ const systemActivityResponse = z.object({
 
 export async function getSystemActivity(signal?: AbortSignal): Promise<SystemActivitySnapshot> {
   const result = systemActivityResponse.safeParse((await httpClient.get<unknown>(
-    path + '/overview/system-activity', { signal },
+    path + '/overview', { params: { view: 'system-activity' }, signal },
   )).data)
   if (!result.success) throw new ApiError({ message: '系统状态暂不可读', code: 'SYSTEM_ACTIVITY_INVALID' })
   return result.data
