@@ -36,6 +36,24 @@ _LISTING_RULES = (
     ("POST", rf"listing/admin/legacy-ai-tokens/{_ID}/reveal"),
 )
 _MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+_MAX_ERROR_BYTES = 4096
+_GRANT_DENIED_DETAIL = "不能分配自己没有的权限"
+
+
+async def _known_grant_denial(upstream: httpx.Response) -> bool:
+    """Recognize one bounded business error without forwarding upstream data."""
+    if "application/json" not in upstream.headers.get("content-type", "").lower():
+        return False
+    data = bytearray()
+    async for chunk in upstream.aiter_bytes():
+        if len(data) + len(chunk) > _MAX_ERROR_BYTES:
+            return False
+        data.extend(chunk)
+    try:
+        body = json.loads(data)
+    except (ValueError, UnicodeDecodeError):
+        return False
+    return isinstance(body, dict) and body.get("detail") == _GRANT_DENIED_DETAIL
 
 
 def allowed_path(service: str, method: str, path: str) -> bool:
@@ -90,6 +108,14 @@ class TokenManagementService:
             ) as client:
                 async with client.stream(method, url, headers=headers, content=body) as upstream:
                     code = upstream.status_code
+                    if (code == 403 and service in {"product", "operations"}
+                            and method in {"POST", "PATCH"}
+                            and re.fullmatch(rf"api/v1/tokens(?:/{_ID})?", path)
+                            and await _known_grant_denial(upstream)):
+                        return Response(
+                            content='{"code":"TOKEN_GRANT_EXCEEDS_AUTHORITY"}', status_code=409,
+                            media_type="application/json", headers={"Cache-Control": "no-store"},
+                        )
                     if code in (401, 403):
                         raise HTTPException(503, "该服务暂不可用，请检查服务连接")
                     if not 200 <= code < 300:
