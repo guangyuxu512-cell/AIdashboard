@@ -152,6 +152,53 @@ def test_service_auth_failure_is_not_mistaken_for_human_session_expiry(app_clien
     assert client.get(f"{BASE}/product/api/v1/tokens").status_code == 503
 
 
+@pytest.mark.parametrize("service", ["operations", "product"])
+@pytest.mark.parametrize("method", ["POST", "PATCH"])
+def test_known_parent_permission_denial_is_reported_without_exposing_upstream(app_client, service, method):
+    client, _, app, credentials = app_client
+    bridge = TokenManagementService(
+        "http://127.0.0.1:18080", credentials,
+        transport=httpx.MockTransport(lambda request: httpx.Response(
+            403, json={"detail": "不能分配自己没有的权限", "private": "do-not-leak"})),
+    )
+    app.dependency_overrides[get_token_management_service] = lambda: bridge
+    path = f"{BASE}/{service}/api/v1/tokens" + (f"/{IDENTIFIER}" if method == "PATCH" else "")
+    response = client.request(method, path, json={"permissions": ["ai.group_status.write"]},
+                              headers={"Origin": "http://testserver"})
+    assert response.status_code == 409
+    assert response.json() == {"code": "TOKEN_GRANT_EXCEEDS_AUTHORITY"}
+    assert "do-not-leak" not in response.text
+
+
+@pytest.mark.parametrize("body", [
+    {"detail": "没有 Token 管理权限"},
+    {"detail": "不能分配自己没有的权限" + "x" * 5000},
+])
+def test_unrecognized_upstream_403_remains_a_service_error(app_client, body):
+    client, _, app, credentials = app_client
+    bridge = TokenManagementService(
+        "http://127.0.0.1:18080", credentials,
+        transport=httpx.MockTransport(lambda request: httpx.Response(403, json=body)),
+    )
+    app.dependency_overrides[get_token_management_service] = lambda: bridge
+    response = client.patch(f"{BASE}/operations/api/v1/tokens/{IDENTIFIER}",
+                            json={"permissions": ["ai.group_status.write"]},
+                            headers={"Origin": "http://testserver"})
+    assert response.status_code == 503
+    assert "没有 Token 管理权限" not in response.text
+
+
+def test_matching_error_does_not_change_get_auth_failure(app_client):
+    client, _, app, credentials = app_client
+    bridge = TokenManagementService(
+        "http://127.0.0.1:18080", credentials,
+        transport=httpx.MockTransport(lambda request: httpx.Response(
+            403, json={"detail": "不能分配自己没有的权限"})),
+    )
+    app.dependency_overrides[get_token_management_service] = lambda: bridge
+    assert client.get(f"{BASE}/operations/api/v1/tokens").status_code == 503
+
+
 def test_missing_human_session_is_denied_and_bridge_is_not_an_ai_permission(app_client):
     client, calls, app, _ = app_client
     del app.dependency_overrides[require_human_administrator]

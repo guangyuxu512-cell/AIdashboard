@@ -57,6 +57,8 @@ Pydantic Schema / OpenAPI 为权威来源。
 
 错误统一返回 `code`、`message`、`request_id`、可选 `details`。V1 业务错误码包含 `USER_NOT_FOUND`、`SHOP_NOT_FOUND`、`DEVICE_NOT_FOUND`、`INVALID_DEVICE_BINDING`、`IMMUTABLE_SHOP_IDENTITY`；请求校验使用 `VALIDATION_ERROR`，数据库异常统一映射为 `DATABASE_OPERATION_FAILED`。
 
+统一 Token 管理代理中，运营中心或商品库的 Token 新建、修改请求若明确因可分配权限不足被拒绝，返回 HTTP 409 和固定代码 `TOKEN_GRANT_EXCEEDS_AUTHORITY`，供管理界面提示检查当前或上级 Token 授权。其他上游鉴权失败仍作为服务不可用处理；代理不转发上游原始错误正文或凭据。此响应不更改授权继承与分组范围规则。
+
 ## Access Foundation V1 Contract
 
 > **0037 覆盖说明：** 本节的多有效 Team / 成员级 Scope 只解释旧 Contract。自
