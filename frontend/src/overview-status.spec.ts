@@ -20,6 +20,53 @@ function report(group: string, actor: string, status: string, time: string, leas
 }
 
 describe('AI and group reporting', () => {
+  const role = { id: 'ai-1', name: '登记的选品 AI', enabled: true,
+    window: 17, revision: 'r', accountName: '', remark: '', systems: '', description: '', work: null }
+
+  it('does not turn old completed reports into current cards and keeps self-reported work active', () => {
+    const legacy = report('旧组', 'legacy-ai', 'completed', '2026-12-04T00:00:00Z')
+    const live = report('新组', 'ai-1', 'working', '2026-12-06T00:04:00Z')
+    const directory = { connected: true, roles: [role, { ...role, id: 'disabled', enabled: false }] }
+    const cards = createManagedActors(createActorCards([legacy, live], false, now), directory, false, now)
+    expect(cards).toHaveLength(1)
+    // An AI's own report is sufficient even without a running dispatch or worker.
+    expect(cards[0]).toMatchObject({ name: '登记的选品 AI', active: true, label: '处理中', group: '新组' })
+  })
+
+  it('clears old completed state from current roles while preserving recent results and unresolved states', () => {
+    const directory = { connected: true, roles: [role] }
+    const old = report('旧组', 'ai-1', 'completed', '2026-12-04T00:00:00Z')
+    const boundary = report('旧组', 'ai-1', 'completed', '2026-12-05T00:05:00Z')
+    const fresh = report('新组', 'ai-1', 'completed', '2026-12-06T00:04:00Z')
+    const failed = report('问题组', 'ai-1', 'failed', '2026-12-04T00:00:00Z')
+    expect(createManagedActors(createActorCards([old], false, now), directory, false, now)[0]).toMatchObject({
+      name: '登记的选品 AI', active: false, label: '待上报', group: null,
+    })
+    expect(createManagedActors(createActorCards([boundary], false, now), directory, false, now)[0]).toMatchObject({
+      active: false, label: '待上报',
+    })
+    expect(createManagedActors(createActorCards([fresh], false, now), directory, false, now)[0]).toMatchObject({
+      active: false, label: '已完成', group: '新组',
+    })
+    expect(createManagedActors(createActorCards([failed], false, now), directory, false, now)[0]).toMatchObject({
+      active: false, label: '失败', group: '问题组',
+    })
+  })
+
+  it('keeps fresh self-reported work visible while the role directory is unavailable', () => {
+    const old = report('旧组', 'legacy-ai', 'completed', '2026-12-04T00:00:00Z')
+    const live = report('新组', 'ai-1', 'working', '2026-12-06T00:04:00Z')
+    const cards = createManagedActors(createActorCards([old, live], false, now), undefined, true, now)
+    expect(cards).toHaveLength(1)
+    expect(cards[0]).toMatchObject({ actorId: 'ai-1', active: true, label: '处理中' })
+    expect(createManagedActors(createActorCards([old], false, now), { connected: false, roles: [] }, false, now)).toEqual([])
+    const recent = report('其他组', 'other-ai', 'completed', '2026-12-06T00:04:00Z')
+    expect(createManagedActors(createActorCards([recent], false, now), { connected: false, roles: [] }, false, now))
+      .toMatchObject([{ actorId: 'other-ai', label: '已完成' }])
+    expect(createManagedActors(createActorCards([recent], false, now), { connected: true, roles: [] }, false, now))
+      .toMatchObject([{ actorId: 'other-ai', label: '已完成' }])
+  })
+
   it('keeps an AI working when another of its groups has completed', () => {
     const reports = [
       report('a', 'ai-1', 'working', '2026-12-06T00:04:00Z'),
