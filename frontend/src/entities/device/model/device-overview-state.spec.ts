@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { OverviewRow } from './device-overview-tree'
-import { overviewStatus, sourcingSession } from './device-overview-state'
+import { overviewStatus, overviewStatuses, sourcingSession } from './device-overview-state'
 
 describe('device overview status', () => {
   it('distinguishes a network problem from an offline guard and never reports cached software as running', () => {
@@ -43,5 +43,18 @@ describe('device overview status', () => {
     expect(overviewStatus({ ...row, guard:{ ...row.guard!, last_seen_at:new Date(now + 300_001).toISOString() } }, now + 300_001)?.label).toBe('未确认')
     expect(overviewStatus({ ...row, item:{ ...row.item!, state:'needs_verification' } }, now)?.label).toBe('需验证')
     expect(overviewStatus({ ...row, item:{ ...row.item!, state:'unknown', observed_at:null } }, now)?.label).toBe('未确认')
+  })
+
+  it('shows a listing process and its unresolved result together without trusting stale or old reports', () => {
+    const row = { kind:'software', name:'上架', key:'listing', item:{ state:'uncertain', process_state:'busy' },
+      guard:{ connection_status:'online', last_seen_at:new Date(90_000).toISOString() } } as OverviewRow
+    expect(overviewStatuses(row, 100_000)).toEqual([{ label:'工作中', tone:'success' }, { label:'结果待核查', tone:'warning' }])
+    expect(overviewStatuses({ ...row, item:{ ...row.item!, process_state:'running' } }, 100_000)[0]?.label).toBe('运行中')
+    expect(overviewStatuses({ ...row, item:{ ...row.item!, process_state:'offline' } }, 100_000)[0]?.label).toBe('未运行')
+    expect(overviewStatuses({ ...row, item:{ ...row.item!, process_state:'diagnostic' } }, 100_000)[0]?.label).toBe('诊断运行')
+    expect(overviewStatuses({ ...row, item:{ ...row.item!, process_state:'starting' } }, 100_000)[0]?.label).toBe('恢复中')
+    expect(overviewStatuses({ ...row, item:{ ...row.item!, process_state:null } }, 100_000)).toEqual([{ label:'待核查', tone:'warning' }])
+    expect(overviewStatuses(row, 200_001)).toEqual([{ label:'未确认', tone:'neutral' }])
+    expect(overviewStatuses({ ...row, guardUncertain:true }, 100_000)).toEqual([{ label:'未确认', tone:'neutral' }])
   })
 })

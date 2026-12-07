@@ -33,6 +33,21 @@ def test_report_contract_rejects_credentials_unknown_fields_and_duplicate_items(
             {**item, 'id': f'program-{i}'} for i in range(101)]})
 
 
+def test_listing_pending_process_detail_is_additive_and_limited_to_uncertain_software():
+    base = {'id': 'listing', 'name': '上架', 'kind': 'listing', 'state': 'uncertain'}
+    for process in ('running', 'busy', 'offline', 'diagnostic', 'starting', 'error'):
+        report = WatchdogReport.model_validate({'version': '0.1.6', 'items': [{**base, 'process_state': process}]})
+        persisted = report.items[0].model_copy(update={'kind': 'task_app'}).model_dump(mode='json', exclude_none=True)
+        assert WatchdogReport.model_validate({'version': '0.1.6', 'items': [persisted]}).items[0].process_state == process
+    assert WatchdogReport.model_validate({'version': '0.1.5', 'items': [base]}).items[0].process_state is None
+    for item in ({**base, 'kind': 'bit', 'process_state': 'running'},
+                 {**base, 'state': 'busy', 'process_state': 'running'},
+                 {**base, 'process_state': 'arbitrary'},
+                 {**base, 'process_state': 'running', 'token': 'synthetic'}):
+        with pytest.raises(ValidationError):
+            WatchdogReport.model_validate({'version': '0.1.6', 'items': [item]})
+
+
 def test_report_endpoint_requires_device_credential_and_uses_device_identity(monkeypatch):
     device_id = uuid4()
     saved = []
@@ -53,6 +68,12 @@ def test_report_endpoint_requires_device_credential_and_uses_device_identity(mon
     assert api.put("/api/v1/worker/watchdog-status", json=payload,
                    headers={"Authorization": "Bearer synthetic-device"}).status_code == 204
     assert saved[0][0] == device_id
+    dual = {'version': '0.1.6', 'sequence': 1, 'items': [
+        {'id': 'listing', 'name': '上架', 'kind': 'listing', 'state': 'uncertain', 'process_state': 'busy'},
+    ]}
+    assert api.put("/api/v1/worker/watchdog-status", json=dual,
+                   headers={"Authorization": "Bearer synthetic-device"}).status_code == 204
+    assert saved[-1][0] == device_id and saved[-1][1].items[0].process_state == 'busy'
     monkeypatch.setattr("app.modules.workers.api.save_watchdog_report", lambda *_: False)
     assert api.put("/api/v1/worker/watchdog-status", json={**payload, "sequence": 1},
                    headers={"Authorization": "Bearer synthetic-device"}).status_code == 409

@@ -155,7 +155,9 @@ def listing_presence(executable: str, root: Path, verify_integrity: bool = True)
         return "unknown", "任务状态未确认", False
     running = _live(identity)
     if running is True:
-        return "running", "工作中" if active else "结果待核查" if uncertain else "运行中", False
+        if uncertain:
+            return "running", "工作中 · 结果待核查" if active else "运行中 · 结果待核查", False
+        return "running", "工作中" if active else "运行中", False
     if running is None or process_presence(executable) != "absent":
         return "unknown", "进程状态未确认", False
     if active or uncertain:

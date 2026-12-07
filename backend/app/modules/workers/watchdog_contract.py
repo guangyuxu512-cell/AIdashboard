@@ -13,6 +13,7 @@ class WatchdogItem(BaseModel):
     kind: Literal["process", "task_app", "rpa", "worker", "sourcing", "bit", "service", "plugin", "listing", "listing_window"]
     state: Literal["running", "busy", "offline", "network_error", "starting", "disabled", "uncertain", "error", "paused", "unconfigured", "valid", "expired", "needs_verification", "unknown"]
     observed_at: AwareDatetime | None = None
+    process_state: Literal["running", "busy", "offline", "diagnostic", "starting", "error"] | None = None
 
     @model_validator(mode="after")
     def window_state(self):
@@ -22,6 +23,8 @@ class WatchdogItem(BaseModel):
                 raise ValueError("invalid listing window observation")
         elif self.state in window_states or self.observed_at is not None:
             raise ValueError("session observations apply only to listing windows")
+        if self.process_state is not None and (self.kind not in {"listing", "task_app"} or self.state != "uncertain"):
+            raise ValueError("process detail applies only to uncertain listing status")
         return self
 
 

@@ -128,6 +128,18 @@ def test_actual_reporter_to_device_api_and_database(postgresql_engine, tmp_path)
             projected = watchdog_overview(session, [device])[0]
             assert [item.state for item in projected.items] == ['busy', 'valid', 'needs_verification']
             assert projected.items[1].observed_at is not None
+            write_json(root / "status.json", {"updated_at":time.time(), "items":[
+                {"id":"listing", "name":"上架", "kind":"listing", "state":"工作中 · 结果待核查"},
+                {"id":"window-a", "name":"窗口 A", "kind":"listing_window", "state":"valid", "observed_at":observed},
+                {"id":"window-b", "name":"窗口 B", "kind":"listing_window", "state":"needs_verification", "observed_at":observed}]})
+            assert report_once(root, runtime, lambda _: token, client_factory=client_factory)
+            session.expire_all()
+            row = session.get(DeviceWatchdogStatus, device_id)
+            assert row.items[0]['kind'] == 'task_app'
+            assert row.items[0]['state'] == 'uncertain' and row.items[0]['process_state'] == 'busy'
+            projected = watchdog_overview(session, [session.get(Device, device_id)])[0]
+            assert projected.items[0].process_state == 'busy' and projected.items[0].state == 'uncertain'
+            assert [item.state for item in projected.items[1:]] == ['valid', 'needs_verification']
             # A rolled-back old server writes only its original fields. Its
             # heartbeat must not make the new window observations look fresh.
             legacy_seen = row.last_seen_at + timedelta(seconds=1)

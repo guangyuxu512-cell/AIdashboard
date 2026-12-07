@@ -1137,7 +1137,7 @@ test('device details preserve the reference modal proportions and read real stat
       items: [
         { id: 'worker', name: '工作站', kind: 'rpa', state: 'running' },
         { id: 'bit', name: '比特浏览器', kind: 'bit', state: 'offline' },
-        { id: 'listing', name: '上架软件', kind: 'listing', state: 'busy' },
+        { id: 'listing', name: '上架软件', kind: 'task_app', state: 'uncertain', process_state: 'busy' },
         { id: 'listing-window-a', name: '测试上架窗口 A', kind: 'listing_window', state: 'valid', observed_at: stamp },
         { id: 'listing-window-b', name: '测试上架窗口 B', kind: 'listing_window', state: 'needs_verification', observed_at: stamp },
       ],
@@ -1182,6 +1182,10 @@ test('device details preserve the reference modal proportions and read real stat
   await expect(dialog.getByText('罗盘 有效').first()).toBeVisible()
   await expect(dialog.getByText('1688 测试账号')).toBeVisible()
   await expect(dialog.getByText('上架软件')).toBeVisible()
+  const listingLine = dialog.locator('.overview-health-line').filter({ hasText: '上架软件' })
+  await expect(listingLine).toHaveAttribute('data-abnormal', 'true')
+  await expect(listingLine.getByText('工作中', { exact: true })).toBeVisible()
+  await expect(listingLine.getByText('结果待核查', { exact: true })).toBeVisible()
   await expect(dialog.getByText('测试上架窗口 A')).toBeVisible()
   await expect(dialog.getByText('测试上架窗口 B')).toBeVisible()
   await expect(dialog.getByText('会话 需验证')).toBeVisible()
@@ -1221,6 +1225,8 @@ test('device details preserve the reference modal proportions and read real stat
   await dialog.getByRole('switch', { name: '仅看异常' }).click()
   await expect(dialog.getByText('水物语')).toBeVisible()
   await expect(dialog.getByText('比特浏览器')).toBeVisible()
+  await expect(dialog.getByText('上架软件')).toBeVisible()
+  await expect(dialog.getByText('结果待核查')).toBeVisible()
   await expect(dialog.getByText('工作站')).toHaveCount(0)
   await expect(dialog.getByText('1688 测试账号')).toHaveCount(0)
   await expect(dialog.getByText('测试上架窗口 A')).toHaveCount(0)

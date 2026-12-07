@@ -2,6 +2,7 @@ import type { DeviceStatusMeta } from '@/entities/device/model/status-meta'
 import { workerShopSessionStatusMeta } from '@/entities/device/model/status-meta'
 import {
   overviewStatus,
+  overviewStatuses,
   sourcingSession,
 } from '@/entities/device/model/device-overview-state'
 import type { OverviewRow } from '@/entities/device/model/device-overview-tree'
@@ -28,6 +29,7 @@ interface HealthPanel {
 
 function present(row: OverviewRow, now: number): HealthLine {
   const runtime = overviewStatus(row, now)
+  const runtimeStatuses = overviewStatuses(row, now)
   if (row.kind === 'listing_window') {
     return {
       key: row.key,
@@ -82,11 +84,11 @@ function present(row: OverviewRow, now: number): HealthLine {
     key: row.key,
     name: row.name,
     meta: row.kind === 'guard' ? (row.guard?.version ?? undefined) : undefined,
-    statuses: runtime ? [runtime] : [],
+    statuses: runtimeStatuses,
     time: row.guard?.last_seen_at,
     abnormal:
-      runtime?.tone !== 'success' &&
-      !['未启用', '未配置', '已暂停'].includes(runtime?.label ?? ''),
+      runtimeStatuses.length === 0 || runtimeStatuses.some((status) => status.tone !== 'success' &&
+        !['未启用', '未配置', '已暂停'].includes(status.label)),
   }
 }
 

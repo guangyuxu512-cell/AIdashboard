@@ -61,7 +61,10 @@ def test_tree_digest_matches_shared_utf8_vector_and_detects_any_program_file_cha
 def test_running_activity_and_uncertainty_never_launch(checkpoint, monkeypatch):
     app, root, _, activity = checkpoint
     monkeypatch.setattr(listing, '_live', lambda _: True)
-    for changes, expected in (({'activeCount': 3}, '工作中'), ({'uncertain': True}, '结果待核查'), ({}, '运行中')):
+    for changes, expected in (({'activeCount': 3}, '工作中'),
+                              ({'uncertain': True}, '运行中 · 结果待核查'),
+                              ({'activeCount': 3, 'uncertain': True}, '工作中 · 结果待核查'),
+                              ({}, '运行中')):
         write_json(root / 'watchdog-activity.json', {**activity, **changes})
         assert listing.listing_presence(str(app), root) == ('running', expected, False)
 
