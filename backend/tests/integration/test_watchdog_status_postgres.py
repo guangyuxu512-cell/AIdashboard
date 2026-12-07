@@ -299,9 +299,12 @@ def test_process_details_failure_rolls_back_the_original_snapshot(postgresql_eng
 def test_sequence_fences_delayed_snapshots_per_device_and_preserves_legacy_rollback(postgresql_engine):
     team_id, device_a, device_b = uuid4(), uuid4(), uuid4()
     def report(sequence, state='valid'):
-        return WatchdogReport.model_validate({'version': '0.1.4', 'sequence': sequence, 'items': [
+        return WatchdogReport.model_validate({'version': '0.1.6', 'sequence': sequence, 'items': [
             {'id': 'window', 'name': '窗口', 'kind': 'listing_window', 'state': state,
-             'observed_at': datetime.now(UTC).isoformat()}]})
+             'observed_at': datetime.now(UTC).isoformat()},
+            {'id': 'listing', 'name': '上架', 'kind': 'listing', 'state': 'uncertain',
+             'process_state': 'busy' if state == 'valid' else 'offline'},
+        ]})
     try:
         with Session(postgresql_engine) as session:
             session.add(Team(team_id=team_id, name=f'watchdog-order-{team_id.hex}'))
@@ -336,6 +339,8 @@ def test_sequence_fences_delayed_snapshots_per_device_and_preserves_legacy_rollb
             b = session.get(DeviceWatchdogStatus, device_b)
             assert a.report_sequence == 12 and a.listing_windows[0]['state'] == 'expired'
             assert b.report_sequence == 10 and b.listing_windows[0]['state'] == 'valid'
+            assert session.get(DeviceWatchdogProcessDetails, device_a).process_states == {'listing': 'offline'}
+            assert session.get(DeviceWatchdogProcessDetails, device_b).process_states == {'listing': 'busy'}
             legacy = WatchdogReport.model_validate({'version': '0.1.3', 'items': []})
             assert save_watchdog_report(session, device_a, legacy) is False
             a = session.get(DeviceWatchdogStatus, device_a)
