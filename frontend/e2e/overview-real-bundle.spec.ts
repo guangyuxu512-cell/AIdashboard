@@ -17,7 +17,7 @@ const stamp = '2026-12-04T00:05:00+08:00'
 const overviewPath = '/api/v1/reporting/overview'
 type PreferenceStore = { version: number; preferences: Record<PreferenceArea, DisplayPreference> | null }
 const isOverviewSummary = (url: URL) =>
-  url.pathname === overviewPath && url.searchParams.get('view') !== 'listing-progress'
+  url.pathname === overviewPath && !['listing-progress', 'system-activity'].includes(url.searchParams.get('view') ?? '')
 const operationsGroups = [
   { id: '1', name: '待采集', productCount: 2, snapshotId: 'ops-1' },
   { id: '2', name: '找货源', productCount: 9, snapshotId: 'ops-1' },
@@ -92,10 +92,10 @@ async function stubBuiltSite(
         is_access_administrator: true,
       })
     }
-    if (path === overviewPath + '/system-activity') {
-      return json(options.systemActivity?.() ?? { generatedAt: stamp, items: [] })
-    }
     if (path === overviewPath) {
+      if (url.searchParams.get('view') === 'system-activity') {
+        return json(options.systemActivity?.() ?? { generatedAt: stamp, items: [] })
+      }
       if (url.searchParams.get('view') === 'listing-progress' && options.listingProgress) {
         return json(options.listingProgress())
       }
@@ -847,6 +847,7 @@ test.describe('live overview in a hidden tab', () => {
 test('the apex reuses the existing login and completed actors stay still', async ({
   page,
 }) => {
+  await page.clock.setFixedTime(new Date(stamp))
   await stubBuiltSite(page, { login: true, actor: 'completed' })
   await page.goto('/')
   await page.getByRole('textbox', { name: '内部登录账号' }).fill('fixture')
@@ -1242,6 +1243,45 @@ test('device details preserve the reference modal proportions and read real stat
   expect(await accountList.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
   await page.keyboard.press('Escape')
   await expect(dialog).toBeHidden()
+})
+
+test('old completed reports do not remain on AI cards and actual self-reported work still moves', async ({ page }) => {
+  const role = {
+    id: 'ai-' + '1'.repeat(32), revision: 'b'.repeat(64), window: 17,
+    name: '运营中心选品', accountName: '', remark: '', systems: '', description: '', enabled: true,
+    work: null,
+  }
+  let status = 'working'
+  let connected = true
+  await page.clock.setFixedTime(new Date(stamp))
+  await stubBuiltSite(page, { actors: () => [
+    { acceptedAt: '2026-12-02T00:00:00Z', leaseState: 'expired', event: {
+      eventType: 'actor.status', source: 'operations-center', occurredAt: '2026-12-02T00:00:00Z',
+      actor: { id: 'legacy', name: '旧选品 AI' }, group: { id: '1', name: '旧组' }, status: 'completed', detail: {},
+    } },
+    { acceptedAt: stamp, leaseState: 'active', event: {
+      eventType: 'actor.status', source: 'operations-center', occurredAt: stamp,
+      actor: { id: role.id, name: '上报名' }, group: { id: '2', name: '找货源' }, status, detail: {},
+    } },
+  ] })
+  await page.route('**/api/v1/ai-management/roles', (route) =>
+    route.fulfill({ json: { connected, roles: connected ? [role] : [] } }),
+  )
+  await page.goto('/')
+  const rail = page.getByLabel('AI 岗位')
+  await expect(rail.locator('.overview-role')).toHaveCount(1)
+  await expect(rail).toContainText('运营中心选品')
+  await expect(rail).not.toContainText('旧选品 AI')
+  await expect(rail.locator('.overview-role')).toHaveAttribute('data-active', 'true')
+  status = 'completed'
+  await page.reload()
+  await expect(rail.locator('.overview-role')).toHaveAttribute('data-active', 'false')
+  await expect(rail).toContainText('已完成')
+  status = 'working'
+  connected = false
+  await page.reload()
+  await expect(rail.locator('.overview-role')).toHaveAttribute('data-active', 'true')
+  await expect(rail).not.toContainText('旧选品 AI')
 })
 
 test('registered AI roles keep distinct identities, they open the actual conversation and stop motion at completion', async ({ page }, testInfo) => {

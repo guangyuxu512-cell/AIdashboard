@@ -185,17 +185,19 @@ def get_daily_summary(response: Response,
         total=total, page=page, page_size=page_size)
 
 
-@router.get("/overview", tags=["reporting"], response_model=OverviewRead | OverviewListingProgressRead)
+@router.get("/overview", tags=["reporting"], response_model=OverviewRead | OverviewListingProgressRead | SystemActivityRead)
 def get_overview(response: Response,
                  principal: Annotated[HumanPrincipal, Depends(get_reporting_principal)],
                  service: Annotated[ReportingService, Depends(get_service)],
                  period: OverviewRange = "today",
-                 view: Literal["full", "listing-progress"] = "full") -> OverviewRead | OverviewListingProgressRead:
+                 view: Literal["full", "listing-progress", "system-activity"] = "full") -> OverviewRead | OverviewListingProgressRead | SystemActivityRead:
     if principal.api_token_id is not None:
         raise ReportingForbidden()
     response.headers["Cache-Control"] = "no-store"
     if view == "listing-progress":
         return read_listing_progress(service.session)
+    if view == "system-activity":
+        return read_system_activity(service.session)
     _consistent_snapshot_read(service.session)
     return read_overview(service.session, period)
 

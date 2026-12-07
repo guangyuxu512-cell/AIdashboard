@@ -116,10 +116,17 @@ export function createManagedActors(
   stale: boolean,
   now: number,
 ): ActorCard[] {
-  if (!directory?.connected) return reports
+  // Completed work is a recent result, not a permanent account status.
+  // Preserve failures and unresolved states for follow-up.
+  const currentReports = reports.filter((card) => {
+    if (card.label !== '已完成') return true
+    const times = [Date.parse(card.reportedAt ?? ''), Date.parse(card.acceptedAt ?? '')].filter(Number.isFinite)
+    return times.length > 0 && Math.min(...times) > now - 24 * 60 * 60_000
+  })
+  if (!directory?.connected) return currentReports
   const ids = new Set(directory.roles.map((role) => role.id))
   const byId = new Map<string, ActorCard>()
-  for (const card of reports) {
+  for (const card of currentReports) {
     if (card.actorId && ids.has(card.actorId)) {
       const previous = byId.get(card.actorId)
       const priority = card.statusPriority ?? (card.active ? 3 : 0)
@@ -175,6 +182,6 @@ export function createManagedActors(
     })
   return [
     ...managed,
-    ...reports.filter((card) => card.actorId && !ids.has(card.actorId)),
+    ...currentReports.filter((card) => card.actorId && !ids.has(card.actorId)),
   ]
 }
