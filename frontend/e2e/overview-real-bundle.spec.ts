@@ -847,6 +847,7 @@ test.describe('live overview in a hidden tab', () => {
 test('the apex reuses the existing login and completed actors stay still', async ({
   page,
 }) => {
+  await page.clock.setFixedTime(new Date(stamp))
   await stubBuiltSite(page, { login: true, actor: 'completed' })
   await page.goto('/')
   await page.getByRole('textbox', { name: '内部登录账号' }).fill('fixture')
