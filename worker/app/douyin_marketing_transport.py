@@ -30,6 +30,7 @@ _ROUTES = {
     'sd_list': ('GET', '/marketing/promotion/v1/listFlashWithTimeLimit'),
     'sd_detail': ('GET', '/marketing/promotion/v1/get_time_buy_detail'),
     'sd_product': ('POST', '/marketing/activity/v1/query_available_product_v2'),
+    'sd_sku_list': ('POST', '/marketing/promotion/v1/batch_query_sku_list_v2'),
     'sd_check': ('POST', '/marketing/promotion/v1/checkFlashAndGoods'),
     'sd_create': ('POST', '/marketing/promotion/v1/createFlashAndGoods'),
     'sd_update': ('POST', '/marketing/promotion/v1/editFlashAndGoods'),
@@ -159,6 +160,19 @@ async def exchange(session: LocalSession, signer, operation: str, data: dict[str
                 raise ValueError('invalid marketing body')
             data = {'start_time': str(start), 'end_time': str(end), 'activityToolType': 26,
                     'page': page, 'pageSize': 50, 'business_code': 'OrdinaryTimeBuy'}
+        elif operation == 'sd_sku_list':
+            if set(data) != {'product_ids', 'start_time', 'end_time'}:
+                raise ValueError('invalid marketing body')
+            product_ids, start, end = data['product_ids'], data['start_time'], data['end_time']
+            if not (isinstance(product_ids, list) and 1 <= len(product_ids) <= 5000
+                    and all(isinstance(item, str) and _ID.fullmatch(item) for item in product_ids)
+                    and len(set(product_ids)) == len(product_ids)
+                    and type(start) is int and type(end) is int and 0 <= start <= end):
+                raise ValueError('invalid marketing body')
+            data = {'channel_products': [{'product_id': item} for item in product_ids],
+                    'limit_stock_type': 1, 'activity_tool_type': 26,
+                    'business_code': 'OrdinaryTimeBuy',
+                    'start_time': str(start), 'end_time': str(end)}
         elif operation in {'sd_check', 'sd_create', 'sd_update'}:
             _validate_sd_body(operation, data)
         elif operation in {'check', 'update'}:

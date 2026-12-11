@@ -147,20 +147,30 @@ def test_single_discount_uses_observed_routes_and_signs_exact_write_bytes():
         await exchange(fixture_session(), signer, 'sd_detail', {'activity_id': '456'}, transport=transport)
         await exchange(fixture_session(), signer, 'sd_product',
                        {'start_time': 100, 'end_time': 200, 'page': 1}, transport=transport)
+        await exchange(fixture_session(), signer, 'sd_sku_list',
+                       {'product_ids': ['1001', '1002'], 'start_time': 100, 'end_time': 200},
+                       transport=transport)
         await exchange(fixture_session(), signer, 'sd_create', _sd_body(), transport=transport)
     asyncio.run(run())
     paths = [request.url.path for request in seen]
     assert paths == ['/marketing/promotion/v1/listFlashWithTimeLimit',
                      '/marketing/promotion/v1/get_time_buy_detail',
                      '/marketing/activity/v1/query_available_product_v2',
+                     '/marketing/promotion/v1/batch_query_sku_list_v2',
                      '/marketing/promotion/v1/createFlashAndGoods']
     assert parse_qs(seen[1].url.query.decode())['filter_unable_product'] == ['1']
     assert json.loads(seen[2].content) == {'start_time': '100', 'end_time': '200', 'activityToolType': 26,
                                            'page': 1, 'pageSize': 50, 'business_code': 'OrdinaryTimeBuy'}
-    assert json.loads(seen[3].content) == _sd_body()
-    assert signer.calls[3][2]['body'] == seen[3].content
+    assert json.loads(seen[3].content) == {
+        'channel_products': [{'product_id': '1001'}, {'product_id': '1002'}],
+        'limit_stock_type': 1, 'activity_tool_type': 26, 'business_code': 'OrdinaryTimeBuy',
+        'start_time': '100', 'end_time': '200'}
+    assert json.loads(seen[4].content) == _sd_body()
+    assert signer.calls[4][2]['body'] == seen[4].content
     for request in seen:
         assert parse_qs(request.url.query.decode())['_bid'] == ['ecom_market_shop']
+        assert request.headers['referer'].endswith('/limitsales')
+        assert request.headers['x-price-warning-uuid']
 
 
 def test_single_discount_rejects_wrong_mode_fields_and_unknown_keys():
@@ -175,6 +185,12 @@ def test_single_discount_rejects_wrong_mode_fields_and_unknown_keys():
                              _sd_body(unexpected='x'), transport=transport))
     with pytest.raises(ValueError):
         asyncio.run(exchange(fixture_session(), Signer(), 'sd_update', _sd_body(), transport=transport))
+    for body in [{'product_ids': [], 'start_time': 100, 'end_time': 200},
+                 {'product_ids': ['1001', '1001'], 'start_time': 100, 'end_time': 200},
+                 {'product_ids': ['../unsafe'], 'start_time': 100, 'end_time': 200},
+                 {'product_ids': ['1001'], 'start_time': 200, 'end_time': 100}]:
+        with pytest.raises(ValueError):
+            asyncio.run(exchange(fixture_session(), Signer(), 'sd_sku_list', body, transport=transport))
 
 
 def test_single_discount_write_timeout_is_unknown():

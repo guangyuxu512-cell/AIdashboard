@@ -600,20 +600,51 @@ async def _sd_available(host, session, wanted, begin, end):
                 continue
             if product_id not in wanted or product_id in found:
                 continue
-            skus = {}
-            for sku in row.get('skus') or []:
-                if not isinstance(sku, dict):
-                    continue
-                try:
-                    skus[_id(sku.get('sku_id', sku.get('id')))] = _number(sku.get('origin_price'))
-                except ValueError:
-                    continue
             found[product_id] = {'name': row.get('name') or row.get('title'),
-                                 'img': row.get('img') or row.get('cover'), 'skus': skus,
+                                 'img': row.get('img') or row.get('cover'), 'skus': {},
                                  'allow': row.get('allow'), 'in_activity': bool(row.get('product_activity'))}
         page += 1
     if len(found) < len(wanted):
         _fail('PRODUCT_INELIGIBLE', '商品不在可添加范围')
+    data = await _request(host, session, 'sd_sku_list',
+                          {'product_ids': list(found), 'start_time': begin, 'end_time': end})
+    rows = data if isinstance(data, list) else None
+    if rows is None:
+        _fail('PLATFORM_READ_FAILED')
+    details = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        try:
+            product_id = _id(row.get('product_id'))
+        except ValueError:
+            continue
+        if product_id in found and product_id not in details:
+            details[product_id] = row
+    for product_id, item in found.items():
+        detail = details.get(product_id)
+        sku_rows = detail.get('sku_list') if isinstance(detail, dict) else None
+        if not isinstance(sku_rows, list) or not sku_rows:
+            _fail('PRODUCT_INELIGIBLE', 'SKU明细不可用')
+        skus = {}
+        for sku in sku_rows:
+            if not isinstance(sku, dict):
+                continue
+            try:
+                sku_id = _id(sku.get('sku_id', sku.get('id')))
+            except ValueError:
+                continue
+            origin = _number(sku.get('origin_price'))
+            if origin is None or origin < 1 or sku_id in skus:
+                continue
+            skus[sku_id] = origin
+        if not skus:
+            _fail('PRODUCT_INELIGIBLE', 'SKU明细不可用')
+        item['skus'] = skus
+        if not isinstance(item['name'], str):
+            item['name'] = detail.get('title') or detail.get('name')
+        if not isinstance(item['img'], str):
+            item['img'] = detail.get('img') or detail.get('cover')
     return found
 
 
@@ -624,6 +655,8 @@ def _sd_verify_available(available, discount_products):
             _fail('PRODUCT_INELIGIBLE', '商品不能加入此活动')
         if not isinstance(row['name'], str) or not isinstance(row['img'], str):
             _fail('PLATFORM_READ_FAILED')
+        if not row['skus']:
+            _fail('PRODUCT_INELIGIBLE', 'SKU明细不可用')
         for sku in item.skus:
             if sku.sku_id not in row['skus']:
                 _fail('PRODUCT_INELIGIBLE', 'SKU不在可添加范围')
