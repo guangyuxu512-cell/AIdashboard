@@ -122,3 +122,64 @@ def test_rejects_unknown_routes_invalid_ids_and_oversized_write_before_signing()
         with pytest.raises(ValueError):
             asyncio.run(exchange(fixture_session(), signer, operation, body))
     assert signer.calls == []
+
+
+def _sd_body(**overrides):
+    body = {'activity_type': '26', 'business_code': 'OrdinaryTimeBuy', 'shop_stype': '1',
+            'title': '常驻直降', 'begin_time': '2026-12-11 10:00:00', 'end_time': '2027-12-11 10:00:00',
+            'pre_begin_time': '2026-12-11 10:00:00', 'order_expire_time': '1800',
+            'promotion_goods': [{'cover': 'https://example.test/c.jpg', 'product_id': '1001',
+                'title': '商品', 'channel_id': '0', 'channel_type': 0,
+                'promotion_skus': [{'price': '4594', 'id': '2001', 'camp_stock_num': '0',
+                                    'user_limit': '1'}]}],
+            'time_set_type': '0', 'sold_out_type': '0', 'limit_stock_type': '1', 'config_scope': 0,
+            'limit_num_type': 0, 'user_limit_type': 1, 'renew_switch_on': False,
+            'from_page': 'marketing_tool_page_create', 'sync_create_activity_infos': []}
+    body.update(overrides)
+    return body
+
+
+def test_single_discount_uses_observed_routes_and_signs_exact_write_bytes():
+    seen, signer = [], Signer()
+    transport = httpx.MockTransport(lambda request: (seen.append(request), httpx.Response(200, json={'code': 0}))[1])
+    async def run():
+        await exchange(fixture_session(), signer, 'sd_list', {'page': 1, 'page_size': 100}, transport=transport)
+        await exchange(fixture_session(), signer, 'sd_detail', {'activity_id': '456'}, transport=transport)
+        await exchange(fixture_session(), signer, 'sd_product',
+                       {'start_time': 100, 'end_time': 200, 'page': 1}, transport=transport)
+        await exchange(fixture_session(), signer, 'sd_create', _sd_body(), transport=transport)
+    asyncio.run(run())
+    paths = [request.url.path for request in seen]
+    assert paths == ['/marketing/promotion/v1/listFlashWithTimeLimit',
+                     '/marketing/promotion/v1/get_time_buy_detail',
+                     '/marketing/activity/v1/query_available_product_v2',
+                     '/marketing/promotion/v1/createFlashAndGoods']
+    assert parse_qs(seen[1].url.query.decode())['filter_unable_product'] == ['1']
+    assert json.loads(seen[2].content) == {'start_time': '100', 'end_time': '200', 'activityToolType': 26,
+                                           'page': 1, 'pageSize': 50, 'business_code': 'OrdinaryTimeBuy'}
+    assert json.loads(seen[3].content) == _sd_body()
+    assert signer.calls[3][2]['body'] == seen[3].content
+    for request in seen:
+        assert parse_qs(request.url.query.decode())['_bid'] == ['ecom_market_shop']
+
+
+def test_single_discount_rejects_wrong_mode_fields_and_unknown_keys():
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, json={'code': 0}))
+    wrong_mode = _sd_body()
+    wrong_mode['promotion_goods'][0]['promotion_skus'] = [
+        {'shop_svalue': '100', 'id': '2001', 'camp_stock_num': '0', 'user_limit': '1'}]
+    with pytest.raises(ValueError):
+        asyncio.run(exchange(fixture_session(), Signer(), 'sd_create', wrong_mode, transport=transport))
+    with pytest.raises(ValueError):
+        asyncio.run(exchange(fixture_session(), Signer(), 'sd_create',
+                             _sd_body(unexpected='x'), transport=transport))
+    with pytest.raises(ValueError):
+        asyncio.run(exchange(fixture_session(), Signer(), 'sd_update', _sd_body(), transport=transport))
+
+
+def test_single_discount_write_timeout_is_unknown():
+    def lost(request):
+        raise httpx.ReadTimeout('synthetic timeout', request=request)
+    with pytest.raises(RuntimeError, match='MARKETING_RESULT_UNKNOWN'):
+        asyncio.run(exchange(fixture_session(), Signer(), 'sd_create', _sd_body(),
+                             transport=httpx.MockTransport(lost)))

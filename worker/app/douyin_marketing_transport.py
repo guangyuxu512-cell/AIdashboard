@@ -26,7 +26,20 @@ _ROUTES = {
     'gift_product': ('GET', '/marketing/union_allowance/v1/search_product'),
     'gift_check': ('POST', '/marketing/union_allowance/v1/check_deduction_create'),
     'gift_update': ('POST', '/marketing/union_allowance/v1/edit_apply'),
+    'sd_list': ('GET', '/marketing/promotion/v1/listFlashWithTimeLimit'),
+    'sd_detail': ('GET', '/marketing/promotion/v1/get_time_buy_detail'),
+    'sd_product': ('POST', '/marketing/activity/v1/query_available_product_v2'),
+    'sd_check': ('POST', '/marketing/promotion/v1/checkFlashAndGoods'),
+    'sd_create': ('POST', '/marketing/promotion/v1/createFlashAndGoods'),
+    'sd_update': ('POST', '/marketing/promotion/v1/editFlashAndGoods'),
 }
+_SD_WRITES = {'update', 'gift_update', 'sd_create', 'sd_update'}
+_SD_BODY_KEYS = {'activity_type', 'business_code', 'shop_stype', 'title', 'begin_time', 'end_time',
+                 'pre_begin_time', 'order_expire_time', 'promotion_goods', 'time_set_type', 'sold_out_type',
+                 'limit_stock_type', 'config_scope', 'limit_num_type', 'user_limit_type',
+                 'renew_switch_on', 'from_page', 'sync_create_activity_infos', 'stype',
+                 'activity_id', 'campaign_id'}
+_SD_TIME = re.compile(r'^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$')
 _MAX_REQUEST = 4 * 1024 * 1024
 _MAX_RESPONSE = 8 * 1024 * 1024
 _ID = re.compile(r'^[0-9]{1,32}$')
@@ -73,6 +86,14 @@ def _pairs(operation: str, data: dict[str, Any]) -> list[tuple[str, str]]:
                 and type(start) is int and type(end) is int and 0 <= start <= end):
             return [('product_id', identifier), ('page', '1'), ('pageSize', '10'),
                     ('start_time', str(start)), ('end_time', str(end))]
+    if operation == 'sd_list' and set(data) == {'page', 'page_size'}:
+        page, size = data['page'], data['page_size']
+        if type(page) is int and type(size) is int and 1 <= page <= 100 and 1 <= size <= 100:
+            return [('campaign_status', ''), ('shop_stype', ''), ('page', str(page)), ('pageSize', str(size))]
+    if operation == 'sd_detail' and set(data) == {'activity_id'}:
+        if isinstance(data['activity_id'], str) and _ID.fullmatch(data['activity_id']):
+            return [('activity_id', data['activity_id']), ('filter_unable_product', '1'),
+                    ('display_reject_goods', 'true')]
     if operation == 'gift_product' and set(data) == {'product_id', 'activity_id', 'apply_id', 'start_time', 'end_time'}:
         identifier, activity, apply_id = data['product_id'], data['activity_id'], data['apply_id']
         start, end = data['start_time'], data['end_time']
@@ -83,12 +104,63 @@ def _pairs(operation: str, data: dict[str, Any]) -> list[tuple[str, str]]:
     raise ValueError('invalid marketing request')
 
 
+def _validate_sd_body(operation: str, data: dict[str, Any]) -> None:
+    if not set(data) <= _SD_BODY_KEYS or data.get('business_code') != 'OrdinaryTimeBuy':
+        raise ValueError('invalid marketing body')
+    if operation == 'sd_check':
+        if data.get('stype') != '7' or 'activity_type' in data:
+            raise ValueError('invalid marketing body')
+    elif data.get('activity_type') != '26':
+        raise ValueError('invalid marketing body')
+    if operation == 'sd_update':
+        if not all(isinstance(data.get(key), str) and _ID.fullmatch(data[key])
+                   for key in ('activity_id', 'campaign_id')):
+            raise ValueError('invalid marketing body')
+    if data.get('shop_stype') not in ('1', '2'):
+        raise ValueError('invalid marketing body')
+    for key in ('begin_time', 'end_time', 'pre_begin_time'):
+        if not isinstance(data.get(key), str) or not _SD_TIME.fullmatch(data[key]):
+            raise ValueError('invalid marketing body')
+    if not isinstance(data.get('title'), str) or not 1 <= len(data['title']) <= 25:
+        raise ValueError('invalid marketing body')
+    goods = data.get('promotion_goods')
+    if not isinstance(goods, list) or len(goods) > 5000:
+        raise ValueError('invalid marketing body')
+    price_key = 'shop_svalue' if data['shop_stype'] == '2' else 'price'
+    for item in goods:
+        if not isinstance(item, dict) or set(item) != {'cover', 'product_id', 'title', 'channel_id',
+                                                       'channel_type', 'promotion_skus'}:
+            raise ValueError('invalid marketing body')
+        if not isinstance(item['product_id'], str) or not _ID.fullmatch(item['product_id']) \
+                or not isinstance(item['cover'], str) or not isinstance(item['title'], str) \
+                or not isinstance(item['promotion_skus'], list) or not item['promotion_skus']:
+            raise ValueError('invalid marketing body')
+        for sku in item['promotion_skus']:
+            if not isinstance(sku, dict) or set(sku) != {price_key, 'id', 'camp_stock_num', 'user_limit'}:
+                raise ValueError('invalid marketing body')
+            if not all(isinstance(sku[key], str) and sku[key].isdigit()
+                       for key in (price_key, 'camp_stock_num', 'user_limit')) \
+                    or not _ID.fullmatch(sku['id']):
+                raise ValueError('invalid marketing body')
+
+
 async def exchange(session: LocalSession, signer, operation: str, data: dict[str, Any], *, transport=None):
     if operation not in _ROUTES or not isinstance(data, dict):
         raise ValueError('invalid marketing operation')
     method, path = _ROUTES[operation]
     if method == 'POST':
-        if operation in {'check', 'update'}:
+        if operation == 'sd_product':
+            if set(data) != {'start_time', 'end_time', 'page'}:
+                raise ValueError('invalid marketing body')
+            start, end, page = data['start_time'], data['end_time'], data['page']
+            if not (type(start) is int and type(end) is int and 0 <= start <= end
+                    and type(page) is int and 1 <= page <= 100):
+                raise ValueError('invalid marketing body')
+            data = {'start_time': str(start), 'end_time': str(end), 'activityToolType': 26,
+                    'page': page, 'pageSize': 50, 'business_code': 'OrdinaryTimeBuy'}
+        elif operation in {'sd_check', 'sd_create', 'sd_update'}:
+            _validate_sd_body(operation, data)
+        elif operation in {'check', 'update'}:
             if set(data) != {'full_discount_activity'} or not isinstance(data['full_discount_activity'], dict):
                 raise ValueError('invalid marketing body')
         else:
@@ -149,4 +221,4 @@ async def exchange(session: LocalSession, signer, operation: str, data: dict[str
                 return response.status_code, payload
     except (httpx.HTTPError, OSError, ValueError):
         # An update transport error may follow a platform-side commit.
-        raise RuntimeError('MARKETING_RESULT_UNKNOWN' if operation in {'update', 'gift_update'} else 'PLATFORM_READ_FAILED') from None
+        raise RuntimeError('MARKETING_RESULT_UNKNOWN' if operation in _SD_WRITES else 'PLATFORM_READ_FAILED') from None
