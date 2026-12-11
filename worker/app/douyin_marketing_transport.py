@@ -31,6 +31,8 @@ _ROUTES = {
     'sd_detail': ('GET', '/marketing/promotion/v1/get_time_buy_detail'),
     'sd_product': ('POST', '/marketing/activity/v1/query_available_product_v2'),
     'sd_sku_list': ('POST', '/marketing/promotion/v1/batch_query_sku_list_v2'),
+    'sd_validate': ('POST', '/marketing/promotion/v1/check_promotion_validation'),
+    'sd_price_check': ('POST', '/marketing/common/v1/activity_promotion_check'),
     'sd_check': ('POST', '/marketing/promotion/v1/checkFlashAndGoods'),
     'sd_create': ('POST', '/marketing/promotion/v1/createFlashAndGoods'),
     'sd_update': ('POST', '/marketing/promotion/v1/editFlashAndGoods'),
@@ -146,20 +148,102 @@ def _validate_sd_body(operation: str, data: dict[str, Any]) -> None:
                 raise ValueError('invalid marketing body')
 
 
+def _sd_validate_body(data: dict[str, Any]) -> dict[str, Any]:
+    """Build check_promotion_validation bodies exactly as captured (types 1 and 3)."""
+    if set(data) != {'validate_type', 'start_time', 'end_time', 'campaign_id', 'products'}:
+        raise ValueError('invalid marketing body')
+    validate_type, start, end = data['validate_type'], data['start_time'], data['end_time']
+    campaign, products = data['campaign_id'], data['products']
+    if not (validate_type in (1, 3) and type(start) is int and type(end) is int and 0 <= start <= end
+            and (campaign is None or (isinstance(campaign, str) and _ID.fullmatch(campaign)))
+            and isinstance(products, list) and 1 <= len(products) <= 5000):
+        raise ValueError('invalid marketing body')
+    infos = []
+    for product in products:
+        if not isinstance(product, dict) or set(product) != {'product_id', 'channel_id', 'channel_type', 'skus'}:
+            raise ValueError('invalid marketing body')
+        if not (isinstance(product['product_id'], str) and _ID.fullmatch(product['product_id'])
+                and isinstance(product['channel_id'], str) and product['channel_id'].isdigit()
+                and type(product['channel_type']) is int and product['channel_type'] >= 0
+                and isinstance(product['skus'], list) and product['skus']):
+            raise ValueError('invalid marketing body')
+        info = {'product_id': product['product_id'], 'channel_type': product['channel_type'],
+                'channel_id': product['channel_id']}
+        if validate_type == 3:
+            sku_infos = []
+            for sku in product['skus']:
+                if not isinstance(sku, dict) or set(sku) != {'sku_id', 'discount_type', 'discount_value'}:
+                    raise ValueError('invalid marketing body')
+                if not (isinstance(sku['sku_id'], str) and _ID.fullmatch(sku['sku_id'])
+                        and sku['discount_type'] in (2, 3)
+                        and type(sku['discount_value']) is int and sku['discount_value'] >= 1):
+                    raise ValueError('invalid marketing body')
+                sku_infos.append({'sku_id': sku['sku_id'], 'discount_info': {
+                    'discount_type': sku['discount_type'], 'discount_value': str(sku['discount_value'])}})
+            info['sku_infos'] = sku_infos
+        infos.append(info)
+    body = {'validate_type': validate_type, 'participate_type': 1, 'activity_tool_type': 26,
+            'start_time': start, 'end_time': end, 'product_infos': infos}
+    if campaign is not None:
+        body['current_activity_id'] = campaign
+    return body
+
+
+def _sd_price_check_body(data: dict[str, Any]) -> dict[str, Any]:
+    """Build one activity_promotion_check body exactly as captured."""
+    if set(data) != {'start_time', 'end_time', 'title', 'product_id', 'channel_id',
+                     'channel_type', 'sku_id', 'activity_price_fen'}:
+        raise ValueError('invalid marketing body')
+    start, end, title = data['start_time'], data['end_time'], data['title']
+    product_id, channel_id = data['product_id'], data['channel_id']
+    channel_type, sku_id, price = data['channel_type'], data['sku_id'], data['activity_price_fen']
+    if not (type(start) is int and type(end) is int and 0 <= start <= end
+            and isinstance(title, str) and 1 <= len(title) <= 200
+            and isinstance(product_id, str) and _ID.fullmatch(product_id)
+            and isinstance(channel_id, str) and channel_id.isdigit()
+            and type(channel_type) is int and channel_type >= 0
+            and isinstance(sku_id, str) and _ID.fullmatch(sku_id)
+            and type(price) is int and price >= 1):
+        raise ValueError('invalid marketing body')
+    return {'activity_code': 'OrdinaryTimeBuy', 'promotion_scope_type': 'sku',
+            'promotion_subject_info': {'start_time': start, 'end_time': end,
+                'ext_info': {'promotion_subject_name': title},
+                'promotion_subject_item_info_list': [{
+                    'promotion_subject_id': f'{product_id}_{channel_id}_{channel_type}_{sku_id}',
+                    'discount_rule_list': [{'discount_level': 0, 'discount_info': {
+                        'activity_price_discount': {'discount_type': 2, 'discount_value': price}}}]}]},
+            'activity_promotion_check_scene': 'price_input_value_change',
+            'promotion_check_dimension_option_list': [],
+            'promotion_subject_target_data_option_list': ['general_final_price_info',
+                                                          'lowest_final_price_info'],
+            'source_end': 1}
+
+
 async def exchange(session: LocalSession, signer, operation: str, data: dict[str, Any], *, transport=None):
     if operation not in _ROUTES or not isinstance(data, dict):
         raise ValueError('invalid marketing operation')
     method, path = _ROUTES[operation]
     if method == 'POST':
         if operation == 'sd_product':
-            if set(data) != {'start_time', 'end_time', 'page'}:
+            if set(data) not in ({'start_time', 'end_time', 'page'},
+                                 {'start_time', 'end_time', 'page', 'campaign_id'}):
                 raise ValueError('invalid marketing body')
             start, end, page = data['start_time'], data['end_time'], data['page']
+            campaign = data.get('campaign_id')
             if not (type(start) is int and type(end) is int and 0 <= start <= end
-                    and type(page) is int and 1 <= page <= 100):
+                    and type(page) is int and 1 <= page <= 100
+                    and (campaign is None or (isinstance(campaign, str) and _ID.fullmatch(campaign)))):
                 raise ValueError('invalid marketing body')
-            data = {'start_time': str(start), 'end_time': str(end), 'activityToolType': 26,
-                    'page': page, 'pageSize': 50, 'business_code': 'OrdinaryTimeBuy'}
+            data = {'start_time': str(start), 'end_time': str(end)}
+            if campaign is not None:
+                # Edit-mode product selection carries the campaign being edited.
+                data['activity_id'] = campaign
+            data.update({'activityToolType': 26, 'page': page, 'pageSize': 50,
+                         'business_code': 'OrdinaryTimeBuy'})
+        elif operation == 'sd_validate':
+            data = _sd_validate_body(data)
+        elif operation == 'sd_price_check':
+            data = _sd_price_check_body(data)
         elif operation == 'sd_sku_list':
             if set(data) != {'product_ids', 'start_time', 'end_time'}:
                 raise ValueError('invalid marketing body')

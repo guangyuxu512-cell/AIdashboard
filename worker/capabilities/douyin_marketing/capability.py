@@ -120,6 +120,10 @@ _PROJECTED = ('product_id', 'name', 'img', 'stock_num', 'max_price', 'min_price'
 _STABLE = ('activity_id', 'activity_type', 'activity_name', 'start_time', 'end_time', 'discount_type',
            'enable_use_coupon', 'discounts')
 _SD_WRITES = {'sd_create', 'sd_update'}
+_SD_PREFLIGHT = {'sd_check', 'sd_validate', 'sd_price_check'}
+# Platform refusals that prove the write was not committed (begin time locked,
+# empty goods list). Any other write failure stays result-unknown.
+_SD_DETERMINISTIC_REFUSALS = {'520200021', '520100001'}
 _SD_TZ = ZoneInfo('Asia/Shanghai')
 _SD_CHECK_KEYS = ('price_warning', 'activity_product_check_res', 'gift_product_check_res',
                   'campaign_check_res', 'channel_product_checkRes', 'price_check_res')
@@ -160,10 +164,27 @@ async def _request(host, local_session, operation, data):
         detail = ''
         if isinstance(payload, dict):
             detail = f" http={status} code={payload.get('code')} msg={str(payload.get('msg') or '')[:80]}"
+        if operation in _SD_WRITES and isinstance(payload, dict) \
+                and str(payload.get('code')) in _SD_DETERMINISTIC_REFUSALS:
+            _fail('PREFLIGHT_REJECTED', '平台拒绝本次写入' + detail)
         _fail('MARKETING_RESULT_UNKNOWN' if operation in _SD_WRITES | {'update', 'gift_update'}
-              else 'PREFLIGHT_REJECTED' if operation in {'check', 'gift_check', 'sd_check'} else 'PLATFORM_READ_FAILED',
+              else 'PREFLIGHT_REJECTED' if operation in {'check', 'gift_check'} | _SD_PREFLIGHT
+              else 'PLATFORM_READ_FAILED',
               '店铺营销操作未完成' + detail)
     return payload.get('data')
+
+
+def _sd_write_outcome(data):
+    """Read shark/is_processing from a write response; returns (blocked, reason)."""
+    if not isinstance(data, dict):
+        return False, ''
+    shark = data.get('shark_result')
+    shark_type = shark.get('shark_type') if isinstance(shark, dict) else None
+    if isinstance(shark_type, str) and shark_type and shark_type != 'pass':
+        return True, f'shark_type={shark_type[:40]}'
+    if data.get('is_processing') is True:
+        return True, 'is_processing=true'
+    return False, ''
 
 
 async def _activity(host, local_session, activity_id):
@@ -525,10 +546,16 @@ async def _sd_detail(host, session, activity_id):
                 origin, fixed = _number(sku_info.get('origin_price')), _number(sku_info.get('activity_fixed_price'))
                 discount_type, cut, user_limit = _sd_sku_rule(sku)
                 if sku_id in skus or None in (origin, fixed, discount_type, cut, user_limit) \
-                        or origin < 1 or fixed < 1 or fixed >= origin or user_limit < 0:
+                        or origin < 1 or fixed < 1 or user_limit < 0 \
+                        or (discount_type == 3 and cut < 1):
                     raise ValueError('invalid activity sku')
                 modes.add(discount_type)
-                skus[sku_id] = {'origin': origin, 'fixed': fixed, 'cut': cut, 'user_limit': user_limit}
+                # A listing-price change during the activity can leave fixed >= origin
+                # or origin - fixed != cut. Record the drift instead of failing the
+                # whole read; untouched SKUs keep their original cut (see _sd_goods).
+                drift = fixed >= origin or (discount_type == 3 and origin - fixed != cut)
+                skus[sku_id] = {'origin': origin, 'fixed': fixed, 'cut': cut,
+                                'user_limit': user_limit, 'drift': drift}
             products[product_id] = {'cover': product['cover'], 'title': product['name'],
                                     'channel_id': str(product.get('channel_id', '0')),
                                     'channel_type': _number(product.get('channel_type')) or 0, 'skus': skus}
@@ -538,8 +565,12 @@ async def _sd_detail(host, session, activity_id):
         raise
     except (ValueError, TypeError, AttributeError):
         _fail('PLATFORM_READ_FAILED')
+    settings = {}
+    for key, fallback in (('order_expire_time', '1800'), ('time_set_type', '0'), ('sold_out_type', '0')):
+        value = _number(extra.get(key))
+        settings[key] = str(value) if value is not None and value >= 0 else fallback
     return {'activity_id': activity_id, 'campaign_id': campaign_id, 'name': name, 'begin': begin, 'end': end,
-            'warm': warm, 'renew': extra.get('renew_switch_on') is True,
+            'warm': warm, 'renew': extra.get('renew_switch_on') is True, **settings,
             'mode': 'amount_off' if modes == {3} else 'fixed_price', 'products': products}
 
 
@@ -550,7 +581,9 @@ def _sd_goods(products, mode):
         for sku_id, sku in product['skus'].items():
             item = {'id': sku_id, 'camp_stock_num': '0', 'user_limit': str(sku['user_limit'])}
             if mode == 'amount_off':
-                item['shop_svalue'] = str(sku['origin'] - sku['fixed'])
+                # Keep the activity's original cut. Recomputing origin - fixed would
+                # silently change untouched SKUs after a listing-price change.
+                item['shop_svalue'] = str(sku['cut'])
             else:
                 item['price'] = str(sku['fixed'])
             skus.append(item)
@@ -565,8 +598,11 @@ def _sd_payload(detail, products):
             'shop_stype': '2' if detail['mode'] == 'amount_off' else '1',
             'title': detail['name'], 'begin_time': _sd_time(detail['begin']),
             'end_time': _sd_time(detail['end']), 'pre_begin_time': _sd_time(detail['warm']),
-            'order_expire_time': '1800', 'promotion_goods': _sd_goods(products, detail['mode']),
-            'time_set_type': '0', 'sold_out_type': '0', 'limit_stock_type': '1', 'config_scope': 0,
+            'order_expire_time': detail.get('order_expire_time', '1800'),
+            'promotion_goods': _sd_goods(products, detail['mode']),
+            'time_set_type': detail.get('time_set_type', '0'),
+            'sold_out_type': detail.get('sold_out_type', '0'),
+            'limit_stock_type': '1', 'config_scope': 0,
             'limit_num_type': 0, 'user_limit_type': 1, 'renew_switch_on': detail['renew']}
 
 
@@ -582,10 +618,72 @@ async def _sd_check(host, session, payload, *, activity_id=None, campaign_id=Non
         _fail('PREFLIGHT_REJECTED', '平台提示活动需要人工核对')
 
 
-async def _sd_available(host, session, wanted, begin, end):
+async def _sd_validate(host, session, products, mode, begin, end, campaign_id=None):
+    """Run the platform's two pre-submit validations (product level, then SKU level)."""
+    entries = []
+    for product_id, product in products.items():
+        skus = [{'sku_id': sku_id,
+                 'discount_type': 3 if mode == 'amount_off' else 2,
+                 'discount_value': sku['cut'] if mode == 'amount_off' else sku['fixed']}
+                for sku_id, sku in product['skus'].items()]
+        entries.append({'product_id': product_id, 'channel_id': product['channel_id'],
+                        'channel_type': product['channel_type'], 'skus': skus})
+    for validate_type in (1, 3):
+        data = await _request(host, session, 'sd_validate',
+                              {'validate_type': validate_type, 'start_time': begin, 'end_time': end,
+                               'campaign_id': campaign_id, 'products': entries})
+        if not isinstance(data, dict) or 'activity_check_info' not in data:
+            _fail('PLATFORM_READ_FAILED')
+        info = data['activity_check_info']
+        if info is not None:
+            reason = str(info)[:160]
+            _fail('PREFLIGHT_REJECTED', f'平台校验未通过（validate_type={validate_type}）：{reason}')
+
+
+async def _sd_price_check(host, session, begin, end, title, touched):
+    """Preview buyer prices for touched SKUs; returns {(product_id, sku_id): (general, lowest)}."""
+    finals = {}
+    for product_id, channel_id, channel_type, sku_id, price in touched:
+        data = await _request(host, session, 'sd_price_check',
+                              {'start_time': begin, 'end_time': end, 'title': title,
+                               'product_id': product_id, 'channel_id': channel_id,
+                               'channel_type': channel_type, 'sku_id': sku_id,
+                               'activity_price_fen': price})
+        result = data.get('promotion_subject_check_res') if isinstance(data, dict) else None
+        items = result.get('promotion_subject_item_check_res_list') if isinstance(result, dict) else None
+        if not isinstance(items, list) or len(items) != 1 or not isinstance(items[0], dict):
+            _fail('PLATFORM_READ_FAILED')
+        item = items[0]
+        code = item.get('promotion_check_res_code')
+        desc = item.get('promotion_check_res_desc')
+        if isinstance(code, str) and code:
+            _fail('PREFLIGHT_REJECTED',
+                  f'平台价格预演未通过：{str(desc or code)[:120]}')
+        mapping = item.get('option_to_data_mapping')
+        prices = []
+        for key in ('general_final_price_info', 'lowest_final_price_info'):
+            inner = mapping.get(key) if isinstance(mapping, dict) else None
+            info = inner.get(key) if isinstance(inner, dict) else None
+            final = info.get('sku_final_price_info') if isinstance(info, dict) else None
+            value = _number(final.get('sku_final_price')) if isinstance(final, dict) else None
+            if value is None or value < 0:
+                _fail('PLATFORM_READ_FAILED')
+            prices.append(value)
+        finals[(product_id, sku_id)] = (prices[0], prices[1])
+    return finals
+
+
+def _sd_flag(value):
+    return value in (True, 1, '1')
+
+
+async def _sd_available(host, session, wanted, begin, end, campaign_id=None):
     found, page = {}, 1
     while len(found) < len(wanted) and page <= 100:
-        data = await _request(host, session, 'sd_product', {'start_time': begin, 'end_time': end, 'page': page})
+        query = {'start_time': begin, 'end_time': end, 'page': page}
+        if campaign_id is not None:
+            query['campaign_id'] = campaign_id
+        data = await _request(host, session, 'sd_product', query)
         rows = data if isinstance(data, list) else None
         if rows is None:
             _fail('PLATFORM_READ_FAILED')
@@ -602,10 +700,27 @@ async def _sd_available(host, session, wanted, begin, end):
                 continue
             found[product_id] = {'name': row.get('name') or row.get('title'),
                                  'img': row.get('img') or row.get('cover'), 'skus': {},
-                                 'allow': row.get('allow'), 'in_activity': bool(row.get('product_activity'))}
+                                 'allow': row.get('allow'),
+                                 'in_campaign': _sd_flag(row.get('in_campaign')),
+                                 'in_activity': bool(row.get('product_activity')),
+                                 'reject_type': _number(row.get('reject_type')),
+                                 'reject_msg': row.get('reject_msg') if isinstance(row.get('reject_msg'), str) else '',
+                                 'not_for_sale': _sd_flag(row.get('is_not_for_sale'))}
         page += 1
     if len(found) < len(wanted):
         _fail('PRODUCT_INELIGIBLE', '商品不在可添加范围')
+    await _sd_fill_sku_details(host, session, found, begin, end)
+    return found
+
+
+async def _sd_sku_origins(host, session, product_ids, begin, end):
+    """SKU origin prices for products already in the activity (not in selection lists)."""
+    holder = {product_id: {'name': None, 'img': None, 'skus': {}} for product_id in product_ids}
+    await _sd_fill_sku_details(host, session, holder, begin, end)
+    return holder
+
+
+async def _sd_fill_sku_details(host, session, found, begin, end):
     data = await _request(host, session, 'sd_sku_list',
                           {'product_ids': list(found), 'start_time': begin, 'end_time': end})
     rows = data if isinstance(data, list) else None
@@ -641,18 +756,35 @@ async def _sd_available(host, session, wanted, begin, end):
         if not skus:
             _fail('PRODUCT_INELIGIBLE', 'SKU明细不可用')
         item['skus'] = skus
+        channel_id = detail.get('channel_id')
+        channel_type = _number(detail.get('channel_type'))
+        item['channel_id'] = str(channel_id) if isinstance(channel_id, str) and channel_id.isdigit() else '0'
+        item['channel_type'] = channel_type if channel_type is not None and channel_type >= 0 else 0
         if not isinstance(item['name'], str):
             item['name'] = detail.get('title') or detail.get('name')
         if not isinstance(item['img'], str):
             item['img'] = detail.get('img') or detail.get('cover')
-    return found
+
+
+def _sd_eligible(row):
+    """Platform eligibility from the captured selection response; returns a reason or ''."""
+    if row['not_for_sale']:
+        return '商品不在售'
+    if row['reject_type'] not in (None, 0) or row['reject_msg']:
+        return '平台拒绝该商品参加活动' + (f"：{row['reject_msg'][:60]}" if row['reject_msg'] else '')
+    if row['in_campaign'] or row['in_activity']:
+        return '商品已在其他活动中'
+    if not _sd_flag(row['allow']):
+        return '商品不能加入此活动'
+    return ''
 
 
 def _sd_verify_available(available, discount_products):
     for item in discount_products:
         row = available[item.product_id]
-        if row['allow'] in (False, 0, '0') or row['in_activity']:
-            _fail('PRODUCT_INELIGIBLE', '商品不能加入此活动')
+        reason = _sd_eligible(row)
+        if reason:
+            _fail('PRODUCT_INELIGIBLE', reason)
         if not isinstance(row['name'], str) or not isinstance(row['img'], str):
             _fail('PLATFORM_READ_FAILED')
         if not row['skus']:
@@ -664,9 +796,32 @@ def _sd_verify_available(available, discount_products):
                 _fail('PRICE_GUARDRAIL', '上货价与平台不一致')
 
 
-def _sd_prices(discount_products):
-    return [{'product_id': item.product_id, 'sku_id': sku.sku_id, 'activity_price_fen': sku.activity_price_fen}
-            for item in discount_products for sku in item.skus]
+def _sd_verify_new_skus(available, discount_products, existing):
+    """Price-check SKUs newly added to products already in the activity."""
+    for item in discount_products:
+        current = existing[item.product_id]['skus']
+        fresh = [sku for sku in item.skus if sku.sku_id not in current]
+        if not fresh:
+            continue
+        row = available[item.product_id]
+        for sku in fresh:
+            if sku.sku_id not in row['skus']:
+                _fail('PRODUCT_INELIGIBLE', 'SKU不在可添加范围')
+            if row['skus'][sku.sku_id] != sku.listing_price_fen:
+                _fail('PRICE_GUARDRAIL', '上货价与平台不一致')
+
+
+def _sd_prices(discount_products, finals=None):
+    prices = []
+    for item in discount_products:
+        for sku in item.skus:
+            entry = {'product_id': item.product_id, 'sku_id': sku.sku_id,
+                     'activity_price_fen': sku.activity_price_fen}
+            preview = (finals or {}).get((item.product_id, sku.sku_id))
+            if preview is not None:
+                entry['general_final_price_fen'], entry['lowest_final_price_fen'] = preview
+            prices.append(entry)
+    return prices
 
 
 def _sd_verify_final(detail, discount_products):
@@ -682,7 +837,11 @@ def _sd_verify_final(detail, discount_products):
     return True
 
 
-def _sd_preserved(before, after, touched):
+def _sd_preserved(before, after, touched, mode):
+    # Compare the value the activity actually pins: the cut in amount-off mode,
+    # the fixed price otherwise. Origin/fixed may legitimately move after a
+    # listing-price change without the discount itself changing.
+    pinned = 'cut' if mode == 'amount_off' else 'fixed'
     for product_id, product in before.items():
         current = after.get(product_id)
         if current is None:
@@ -690,7 +849,8 @@ def _sd_preserved(before, after, touched):
         for sku_id, sku in product['skus'].items():
             if (product_id, sku_id) in touched:
                 continue
-            if current['skus'].get(sku_id) != sku:
+            now = current['skus'].get(sku_id)
+            if now is None or now[pinned] != sku[pinned] or now['user_limit'] != sku['user_limit']:
                 return False
     return True
 
@@ -749,8 +909,8 @@ async def _sd_create(host, session, params):
     products = {}
     for item in params.discount_products:
         row = available[item.product_id]
-        products[item.product_id] = {'cover': row['img'], 'title': row['name'], 'channel_id': '0',
-            'channel_type': 0,
+        products[item.product_id] = {'cover': row['img'], 'title': row['name'],
+            'channel_id': row['channel_id'], 'channel_type': row['channel_type'],
             'skus': {sku.sku_id: {'origin': sku.listing_price_fen, 'fixed': sku.activity_price_fen,
                                   'cut': sku.listing_price_fen - sku.activity_price_fen, 'user_limit': 1}
                      for sku in item.skus}}
@@ -761,8 +921,14 @@ async def _sd_create(host, session, params):
               'renew': False}
     payload = {**_sd_payload(detail, products), 'from_page': 'marketing_tool_page_create',
                'sync_create_activity_infos': []}
+    touched = [(item.product_id, products[item.product_id]['channel_id'],
+                products[item.product_id]['channel_type'], sku.sku_id, sku.activity_price_fen)
+               for item in params.discount_products for sku in item.skus]
+    finals = await _sd_price_check(host, session, begin, end, params.title, touched)
+    await _sd_validate(host, session, products, 'amount_off', begin, end)
     await _sd_check(host, session, payload)
     created = await _request(host, session, 'sd_create', payload)
+    blocked, block_reason = _sd_write_outcome(created)
     try:
         activity_id = _id(created.get('campagin_id') if isinstance(created, dict) else None)
     except ValueError:
@@ -775,9 +941,11 @@ async def _sd_create(host, session, params):
                        for item in params.discount_products for sku in item.skus):
             _fail('MARKETING_RESULT_UNKNOWN', '活动创建后需要人工核对')
     except SkillExecutionError:
+        if blocked:
+            _fail('PREFLIGHT_REJECTED', f'平台拦截创建：{block_reason}')
         _fail('MARKETING_RESULT_UNKNOWN', '活动创建后需要人工核对')
     return {'activity_id': activity_id, 'campaign_id': final['campaign_id'],
-            'requested_product_ids': wanted, 'sku_prices': _sd_prices(params.discount_products),
+            'requested_product_ids': wanted, 'sku_prices': _sd_prices(params.discount_products, finals),
             'after_count': len(final['products'])}
 
 
@@ -803,10 +971,19 @@ async def _sd_add(host, session, params):
                'preserved_originals': True}
     if not added and not updated:
         return receipt
+    with_new_skus = [item.product_id for item in params.discount_products
+                     if item.product_id in updated
+                     and any(sku.sku_id not in existing[item.product_id]['skus'] for sku in item.skus)]
+    available = {}
     if added:
-        available = await _sd_available(host, session, set(added), original['begin'], original['end'])
+        available = await _sd_available(host, session, set(added), original['begin'], original['end'],
+                                        campaign_id=original['campaign_id'])
         _sd_verify_available(available, [item for item in params.discount_products
                                          if item.product_id in added])
+    if with_new_skus:
+        origins = await _sd_sku_origins(host, session, with_new_skus, original['begin'], original['end'])
+        _sd_verify_new_skus(origins, [item for item in params.discount_products
+                                      if item.product_id in with_new_skus], existing)
     candidate = {product_id: {'cover': product['cover'], 'title': product['title'],
                               'channel_id': product['channel_id'], 'channel_type': product['channel_type'],
                               'skus': {sku_id: dict(sku) for sku_id, sku in product['skus'].items()}}
@@ -815,8 +992,8 @@ async def _sd_add(host, session, params):
     for item in params.discount_products:
         if item.product_id in added:
             row = available[item.product_id]
-            candidate[item.product_id] = {'cover': row['img'], 'title': row['name'], 'channel_id': '0',
-                'channel_type': 0, 'skus': {}}
+            candidate[item.product_id] = {'cover': row['img'], 'title': row['name'],
+                'channel_id': row['channel_id'], 'channel_type': row['channel_type'], 'skus': {}}
         for sku in item.skus:
             current = candidate[item.product_id]['skus'].get(sku.sku_id)
             if current is not None and current['origin'] != sku.listing_price_fen:
@@ -827,20 +1004,32 @@ async def _sd_add(host, session, params):
                 'user_limit': current['user_limit'] if current is not None else 1}
             touched.add((item.product_id, sku.sku_id))
     payload = _sd_payload(original, candidate)
+    preview = [(item.product_id, candidate[item.product_id]['channel_id'],
+                candidate[item.product_id]['channel_type'], sku.sku_id, sku.activity_price_fen)
+               for item in params.discount_products for sku in item.skus
+               if (item.product_id, sku.sku_id) in touched]
+    finals = await _sd_price_check(host, session, original['begin'], original['end'],
+                                   original['name'], preview)
+    receipt['sku_prices'] = _sd_prices(params.discount_products, finals)
+    await _sd_validate(host, session, candidate, original['mode'], original['begin'], original['end'],
+                       campaign_id=original['campaign_id'])
     await _sd_check(host, session, payload, activity_id=params.activity_id,
                     campaign_id=original['campaign_id'])
     if await _sd_detail(host, session, params.activity_id) != original:
         _fail('ACTIVITY_CHANGED', '活动已变化，请重新读取')
-    await _request(host, session, 'sd_update',
+    written = await _request(host, session, 'sd_update',
                    {**payload, 'activity_id': params.activity_id, 'campaign_id': original['campaign_id']})
+    blocked, block_reason = _sd_write_outcome(written)
     try:
         final = await _sd_detail(host, session, params.activity_id)
         if (final['campaign_id'] != original['campaign_id'] or final['mode'] != original['mode']
                 or len(final['products']) != len(existing) + len(added)
                 or not _sd_verify_final(final, params.discount_products)
-                or not _sd_preserved(existing, final['products'], touched)):
+                or not _sd_preserved(existing, final['products'], touched, original['mode'])):
             _fail('MARKETING_RESULT_UNKNOWN', '活动更新后需要人工核对')
     except SkillExecutionError:
+        if blocked:
+            _fail('PREFLIGHT_REJECTED', f'平台拦截更新：{block_reason}')
         _fail('MARKETING_RESULT_UNKNOWN', '活动更新后需要人工核对')
     return receipt
 
@@ -858,19 +1047,24 @@ async def _sd_remove(host, session, params):
         return receipt
     candidate = {product_id: product for product_id, product in existing.items()
                  if product_id not in removed}
+    if not candidate:
+        _fail('PREFLIGHT_REJECTED', '活动不能清空，至少保留一个商品')
     payload = _sd_payload(original, candidate)
     await _sd_check(host, session, payload, activity_id=params.activity_id,
                     campaign_id=original['campaign_id'])
     if await _sd_detail(host, session, params.activity_id) != original:
         _fail('ACTIVITY_CHANGED', '活动已变化，请重新读取')
-    await _request(host, session, 'sd_update',
+    written = await _request(host, session, 'sd_update',
                    {**payload, 'activity_id': params.activity_id, 'campaign_id': original['campaign_id']})
+    blocked, block_reason = _sd_write_outcome(written)
     try:
         final = await _sd_detail(host, session, params.activity_id)
         if (set(final['products']) != set(candidate)
-                or not _sd_preserved(candidate, final['products'], set())):
+                or not _sd_preserved(candidate, final['products'], set(), original['mode'])):
             _fail('MARKETING_RESULT_UNKNOWN', '活动更新后需要人工核对')
     except SkillExecutionError:
+        if blocked:
+            _fail('PREFLIGHT_REJECTED', f'平台拦截更新：{block_reason}')
         _fail('MARKETING_RESULT_UNKNOWN', '活动更新后需要人工核对')
     return receipt
 

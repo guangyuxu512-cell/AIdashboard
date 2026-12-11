@@ -18,12 +18,14 @@ spec.loader.exec_module(capability)
 BEGIN, END = 1796806014, 1799398014
 
 
-def sku_row(sku_id, origin, fixed, *, discount_type=3, user_limit=1):
+def sku_row(sku_id, origin, fixed, *, discount_type=3, user_limit=1, cut=None):
+    if cut is None:
+        cut = origin - fixed if discount_type == 3 else 0
     return {'sku_info': {'sku_id': sku_id, 'origin_price': origin, 'activity_fixed_price': fixed,
                          'stock_num': 10},
             'activity_rule': {'discount_rule_list': [{'discount_threshold': {},
                 'discount_info': {'activity_price_discount': {'discount_type': discount_type,
-                    'discount_value': origin - fixed if discount_type == 3 else 0}}, 'discount_level': 0}],
+                    'discount_value': cut}}, 'discount_level': 0}],
                 'campaign_resource': {'user_limit': {'trade_limit': {'user_limit': user_limit}}}}}
 
 
@@ -40,7 +42,8 @@ def detail_payload(products, *, activity_id='456', campaign_id='654', status=2, 
                           'status': status},
         'activity_time': {'start_time': BEGIN, 'end_time': END, 'warm_up_time': BEGIN},
         'activity_common_config': {'campaign_id': campaign_id},
-        'time_buy_extra_config': {'renew_switch_on': True},
+        'time_buy_extra_config': {'renew_switch_on': True, 'order_expire_time': 1800,
+                                  'time_set_type': 0, 'sold_out_type': 0},
         'activity_product_list': products}}}
 
 
@@ -50,15 +53,21 @@ class Host:
                                               sku_row('2009', 1295, 595, user_limit=5)])]
         self.available = {
             '1002': {'product_id': '1002', 'name': '新商品', 'img': 'https://example.test/2.jpg',
-                     'skus': None, 'sku_cnt': 1},
+                     'skus': None, 'sku_cnt': 1, 'allow': True, 'in_campaign': 0,
+                     'reject_type': 0, 'reject_msg': '', 'is_not_for_sale': False, 'status': 0},
             '1003': {'product_id': '1003', 'name': '创建商品', 'img': 'https://example.test/3.jpg',
-                     'skus': None, 'sku_cnt': 1},
+                     'skus': None, 'sku_cnt': 1, 'allow': True, 'in_campaign': 0,
+                     'reject_type': 0, 'reject_msg': '', 'is_not_for_sale': False, 'status': 0},
         }
         self.sku_lists = {
             '1002': [{'sku_id': '2002', 'origin_price': 1080}],
             '1003': [{'sku_id': '2003', 'origin_price': 2000}],
         }
         self.calls = []
+        self.validate_block = False
+        self.price_risk = False
+        self.shark_block = False
+        self.refusal_code = None
         self.warning = False
         self.changed = False
         self.corrupt = False
@@ -92,8 +101,23 @@ class Host:
             return 200, {'code': 0, 'data': list(self.available.values()) if data['page'] == 1 else []}
         if operation == 'sd_sku_list':
             return 200, {'code': 0, 'data': [
-                {'product_id': product_id, 'sku_list': deepcopy(self.sku_lists.get(product_id, []))}
+                {'product_id': product_id, 'channel_id': '0', 'channel_type': 0,
+                 'title': f'商品{product_id}',
+                 'sku_list': deepcopy(self.sku_lists.get(product_id, []))}
                 for product_id in data['product_ids']]}
+        if operation == 'sd_validate':
+            info = {'reason': 'overlap'} if self.validate_block else None
+            return 200, {'code': 0, 'data': {'activity_check_info': info}}
+        if operation == 'sd_price_check':
+            price = data['activity_price_fen']
+            mapping = {key: {key: {'sku_final_price_info': {'sku_final_price': price}}}
+                       for key in ('general_final_price_info', 'lowest_final_price_info')}
+            return 200, {'code': 0, 'data': {'promotion_subject_check_res': {
+                'promotion_subject_item_check_res_list': [{
+                    'promotion_subject_id': f"{data['product_id']}_0_0_{data['sku_id']}",
+                    'promotion_check_res_code': 'PRICE_RISK' if self.price_risk else '',
+                    'promotion_check_res_desc': '价格风险' if self.price_risk else '',
+                    'option_to_data_mapping': mapping}]}}}
         if operation == 'sd_check':
             return 200, {'code': 0, 'data': {'price_warning': {'reason': 'review'} if self.warning else None,
                                              'campaign_check_res': {}}}
@@ -113,7 +137,8 @@ class Host:
                                             discount_type=2))
                 rows.append(product_row(item['product_id'], skus))
             self.products = rows
-            return 200, {'code': 0, 'data': {'campagin_id': '777', 'is_processing': False}}
+            return 200, {'code': 0, 'data': {'campagin_id': '777', 'is_processing': False,
+                                        'shark_result': {'shark_type': 'pass'}}}
         if operation == 'sd_update':
             mode = 3 if data['shop_stype'] == '2' else 2
             rows = []
@@ -131,7 +156,10 @@ class Host:
                                         user_limit=int(sku['user_limit'])))
                 rows.append(product_row(item['product_id'], skus))
             self.products = rows[1:] if self.corrupt else rows
-            return 200, {'code': 0, 'data': {}}
+            if self.refusal_code is not None:
+                return 200, {'code': self.refusal_code, 'msg': 'refused'}
+            shark = {'shark_type': 'block' if self.shark_block else 'pass'}
+            return 200, {'code': 0, 'data': {'data': None, 'shark_result': shark}}
         raise AssertionError('unexpected endpoint')
 
 
@@ -295,3 +323,124 @@ def test_invalid_single_discount_input(patch):
     if patch.get('operation') == 'remove':
         value.input['product_ids'] = []
     assert execute(Host(), value).error_code == 'MARKETING_VALIDATION_FAILED'
+
+
+def test_validate_block_stops_before_check_and_write():
+    host = Host()
+    host.validate_block = True
+    result = execute(host)
+    assert result.error_code == 'PREFLIGHT_REJECTED'
+    assert 'validate_type=1' in result.error_message
+    ops = [op for op, _ in host.calls]
+    assert ops.count('sd_validate') == 1
+    assert not any(op in {'sd_check', 'sd_update'} for op in ops)
+
+
+def test_validate_runs_both_types_with_campaign_and_candidate_skus():
+    host = Host()
+    assert execute(host).status == ExecutionStatus.SUCCESS
+    validations = [payload for op, payload in host.calls if op == 'sd_validate']
+    assert [item['validate_type'] for item in validations] == [1, 3]
+    assert all(item['campaign_id'] == '654' for item in validations)
+    products = {item['product_id']: item for item in validations[1]['products']}
+    assert {sku['sku_id']: sku['discount_value'] for sku in products['1001']['skus']} == {
+        '2001': 100, '2009': 700}
+    assert products['1002']['skus'][0]['discount_type'] == 3
+    product_call = next(payload for op, payload in host.calls if op == 'sd_product')
+    assert product_call['campaign_id'] == '654'
+
+
+def test_price_risk_blocks_and_finals_are_recorded():
+    host = Host()
+    host.price_risk = True
+    result = execute(host)
+    assert result.error_code == 'PREFLIGHT_REJECTED'
+    assert '价格风险' in result.error_message
+    assert not any(op in {'sd_validate', 'sd_check', 'sd_update'} for op, _ in host.calls)
+    host = Host()
+    result = execute(host)
+    assert result.status == ExecutionStatus.SUCCESS
+    entry = result.result['data']['sku_prices'][0]
+    assert entry['general_final_price_fen'] == 980 and entry['lowest_final_price_fen'] == 980
+
+
+def test_price_changed_original_keeps_its_cut():
+    host = Host()
+    # Listing price rose after the activity started: origin 1395, fixed still
+    # 595, original cut 700 (origin - fixed would wrongly recompute to 800).
+    host.products[0]['activity_sku_list'][1] = sku_row('2009', 1395, 595, user_limit=5, cut=700)
+    result = execute(host)
+    assert result.status == ExecutionStatus.SUCCESS
+    assert result.result['data']['preserved_originals'] is True
+    update = next(payload for op, payload in host.calls if op == 'sd_update')
+    goods = {item['product_id']: item for item in update['promotion_goods']}
+    assert goods['1001']['promotion_skus'][1]['shop_svalue'] == '700'
+
+
+def test_new_sku_on_existing_product_is_price_checked():
+    host = Host()
+    host.sku_lists['1001'] = [{'sku_id': '2010', 'origin_price': 3000}]
+    result = execute(host, task(discount_products=[
+        {'product_id': '1001', 'skus': [{'sku_id': '2010', 'listing_price_fen': 3100,
+                                         'activity_price_fen': 3000}]}]))
+    assert result.error_code == 'PRICE_GUARDRAIL'
+    assert not any(op in {'sd_check', 'sd_update'} for op, _ in host.calls)
+    result = execute(host, task(discount_products=[
+        {'product_id': '1001', 'skus': [{'sku_id': '2010', 'listing_price_fen': 3000,
+                                         'activity_price_fen': 2900}]}]))
+    assert result.status == ExecutionStatus.SUCCESS
+    assert result.result['data']['updated_product_ids'] == ['1001']
+
+
+def test_ineligible_selection_signals_block_write():
+    host = Host()
+    host.available['1002']['in_campaign'] = 1
+    result = execute(host)
+    assert result.error_code == 'PRODUCT_INELIGIBLE' and '已在其他活动' in result.error_message
+    host = Host()
+    del host.available['1002']['allow']
+    assert execute(host).error_code == 'PRODUCT_INELIGIBLE'
+    host = Host()
+    host.available['1002']['reject_type'] = 3
+    host.available['1002']['reject_msg'] = '类目不支持'
+    result = execute(host)
+    assert result.error_code == 'PRODUCT_INELIGIBLE' and '类目不支持' in result.error_message
+    assert not any(op == 'sd_update' for op, _ in host.calls)
+
+
+def test_remove_last_product_is_explicitly_rejected():
+    host = Host()
+    result = execute(host, task('remove', activity_id='456', product_ids=['1001']))
+    assert result.error_code == 'PREFLIGHT_REJECTED'
+    assert '不能清空' in result.error_message
+    assert not any(op in {'sd_check', 'sd_update'} for op, _ in host.calls)
+
+
+def test_shark_block_and_deterministic_refusal_are_not_unknown():
+    host = Host()
+    host.corrupt = True
+    host.shark_block = True
+    result = execute(host)
+    assert result.error_code == 'PREFLIGHT_REJECTED' and 'shark_type=block' in result.error_message
+    host = Host()
+    host.refusal_code = 520200021
+    assert execute(host).error_code == 'PREFLIGHT_REJECTED'
+
+
+def test_channel_and_activity_settings_are_carried_through():
+    host = Host()
+    original = host.marketing_request
+    async def patched(session, operation, data):
+        status, payload = await original(session, operation, data)
+        if operation == 'sd_sku_list':
+            payload['data'][0]['channel_id'] = '7'
+            payload['data'][0]['channel_type'] = 2
+        if operation == 'sd_detail':
+            payload['data']['time_buy_activity_detail']['time_buy_extra_config']['order_expire_time'] = 3600
+        return status, payload
+    host.marketing_request = patched
+    assert execute(host).status == ExecutionStatus.SUCCESS
+    update = next(payload for op, payload in host.calls if op == 'sd_update')
+    assert update['order_expire_time'] == '3600'
+    goods = {item['product_id']: item for item in update['promotion_goods']}
+    assert goods['1002']['channel_id'] == '7' and goods['1002']['channel_type'] == 2
