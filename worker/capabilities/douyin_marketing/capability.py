@@ -754,7 +754,10 @@ async def _sd_create(host, session, params):
             'skus': {sku.sku_id: {'origin': sku.listing_price_fen, 'fixed': sku.activity_price_fen,
                                   'cut': sku.listing_price_fen - sku.activity_price_fen, 'user_limit': 1}
                      for sku in item.skus}}
-    detail = {'mode': 'fixed_price', 'name': params.title, 'begin': begin, 'end': end, 'warm': begin,
+    if any(sku.listing_price_fen - sku.activity_price_fen != 100
+           for item in params.discount_products for sku in item.skus):
+        _fail('PRICE_GUARDRAIL', '创建活动直降额须为1元')
+    detail = {'mode': 'amount_off', 'name': params.title, 'begin': begin, 'end': end, 'warm': begin,
               'renew': False}
     payload = {**_sd_payload(detail, products), 'from_page': 'marketing_tool_page_create',
                'sync_create_activity_infos': []}
@@ -766,8 +769,10 @@ async def _sd_create(host, session, params):
         _fail('MARKETING_RESULT_UNKNOWN', '活动创建后需要人工核对')
     try:
         final = await _sd_detail(host, session, activity_id)
-        if final['mode'] != 'fixed_price' or set(final['products']) != set(wanted) \
-                or not _sd_verify_final(final, params.discount_products):
+        if final['mode'] != 'amount_off' or set(final['products']) != set(wanted) \
+                or not _sd_verify_final(final, params.discount_products) \
+                or any(final['products'][item.product_id]['skus'][sku.sku_id]['cut'] != 100
+                       for item in params.discount_products for sku in item.skus):
             _fail('MARKETING_RESULT_UNKNOWN', '活动创建后需要人工核对')
     except SkillExecutionError:
         _fail('MARKETING_RESULT_UNKNOWN', '活动创建后需要人工核对')

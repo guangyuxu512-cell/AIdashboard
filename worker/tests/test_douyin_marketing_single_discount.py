@@ -99,9 +99,20 @@ class Host:
                                              'campaign_check_res': {}}}
         if operation == 'sd_create':
             self.created = data
-            self.products = [product_row(item['product_id'],
-                [sku_row(sku['id'], int(sku['price']) + 100, int(sku['price']), discount_type=2)
-                 for sku in item['promotion_skus']]) for item in data['promotion_goods']]
+            rows = []
+            for item in data['promotion_goods']:
+                skus = []
+                for sku in item['promotion_skus']:
+                    if 'shop_svalue' in sku:
+                        origin = next(s['origin_price'] for s in self.sku_lists[item['product_id']]
+                                      if s['sku_id'] == sku['id'])
+                        skus.append(sku_row(sku['id'], origin, origin - int(sku['shop_svalue']),
+                                            discount_type=3))
+                    else:
+                        skus.append(sku_row(sku['id'], int(sku['price']) + 100, int(sku['price']),
+                                            discount_type=2))
+                rows.append(product_row(item['product_id'], skus))
+            self.products = rows
             return 200, {'code': 0, 'data': {'campagin_id': '777', 'is_processing': False}}
         if operation == 'sd_update':
             mode = 3 if data['shop_stype'] == '2' else 2
@@ -194,7 +205,7 @@ def test_add_already_at_target_skips_write():
     assert not any(op == 'sd_update' for op, _ in host.calls)
 
 
-def test_create_builds_fixed_price_activity_and_reads_back():
+def test_create_builds_amount_off_activity_and_reads_back():
     host = Host()
     result = execute(host, task('create', title='常驻直降', duration_days=365, discount_products=[
         {'product_id': '1003', 'skus': [{'sku_id': '2003', 'listing_price_fen': 2000,
@@ -202,8 +213,20 @@ def test_create_builds_fixed_price_activity_and_reads_back():
     assert result.status == ExecutionStatus.SUCCESS
     data = result.result['data']
     assert data['activity_id'] == '777' and data['after_count'] == 1
-    assert host.created['shop_stype'] == '1' and host.created['business_code'] == 'OrdinaryTimeBuy'
-    assert host.created['promotion_goods'][0]['promotion_skus'][0]['price'] == '1900'
+    assert host.created['shop_stype'] == '2' and host.created['business_code'] == 'OrdinaryTimeBuy'
+    sku = host.created['promotion_goods'][0]['promotion_skus'][0]
+    assert sku['shop_svalue'] == '100' and 'price' not in sku
+    detail = execute(host, task('list', activity_id='777'))
+    assert detail.result['data']['mode'] == 'amount_off'
+
+
+def test_create_rejects_non_one_yuan_cut():
+    host = Host()
+    result = execute(host, task('create', title='常驻直降', duration_days=365, discount_products=[
+        {'product_id': '1003', 'skus': [{'sku_id': '2003', 'listing_price_fen': 2000,
+                                         'activity_price_fen': 1800}]}]))
+    assert result.error_code == 'PRICE_GUARDRAIL'
+    assert not any(op in {'sd_check', 'sd_create'} for op, _ in host.calls)
 
 
 def test_remove_preserves_remaining_products():
