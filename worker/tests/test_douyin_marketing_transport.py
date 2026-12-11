@@ -203,3 +203,70 @@ def test_single_discount_write_timeout_is_unknown():
     with pytest.raises(RuntimeError, match='MARKETING_RESULT_UNKNOWN'):
         asyncio.run(exchange(fixture_session(), Signer(), 'sd_create', _sd_body(),
                              transport=httpx.MockTransport(lost)))
+
+
+def test_sd_validate_builds_captured_bodies():
+    seen = []
+    transport = httpx.MockTransport(lambda request: (seen.append(request), httpx.Response(200, json={'code': 0}))[1])
+    products = [{'product_id': '1001', 'channel_id': '0', 'channel_type': 0,
+                 'skus': [{'sku_id': '2001', 'discount_type': 3, 'discount_value': 700}]}]
+    async def run():
+        await exchange(fixture_session(), Signer(), 'sd_validate',
+                       {'validate_type': 1, 'start_time': 10, 'end_time': 20,
+                        'campaign_id': '654', 'products': products}, transport=transport)
+        await exchange(fixture_session(), Signer(), 'sd_validate',
+                       {'validate_type': 3, 'start_time': 10, 'end_time': 20,
+                        'campaign_id': None, 'products': products}, transport=transport)
+    asyncio.run(run())
+    assert [r.url.path for r in seen] == ['/marketing/promotion/v1/check_promotion_validation'] * 2
+    first, second = (json.loads(r.content) for r in seen)
+    assert first == {'validate_type': 1, 'participate_type': 1, 'activity_tool_type': 26,
+                     'start_time': 10, 'end_time': 20,
+                     'product_infos': [{'product_id': '1001', 'channel_type': 0, 'channel_id': '0'}],
+                     'current_activity_id': '654'}
+    assert second['product_infos'][0]['sku_infos'] == [
+        {'sku_id': '2001', 'discount_info': {'discount_type': 3, 'discount_value': '700'}}]
+    assert 'current_activity_id' not in second
+
+
+def test_sd_price_check_builds_captured_body_and_product_carries_campaign():
+    seen = []
+    transport = httpx.MockTransport(lambda request: (seen.append(request), httpx.Response(200, json={'code': 0}))[1])
+    async def run():
+        await exchange(fixture_session(), Signer(), 'sd_price_check',
+                       {'start_time': 10, 'end_time': 20, 'title': '常驻直降', 'product_id': '1001',
+                        'channel_id': '0', 'channel_type': 0, 'sku_id': '2001',
+                        'activity_price_fen': 4594}, transport=transport)
+        await exchange(fixture_session(), Signer(), 'sd_product',
+                       {'start_time': 10, 'end_time': 20, 'page': 1, 'campaign_id': '654'},
+                       transport=transport)
+    asyncio.run(run())
+    assert seen[0].url.path == '/marketing/common/v1/activity_promotion_check'
+    body = json.loads(seen[0].content)
+    item = body['promotion_subject_info']['promotion_subject_item_info_list'][0]
+    assert item['promotion_subject_id'] == '1001_0_0_2001'
+    assert item['discount_rule_list'][0]['discount_info']['activity_price_discount'] == {
+        'discount_type': 2, 'discount_value': 4594}
+    assert body['activity_promotion_check_scene'] == 'price_input_value_change'
+    assert json.loads(seen[1].content)['activity_id'] == '654'
+
+
+def test_sd_new_routes_reject_malformed_bodies_before_signing():
+    signer = Signer()
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, json={'code': 0}))
+    bad_calls = [
+        ('sd_validate', {'validate_type': 2, 'start_time': 1, 'end_time': 2,
+                         'campaign_id': None, 'products': []}),
+        ('sd_validate', {'validate_type': 3, 'start_time': 1, 'end_time': 2, 'campaign_id': None,
+                         'products': [{'product_id': '1001', 'channel_id': '0', 'channel_type': 0,
+                                       'skus': [{'sku_id': '2001', 'discount_type': 3,
+                                                 'discount_value': '700'}]}]}),
+        ('sd_price_check', {'start_time': 1, 'end_time': 2, 'title': 'x', 'product_id': '1001',
+                            'channel_id': '0', 'channel_type': 0, 'sku_id': '2001',
+                            'activity_price_fen': '4594'}),
+        ('sd_product', {'start_time': 1, 'end_time': 2, 'page': 1, 'campaign_id': '../x'}),
+    ]
+    for operation, body in bad_calls:
+        with pytest.raises(ValueError, match='invalid marketing body'):
+            asyncio.run(exchange(fixture_session(), signer, operation, body, transport=transport))
+    assert signer.calls == []
