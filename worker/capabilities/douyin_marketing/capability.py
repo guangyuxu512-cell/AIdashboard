@@ -1,6 +1,10 @@
-"""Manage products in existing discount and newcomer-gift activities."""
+"""Manage products in existing discount, newcomer-gift and single-discount activities."""
+import math
 import re
+import time
+from datetime import datetime
 from typing import Annotated, Literal
+from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
@@ -19,16 +23,45 @@ class GiftProduct(BaseModel):
     amount_yuan: int = Field(ge=1, le=90071992547409, strict=True)
 
 
+class SkuPrice(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    sku_id: ProductId
+    listing_price_fen: int = Field(ge=2, le=9007199254740991, strict=True)
+    activity_price_fen: int = Field(ge=1, le=9007199254740991, strict=True)
+
+    @model_validator(mode='after')
+    def discount_meets_platform_floor(self):
+        # Ordinary price-cut promotions require at least 99折 and at least ¥1 off.
+        if self.listing_price_fen - self.activity_price_fen < max(100, math.ceil(self.listing_price_fen / 100)):
+            raise ValueError('discount below platform floor')
+        return self
+
+
+class DiscountProduct(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    product_id: ProductId
+    skus: list[SkuPrice] = Field(min_length=1, max_length=200)
+
+    @model_validator(mode='after')
+    def distinct_skus(self):
+        if len({item.sku_id for item in self.skus}) != len(self.skus):
+            raise ValueError('duplicate skus')
+        return self
+
+
 class MarketingInput(BusinessSkillInput):
     correlation_id: str = Field(pattern=r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')
-    operation: Literal['list', 'add']
-    promotion_type: Literal['full_discount', 'newcomer_gift'] = 'full_discount'
+    operation: Literal['list', 'add', 'create', 'remove']
+    promotion_type: Literal['full_discount', 'newcomer_gift', 'single_discount'] = 'full_discount'
     page: int = Field(default=1, ge=1, le=100, strict=True)
     page_size: int = Field(default=20, ge=1, le=100, strict=True)
     activity_id: ProductId | None = None
     discount_tenths: int | None = Field(default=None, ge=1, le=99, strict=True)
     product_ids: list[ProductId] = Field(default_factory=list, max_length=50)
     gift_products: list[GiftProduct] = Field(default_factory=list, max_length=50)
+    discount_products: list[DiscountProduct] = Field(default_factory=list, max_length=50)
+    title: str | None = Field(default=None, min_length=1, max_length=25)
+    duration_days: int = Field(default=365, ge=1, le=365, strict=True)
 
     @field_validator('product_ids')
     @classmethod
@@ -39,8 +72,13 @@ class MarketingInput(BusinessSkillInput):
 
     @model_validator(mode='after')
     def operation_fields(self):
-        if self.operation == 'list':
-            if (self.discount_tenths is not None or self.product_ids or self.gift_products
+        if self.promotion_type == 'single_discount':
+            self._single_discount_fields()
+        elif self.operation in ('create', 'remove'):
+            raise ValueError('operation requires single discount')
+        elif self.operation == 'list':
+            if (self.discount_tenths is not None or self.product_ids or self.gift_products or self.discount_products
+                    or self.title is not None or self.duration_days != 365
                     or (self.promotion_type == 'full_discount' and self.activity_id is not None)):
                 raise ValueError('unexpected list parameters')
         elif self.promotion_type == 'full_discount':
@@ -49,13 +87,42 @@ class MarketingInput(BusinessSkillInput):
         elif (self.activity_id is None or self.discount_tenths is not None or self.product_ids or not self.gift_products
               or len({item.product_id for item in self.gift_products}) != len(self.gift_products)):
             raise ValueError('invalid newcomer gift parameters')
+        if self.promotion_type != 'single_discount' and self.operation == 'add' and (
+                self.discount_products or self.title is not None or self.duration_days != 365):
+            raise ValueError('unexpected single-discount parameters')
         return self
+
+    def _single_discount_fields(self):
+        if self.discount_tenths is not None or self.gift_products:
+            raise ValueError('unexpected discount parameters')
+        if self.operation == 'list':
+            if self.discount_products or self.product_ids or self.title is not None or self.duration_days != 365:
+                raise ValueError('unexpected list parameters')
+            return
+        if self.page != 1 or self.page_size != 20:
+            raise ValueError('write operations do not accept paging')
+        if self.operation == 'create':
+            if self.activity_id is not None or not self.discount_products or self.product_ids or self.title is None:
+                raise ValueError('missing create parameters')
+        elif self.operation == 'add':
+            if self.activity_id is None or not self.discount_products or self.product_ids or self.title is not None \
+                    or self.duration_days != 365:
+                raise ValueError('missing add parameters')
+        elif self.activity_id is None or not self.product_ids or self.discount_products \
+                or self.title is not None or self.duration_days != 365:
+            raise ValueError('missing remove parameters')
+        if len({item.product_id for item in self.discount_products}) != len(self.discount_products):
+            raise ValueError('duplicate products')
 
 
 INPUT_SCHEMA = MarketingInput.model_json_schema(mode='validation')
 _PROJECTED = ('product_id', 'name', 'img', 'stock_num', 'max_price', 'min_price', 'channel_id', 'channel_type')
 _STABLE = ('activity_id', 'activity_type', 'activity_name', 'start_time', 'end_time', 'discount_type',
            'enable_use_coupon', 'discounts')
+_SD_WRITES = {'sd_create', 'sd_update'}
+_SD_TZ = ZoneInfo('Asia/Shanghai')
+_SD_CHECK_KEYS = ('price_warning', 'activity_product_check_res', 'gift_product_check_res',
+                  'campaign_check_res', 'channel_product_checkRes', 'price_check_res')
 
 
 def _fail(code: str, message='店铺营销操作未完成'):
@@ -86,11 +153,12 @@ async def _request(host, local_session, operation, data):
             _fail('SIGNER_UNAVAILABLE', '签名服务暂不可用')
         if isinstance(error, ValueError) and str(error) == 'BODY_TOO_LARGE':
             _fail('BODY_TOO_LARGE', '活动商品过多，签名正文超过上限')
-        _fail('MARKETING_RESULT_UNKNOWN' if operation in {'update', 'gift_update'} else 'PLATFORM_READ_FAILED')
+        _fail('MARKETING_RESULT_UNKNOWN' if operation in _SD_WRITES | {'update', 'gift_update'}
+              else 'PLATFORM_READ_FAILED')
     if (status != 200 or not isinstance(payload, dict) or type(payload.get('code')) not in (int, str)
             or str(payload.get('code')) != '0'):
-        _fail('MARKETING_RESULT_UNKNOWN' if operation in {'update', 'gift_update'}
-              else 'PREFLIGHT_REJECTED' if operation in {'check', 'gift_check'} else 'PLATFORM_READ_FAILED')
+        _fail('MARKETING_RESULT_UNKNOWN' if operation in _SD_WRITES | {'update', 'gift_update'}
+              else 'PREFLIGHT_REJECTED' if operation in {'check', 'gift_check', 'sd_check'} else 'PLATFORM_READ_FAILED')
     return payload.get('data')
 
 
@@ -384,6 +452,387 @@ async def _gift_add(host, session, params):
             'before_count': len(existing), 'after_count': len(final_rows), 'preserved_originals': True}
 
 
+def _sd_time(epoch):
+    return datetime.fromtimestamp(epoch, _SD_TZ).strftime('%Y-%m-%d %H:%M:%S')
+
+
+def _sd_epoch(text):
+    try:
+        return int(datetime.strptime(text, '%Y-%m-%d %H:%M:%S').replace(tzinfo=_SD_TZ).timestamp())
+    except (ValueError, TypeError):
+        return None
+
+
+def _sd_sku_rule(sku):
+    rule = sku.get('activity_rule') if isinstance(sku, dict) else None
+    rules = rule.get('discount_rule_list') if isinstance(rule, dict) else None
+    if not isinstance(rules, list) or len(rules) != 1 or not isinstance(rules[0], dict):
+        raise ValueError('invalid sku rule')
+    info = rules[0].get('discount_info')
+    discount = info.get('activity_price_discount') if isinstance(info, dict) else None
+    if not isinstance(discount, dict):
+        raise ValueError('invalid sku discount')
+    limit = rule.get('campaign_resource')
+    trade = limit.get('user_limit') if isinstance(limit, dict) else None
+    trade = trade.get('trade_limit') if isinstance(trade, dict) else None
+    user_limit = _number(trade.get('user_limit')) if isinstance(trade, dict) else None
+    return _number(discount.get('discount_type')), _number(discount.get('discount_value')), user_limit
+
+
+async def _sd_detail(host, session, activity_id):
+    data = await _request(host, session, 'sd_detail', {'activity_id': activity_id})
+    detail = data.get('time_buy_activity_detail') if isinstance(data, dict) else None
+    if not isinstance(detail, dict):
+        _fail('PLATFORM_READ_FAILED')
+    info, moment = detail.get('activity_info'), detail.get('activity_time')
+    common, extra = detail.get('activity_common_config'), detail.get('time_buy_extra_config')
+    rows = detail.get('activity_product_list')
+    if not all(isinstance(value, dict) for value in (info, moment, common, extra)) or not isinstance(rows, list):
+        _fail('PLATFORM_READ_FAILED')
+    try:
+        if _id(info.get('activity_id')) != activity_id:
+            _fail('ACTIVITY_MISMATCH')
+        if info.get('activity_code') != 'OrdinaryTimeBuy':
+            _fail('ACTIVITY_MISMATCH', '活动不是普通降价促销')
+        if _number(info.get('status')) != 2:
+            _fail('ACTIVITY_NOT_FOUND', '活动不在进行中')
+        name = info.get('activity_name')
+        begin, end, warm = (_number(moment.get('start_time')), _number(moment.get('end_time')),
+                            _number(moment.get('warm_up_time')))
+        campaign_id = _id(common.get('campaign_id'))
+        if not isinstance(name, str) or len(name) > 200 or None in (begin, end, warm) or begin > end:
+            raise ValueError('invalid activity header')
+        products, modes = {}, set()
+        for row in rows:
+            product = row.get('product_info') if isinstance(row, dict) else None
+            sku_rows = row.get('activity_sku_list') if isinstance(row, dict) else None
+            if not isinstance(product, dict) or not isinstance(sku_rows, list) or not sku_rows:
+                raise ValueError('invalid activity product')
+            product_id = _id(product.get('product_id'))
+            if product_id in products or not isinstance(product.get('name'), str) \
+                    or not isinstance(product.get('cover'), str):
+                raise ValueError('invalid activity product')
+            skus = {}
+            for sku in sku_rows:
+                sku_info = sku.get('sku_info') if isinstance(sku, dict) else None
+                if not isinstance(sku_info, dict):
+                    raise ValueError('invalid activity sku')
+                sku_id = _id(sku_info.get('sku_id'))
+                origin, fixed = _number(sku_info.get('origin_price')), _number(sku_info.get('activity_fixed_price'))
+                discount_type, cut, user_limit = _sd_sku_rule(sku)
+                if sku_id in skus or None in (origin, fixed, discount_type, cut, user_limit) \
+                        or origin < 1 or fixed < 1 or fixed >= origin or user_limit < 0:
+                    raise ValueError('invalid activity sku')
+                modes.add(discount_type)
+                skus[sku_id] = {'origin': origin, 'fixed': fixed, 'cut': cut, 'user_limit': user_limit}
+            products[product_id] = {'cover': product['cover'], 'title': product['name'],
+                                    'channel_id': str(product.get('channel_id', '0')),
+                                    'channel_type': _number(product.get('channel_type')) or 0, 'skus': skus}
+        if len(modes) > 1 or modes - {2, 3}:
+            _fail('ACTIVITY_MISMATCH', '活动优惠模式无法识别')
+    except SkillExecutionError:
+        raise
+    except (ValueError, TypeError, AttributeError):
+        _fail('PLATFORM_READ_FAILED')
+    return {'activity_id': activity_id, 'campaign_id': campaign_id, 'name': name, 'begin': begin, 'end': end,
+            'warm': warm, 'renew': extra.get('renew_switch_on') is True,
+            'mode': 'amount_off' if modes == {3} else 'fixed_price', 'products': products}
+
+
+def _sd_goods(products, mode):
+    goods = []
+    for product_id, product in products.items():
+        skus = []
+        for sku_id, sku in product['skus'].items():
+            item = {'id': sku_id, 'camp_stock_num': '0', 'user_limit': str(sku['user_limit'])}
+            if mode == 'amount_off':
+                item['shop_svalue'] = str(sku['origin'] - sku['fixed'])
+            else:
+                item['price'] = str(sku['fixed'])
+            skus.append(item)
+        goods.append({'cover': product['cover'], 'product_id': product_id, 'title': product['title'],
+                      'channel_id': product['channel_id'], 'channel_type': product['channel_type'],
+                      'promotion_skus': skus})
+    return goods
+
+
+def _sd_payload(detail, products):
+    return {'activity_type': '26', 'business_code': 'OrdinaryTimeBuy',
+            'shop_stype': '2' if detail['mode'] == 'amount_off' else '1',
+            'title': detail['name'], 'begin_time': _sd_time(detail['begin']),
+            'end_time': _sd_time(detail['end']), 'pre_begin_time': _sd_time(detail['warm']),
+            'order_expire_time': '1800', 'promotion_goods': _sd_goods(products, detail['mode']),
+            'time_set_type': '0', 'sold_out_type': '0', 'limit_stock_type': '1', 'config_scope': 0,
+            'limit_num_type': 0, 'user_limit_type': 1, 'renew_switch_on': detail['renew']}
+
+
+async def _sd_check(host, session, payload, *, activity_id=None, campaign_id=None):
+    body = {key: value for key, value in payload.items()
+            if key not in ('activity_type', 'from_page', 'sync_create_activity_infos', 'renew_switch_on')}
+    body['stype'] = '7'
+    if activity_id is not None:
+        body.update(activity_id=activity_id, campaign_id=campaign_id)
+    checked = await _request(host, session, 'sd_check', body)
+    if not isinstance(checked, dict) or any(
+            checked.get(key) not in (None, {}, []) for key in _SD_CHECK_KEYS):
+        _fail('PREFLIGHT_REJECTED', '平台提示活动需要人工核对')
+
+
+async def _sd_available(host, session, wanted, begin, end):
+    found, page = {}, 1
+    while len(found) < len(wanted) and page <= 100:
+        data = await _request(host, session, 'sd_product', {'start_time': begin, 'end_time': end, 'page': page})
+        rows = data if isinstance(data, list) else None
+        if rows is None:
+            _fail('PLATFORM_READ_FAILED')
+        if not rows:
+            break
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            try:
+                product_id = _id(row.get('product_id'))
+            except ValueError:
+                continue
+            if product_id not in wanted or product_id in found:
+                continue
+            skus = {}
+            for sku in row.get('skus') or []:
+                if not isinstance(sku, dict):
+                    continue
+                try:
+                    skus[_id(sku.get('sku_id', sku.get('id')))] = _number(sku.get('origin_price'))
+                except ValueError:
+                    continue
+            found[product_id] = {'name': row.get('name') or row.get('title'),
+                                 'img': row.get('img') or row.get('cover'), 'skus': skus,
+                                 'allow': row.get('allow'), 'in_activity': bool(row.get('product_activity'))}
+        page += 1
+    if len(found) < len(wanted):
+        _fail('PRODUCT_INELIGIBLE', '商品不在可添加范围')
+    return found
+
+
+def _sd_verify_available(available, discount_products):
+    for item in discount_products:
+        row = available[item.product_id]
+        if row['allow'] in (False, 0, '0') or row['in_activity']:
+            _fail('PRODUCT_INELIGIBLE', '商品不能加入此活动')
+        if not isinstance(row['name'], str) or not isinstance(row['img'], str):
+            _fail('PLATFORM_READ_FAILED')
+        for sku in item.skus:
+            if sku.sku_id not in row['skus']:
+                _fail('PRODUCT_INELIGIBLE', 'SKU不在可添加范围')
+            if row['skus'][sku.sku_id] != sku.listing_price_fen:
+                _fail('PRICE_GUARDRAIL', '上货价与平台不一致')
+
+
+def _sd_prices(discount_products):
+    return [{'product_id': item.product_id, 'sku_id': sku.sku_id, 'activity_price_fen': sku.activity_price_fen}
+            for item in discount_products for sku in item.skus]
+
+
+def _sd_verify_final(detail, discount_products):
+    for item in discount_products:
+        product = detail['products'].get(item.product_id)
+        if product is None:
+            return False
+        for sku in item.skus:
+            current = product['skus'].get(sku.sku_id)
+            if current is None or current['fixed'] != sku.activity_price_fen \
+                    or current['origin'] != sku.listing_price_fen:
+                return False
+    return True
+
+
+def _sd_preserved(before, after, touched):
+    for product_id, product in before.items():
+        current = after.get(product_id)
+        if current is None:
+            return False
+        for sku_id, sku in product['skus'].items():
+            if (product_id, sku_id) in touched:
+                continue
+            if current['skus'].get(sku_id) != sku:
+                return False
+    return True
+
+
+async def _sd_list(host, session, params):
+    if params.activity_id:
+        detail = await _sd_detail(host, session, params.activity_id)
+        rows = list(detail['products'].items())
+        start = (params.page - 1) * params.page_size
+        items = [{'product_id': product_id,
+                  'skus': [{'product_id': product_id, 'sku_id': sku_id,
+                            'origin_price_fen': sku['origin'], 'activity_price_fen': sku['fixed'],
+                            'user_limit': sku['user_limit']} for sku_id, sku in product['skus'].items()]}
+                 for product_id, product in rows[start:start + params.page_size]]
+        return {'activity_id': params.activity_id, 'name': detail['name'], 'mode': detail['mode'],
+                'items': items, 'page': params.page, 'page_size': params.page_size, 'total': len(rows)}
+    found, page = [], 1
+    while page <= 20:
+        data = await _request(host, session, 'sd_list', {'page': page, 'page_size': 100})
+        rows = data.get('flash_list') if isinstance(data, dict) else None
+        if not isinstance(rows, list):
+            _fail('PLATFORM_READ_FAILED')
+        if not rows:
+            break
+        try:
+            for row in rows:
+                if not isinstance(row, dict) or row.get('business_code') != 'OrdinaryTimeBuy':
+                    continue
+                name, status = row.get('title'), _number(row.get('status'))
+                begin, end = _sd_epoch(row.get('begin_time')), _sd_epoch(row.get('end_time'))
+                count, stype = _number(row.get('product_total')), _number(row.get('shop_stype'))
+                renew = row.get('renew_result')
+                if not isinstance(name, str) or len(name) > 200 or None in (status, begin, end, count, stype):
+                    raise ValueError('invalid activity row')
+                found.append({'activity_id': _id(row.get('merchant_activity_id')), 'name': name,
+                              'mode': 'amount_off' if stype == 2 else 'fixed_price',
+                              'activity_status': status, 'start_time': begin, 'end_time': end,
+                              'product_count': count,
+                              'renew': isinstance(renew, dict) and renew.get('renew_switch_on') is True})
+        except (ValueError, TypeError, AttributeError):
+            _fail('PLATFORM_READ_FAILED')
+        if len(rows) < 100:
+            break
+        page += 1
+    start = (params.page - 1) * params.page_size
+    return {'items': found[start:start + params.page_size], 'page': params.page,
+            'page_size': params.page_size, 'total': len(found)}
+
+
+async def _sd_create(host, session, params):
+    begin = int(time.time())
+    end = begin + params.duration_days * 86400
+    wanted = [item.product_id for item in params.discount_products]
+    available = await _sd_available(host, session, set(wanted), begin, end)
+    _sd_verify_available(available, params.discount_products)
+    products = {}
+    for item in params.discount_products:
+        row = available[item.product_id]
+        products[item.product_id] = {'cover': row['img'], 'title': row['name'], 'channel_id': '0',
+            'channel_type': 0,
+            'skus': {sku.sku_id: {'origin': sku.listing_price_fen, 'fixed': sku.activity_price_fen,
+                                  'cut': sku.listing_price_fen - sku.activity_price_fen, 'user_limit': 1}
+                     for sku in item.skus}}
+    detail = {'mode': 'fixed_price', 'name': params.title, 'begin': begin, 'end': end, 'warm': begin,
+              'renew': False}
+    payload = {**_sd_payload(detail, products), 'from_page': 'marketing_tool_page_create',
+               'sync_create_activity_infos': []}
+    await _sd_check(host, session, payload)
+    created = await _request(host, session, 'sd_create', payload)
+    try:
+        activity_id = _id(created.get('campagin_id') if isinstance(created, dict) else None)
+    except ValueError:
+        _fail('MARKETING_RESULT_UNKNOWN', '活动创建后需要人工核对')
+    try:
+        final = await _sd_detail(host, session, activity_id)
+        if final['mode'] != 'fixed_price' or set(final['products']) != set(wanted) \
+                or not _sd_verify_final(final, params.discount_products):
+            _fail('MARKETING_RESULT_UNKNOWN', '活动创建后需要人工核对')
+    except SkillExecutionError:
+        _fail('MARKETING_RESULT_UNKNOWN', '活动创建后需要人工核对')
+    return {'activity_id': activity_id, 'campaign_id': final['campaign_id'],
+            'requested_product_ids': wanted, 'sku_prices': _sd_prices(params.discount_products),
+            'after_count': len(final['products'])}
+
+
+async def _sd_add(host, session, params):
+    original = await _sd_detail(host, session, params.activity_id)
+    existing = original['products']
+    requested = [item.product_id for item in params.discount_products]
+    added = [value for value in requested if value not in existing]
+    updated, already = [], []
+    for item in params.discount_products:
+        if item.product_id in added:
+            continue
+        current = existing[item.product_id]['skus']
+        if all(sku.sku_id in current and current[sku.sku_id]['fixed'] == sku.activity_price_fen
+               and current[sku.sku_id]['origin'] == sku.listing_price_fen for sku in item.skus):
+            already.append(item.product_id)
+        else:
+            updated.append(item.product_id)
+    receipt = {'activity_id': params.activity_id, 'campaign_id': original['campaign_id'],
+               'requested_product_ids': requested, 'sku_prices': _sd_prices(params.discount_products),
+               'added_product_ids': added, 'updated_product_ids': updated, 'already_product_ids': already,
+               'before_count': len(existing), 'after_count': len(existing) + len(added),
+               'preserved_originals': True}
+    if not added and not updated:
+        return receipt
+    if added:
+        available = await _sd_available(host, session, set(added), original['begin'], original['end'])
+        _sd_verify_available(available, [item for item in params.discount_products
+                                         if item.product_id in added])
+    candidate = {product_id: {'cover': product['cover'], 'title': product['title'],
+                              'channel_id': product['channel_id'], 'channel_type': product['channel_type'],
+                              'skus': {sku_id: dict(sku) for sku_id, sku in product['skus'].items()}}
+                 for product_id, product in existing.items()}
+    touched = set()
+    for item in params.discount_products:
+        if item.product_id in added:
+            row = available[item.product_id]
+            candidate[item.product_id] = {'cover': row['img'], 'title': row['name'], 'channel_id': '0',
+                'channel_type': 0, 'skus': {}}
+        for sku in item.skus:
+            current = candidate[item.product_id]['skus'].get(sku.sku_id)
+            if current is not None and current['origin'] != sku.listing_price_fen:
+                _fail('PRICE_GUARDRAIL', '上货价与平台不一致')
+            candidate[item.product_id]['skus'][sku.sku_id] = {
+                'origin': sku.listing_price_fen, 'fixed': sku.activity_price_fen,
+                'cut': sku.listing_price_fen - sku.activity_price_fen,
+                'user_limit': current['user_limit'] if current is not None else 1}
+            touched.add((item.product_id, sku.sku_id))
+    payload = _sd_payload(original, candidate)
+    await _sd_check(host, session, payload, activity_id=params.activity_id,
+                    campaign_id=original['campaign_id'])
+    if await _sd_detail(host, session, params.activity_id) != original:
+        _fail('ACTIVITY_CHANGED', '活动已变化，请重新读取')
+    await _request(host, session, 'sd_update',
+                   {**payload, 'activity_id': params.activity_id, 'campaign_id': original['campaign_id']})
+    try:
+        final = await _sd_detail(host, session, params.activity_id)
+        if (final['campaign_id'] != original['campaign_id'] or final['mode'] != original['mode']
+                or len(final['products']) != len(existing) + len(added)
+                or not _sd_verify_final(final, params.discount_products)
+                or not _sd_preserved(existing, final['products'], touched)):
+            _fail('MARKETING_RESULT_UNKNOWN', '活动更新后需要人工核对')
+    except SkillExecutionError:
+        _fail('MARKETING_RESULT_UNKNOWN', '活动更新后需要人工核对')
+    return receipt
+
+
+async def _sd_remove(host, session, params):
+    original = await _sd_detail(host, session, params.activity_id)
+    existing = original['products']
+    removed = [value for value in params.product_ids if value in existing]
+    absent = [value for value in params.product_ids if value not in existing]
+    receipt = {'activity_id': params.activity_id, 'requested_product_ids': params.product_ids,
+               'removed_product_ids': removed, 'absent_product_ids': absent,
+               'before_count': len(existing), 'after_count': len(existing) - len(removed),
+               'preserved_originals': True}
+    if not removed:
+        return receipt
+    candidate = {product_id: product for product_id, product in existing.items()
+                 if product_id not in removed}
+    payload = _sd_payload(original, candidate)
+    await _sd_check(host, session, payload, activity_id=params.activity_id,
+                    campaign_id=original['campaign_id'])
+    if await _sd_detail(host, session, params.activity_id) != original:
+        _fail('ACTIVITY_CHANGED', '活动已变化，请重新读取')
+    await _request(host, session, 'sd_update',
+                   {**payload, 'activity_id': params.activity_id, 'campaign_id': original['campaign_id']})
+    try:
+        final = await _sd_detail(host, session, params.activity_id)
+        if (set(final['products']) != set(candidate)
+                or not _sd_preserved(candidate, final['products'], set())):
+            _fail('MARKETING_RESULT_UNKNOWN', '活动更新后需要人工核对')
+    except SkillExecutionError:
+        _fail('MARKETING_RESULT_UNKNOWN', '活动更新后需要人工核对')
+    return receipt
+
+
 async def execute(host, task):
     try:
         params = MarketingInput.model_validate(task.input)
@@ -403,7 +852,10 @@ async def execute(host, task):
             raise
         except Exception:
             _fail('PLATFORM_READ_FAILED', '店铺身份暂不可用')
-        if params.promotion_type == 'newcomer_gift':
+        if params.promotion_type == 'single_discount':
+            result = await {'list': _sd_list, 'create': _sd_create, 'add': _sd_add,
+                            'remove': _sd_remove}[params.operation](host, session, params)
+        elif params.promotion_type == 'newcomer_gift':
             result = await (_gift_list(host, session, params) if params.operation == 'list' else _gift_add(host, session, params))
         else:
             result = await (_list(host, session, params) if params.operation == 'list' else _add(host, session, params))
