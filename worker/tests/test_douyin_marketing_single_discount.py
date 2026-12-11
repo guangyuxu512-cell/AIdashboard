@@ -50,9 +50,13 @@ class Host:
                                               sku_row('2009', 1295, 595, user_limit=5)])]
         self.available = {
             '1002': {'product_id': '1002', 'name': '新商品', 'img': 'https://example.test/2.jpg',
-                     'skus': [{'sku_id': '2002', 'origin_price': 1080}]},
+                     'skus': None, 'sku_cnt': 1},
             '1003': {'product_id': '1003', 'name': '创建商品', 'img': 'https://example.test/3.jpg',
-                     'skus': [{'sku_id': '2003', 'origin_price': 2000}]},
+                     'skus': None, 'sku_cnt': 1},
+        }
+        self.sku_lists = {
+            '1002': [{'sku_id': '2002', 'origin_price': 1080}],
+            '1003': [{'sku_id': '2003', 'origin_price': 2000}],
         }
         self.calls = []
         self.warning = False
@@ -86,6 +90,10 @@ class Host:
                  'business_code': 'LimitQuantity', 'product_total': 1}]}}
         if operation == 'sd_product':
             return 200, {'code': 0, 'data': list(self.available.values()) if data['page'] == 1 else []}
+        if operation == 'sd_sku_list':
+            return 200, {'code': 0, 'data': [
+                {'product_id': product_id, 'sku_list': deepcopy(self.sku_lists.get(product_id, []))}
+                for product_id in data['product_ids']]}
         if operation == 'sd_check':
             return 200, {'code': 0, 'data': {'price_warning': {'reason': 'review'} if self.warning else None,
                                              'campaign_check_res': {}}}
@@ -103,7 +111,7 @@ class Host:
                 for sku in item['promotion_skus']:
                     old = next((s for p in self.products for s in p['activity_sku_list']
                                 if s['sku_info']['sku_id'] == sku['id']), None)
-                    available = next((s for row in self.available.values() for s in row['skus']
+                    available = next((s for rows in self.sku_lists.values() for s in rows
                                       if s['sku_id'] == sku['id']), None)
                     origin = (old['sku_info']['origin_price'] if old
                               else available['origin_price'] if available else int(sku.get('price', 0)) + 100)
@@ -160,6 +168,8 @@ def test_add_keeps_originals_and_uses_amount_off_mode():
     assert goods['1001']['promotion_skus'][1]['user_limit'] == '5'
     assert goods['1002']['promotion_skus'][0]['shop_svalue'] == '100'
     assert [op for op, _ in host.calls].count('sd_update') == 1
+    sku_call = next(payload for op, payload in host.calls if op == 'sd_sku_list')
+    assert sku_call == {'product_ids': ['1002'], 'start_time': BEGIN, 'end_time': END}
 
 
 def test_add_price_correction_counts_as_updated():
@@ -228,6 +238,25 @@ def test_listing_price_mismatch_is_guardrail_failure():
         {'product_id': '1002', 'skus': [{'sku_id': '2002', 'listing_price_fen': 1180,
                                          'activity_price_fen': 1080}]}]))
     assert result.error_code == 'PRICE_GUARDRAIL'
+    assert not any(op in {'sd_check', 'sd_update'} for op, _ in host.calls)
+
+
+def test_empty_sku_detail_blocks_write():
+    host = Host()
+    host.sku_lists['1002'] = []
+    result = execute(host)
+    assert result.error_code == 'PRODUCT_INELIGIBLE'
+    assert 'SKU明细不可用' in result.error_message
+    assert not any(op in {'sd_check', 'sd_update'} for op, _ in host.calls)
+
+
+def test_sku_detail_missing_requested_sku_blocks_write():
+    host = Host()
+    host.sku_lists['1002'] = [{'sku_id': '2999', 'origin_price': 1080}]
+    result = execute(host)
+    assert result.error_code == 'PRODUCT_INELIGIBLE'
+    assert 'SKU不在可添加范围' in result.error_message
+    assert not any(op in {'sd_check', 'sd_update'} for op, _ in host.calls)
 
 
 @pytest.mark.parametrize('patch', [
