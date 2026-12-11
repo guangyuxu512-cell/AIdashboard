@@ -5,6 +5,7 @@ import json
 import re
 import secrets
 import time
+import uuid
 from typing import Any
 
 import httpx
@@ -204,6 +205,9 @@ async def exchange(session: LocalSession, signer, operation: str, data: dict[str
     url = unsigned.copy_add_param('a_bogus', signature)
     headers = {'accept': 'application/json, text/plain, */*', 'user-agent': session.user_agent,
                'cookie': cookie, 'referer': 'https://fxg.jinritemai.com/ffa/marketing/tools/moneyoff'}
+    if operation.startswith('sd_'):
+        headers['referer'] = 'https://fxg.jinritemai.com/ffa/marketing/tools/limitsales'
+        headers['x-price-warning-uuid'] = str(uuid.uuid4())
     if method == 'POST':
         headers.update({'content-type': 'application/json;charset=UTF-8', 'origin': _BASE})
     try:

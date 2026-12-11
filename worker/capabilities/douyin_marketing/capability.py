@@ -157,8 +157,12 @@ async def _request(host, local_session, operation, data):
               else 'PLATFORM_READ_FAILED')
     if (status != 200 or not isinstance(payload, dict) or type(payload.get('code')) not in (int, str)
             or str(payload.get('code')) != '0'):
+        detail = ''
+        if isinstance(payload, dict):
+            detail = f" http={status} code={payload.get('code')} msg={str(payload.get('msg') or '')[:80]}"
         _fail('MARKETING_RESULT_UNKNOWN' if operation in _SD_WRITES | {'update', 'gift_update'}
-              else 'PREFLIGHT_REJECTED' if operation in {'check', 'gift_check', 'sd_check'} else 'PLATFORM_READ_FAILED')
+              else 'PREFLIGHT_REJECTED' if operation in {'check', 'gift_check', 'sd_check'} else 'PLATFORM_READ_FAILED',
+              '店铺营销操作未完成' + detail)
     return payload.get('data')
 
 
@@ -671,8 +675,8 @@ async def _sd_list(host, session, params):
         return {'activity_id': params.activity_id, 'name': detail['name'], 'mode': detail['mode'],
                 'items': items, 'page': params.page, 'page_size': params.page_size, 'total': len(rows)}
     found, page = [], 1
-    while page <= 20:
-        data = await _request(host, session, 'sd_list', {'page': page, 'page_size': 100})
+    while page <= 50:
+        data = await _request(host, session, 'sd_list', {'page': page, 'page_size': 20})
         rows = data.get('flash_list') if isinstance(data, dict) else None
         if not isinstance(rows, list):
             _fail('PLATFORM_READ_FAILED')
@@ -695,7 +699,7 @@ async def _sd_list(host, session, params):
                               'renew': isinstance(renew, dict) and renew.get('renew_switch_on') is True})
         except (ValueError, TypeError, AttributeError):
             _fail('PLATFORM_READ_FAILED')
-        if len(rows) < 100:
+        if len(rows) < 20:
             break
         page += 1
     start = (params.page - 1) * params.page_size
