@@ -185,6 +185,10 @@ def test_single_discount_rejects_wrong_mode_fields_and_unknown_keys():
                              _sd_body(unexpected='x'), transport=transport))
     with pytest.raises(ValueError):
         asyncio.run(exchange(fixture_session(), Signer(), 'sd_update', _sd_body(), transport=transport))
+    amount_off = _sd_body(shop_stype='2')
+    amount_off['promotion_goods'][0]['promotion_skus'] = [
+        {'shop_svalue': '100', 'id': '2001', 'camp_stock_num': '0', 'user_limit': '1'}]
+    asyncio.run(exchange(fixture_session(), Signer(), 'sd_create', amount_off, transport=transport))
     for body in [{'product_ids': [], 'start_time': 100, 'end_time': 200},
                  {'product_ids': ['1001', '1001'], 'start_time': 100, 'end_time': 200},
                  {'product_ids': ['../unsafe'], 'start_time': 100, 'end_time': 200},
