@@ -50,6 +50,7 @@ const actions: Record<string, string> = {
   'listing.publish_failed': '上架失败',
   'listing.warehouse_failed': '入仓失败',
   'listing.draft_failed': '保存草稿失败',
+  'listing.run': '待平台确认',
 }
 const order = ['待采集', '找货源', '待人工', '已淘汰']
 const businessTimeZone = 'Asia/Shanghai'
@@ -152,12 +153,14 @@ export function activeFirst<T>(items: readonly T[], isActive: (item: T) => boole
 function listingCard(shop: ListingShop, now: number): TrackCard {
   const progress = shop.progress ?? undefined
   const expires = Date.parse(progress?.leaseUntil ?? '')
+  const total = shop.published + shop.warehouse + shop.draft + shop.pending + shop.failed
   return {
     id: shop.id,
     label: shop.name?.trim() || '店铺名称待同步',
-    detail: '',
+    detail: '今日处理 ' + displayCount(total),
     metrics: shop,
-    progress,
+    progress: expires > now && (progress?.status === 'working' || progress?.status === 'waiting')
+      ? progress : undefined,
     activity: progress ? workActivity(progress.status, expires > now, expires <= now) : undefined,
   }
 }
@@ -361,7 +364,7 @@ export function createBoards(
       ],
       trackLabel: '店铺上架结果',
       trackCards: listingShops(report, listingProgress).map((shop) => listingCard(shop, now)),
-      empty: report?.listing ? '本期暂无逐店结果' : '店铺结果待回传',
+      empty: report?.listing ? '今日暂无逐店结果' : '店铺结果待回传',
     },
   ]
 }

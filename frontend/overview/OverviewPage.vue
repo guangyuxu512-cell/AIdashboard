@@ -281,17 +281,13 @@ const operationActions: Record<string, string> = {
   sourced: 'sourcing.ready',
   transferred: 'product.transferred',
 }
-const listingActions: Record<string, string> = {
-  published: 'listing.published',
-  warehouse: 'listing.warehouse_saved',
-  draft: 'listing.draft_saved',
-}
 
 function filter(extra: Partial<DetailFilter> = {}): DetailFilter | undefined {
   const data = overview.data.value
   if (!data) return undefined
   return {
-    start: data.startDate + 'T00:00:00+08:00',
+    start: (extra.source === sources.listing && extra.shopId ? data.endDate : data.startDate) +
+      'T00:00:00+08:00',
     end: data.generatedAt,
     ...extra,
   }
@@ -312,17 +308,16 @@ function metricDetails(board: Board, value: BoardMetric) {
     })
     return
   }
-  if (board.id === 'listing' && value.id === 'pending') {
-    showDetails({ title, note: note + '等待平台核实' })
+  if (board.id === 'listing') {
+    showDetails({
+      title,
+      note,
+      filter: filter({ source: sources.listing, result: value.id }),
+    })
     return
   }
   if (board.id === 'afterSales') return
-  const action =
-    board.id === 'operations'
-      ? operationActions[value.id]
-      : board.id === 'listing'
-        ? listingActions[value.id]
-        : undefined
+  const action = board.id === 'operations' ? operationActions[value.id] : undefined
   const status = value.id === 'failed' ? 'failed' : 'completed'
   showDetails({
     title,
@@ -334,7 +329,7 @@ function cardDetails(board: Board, card: TrackCard) {
   if (board.id === 'afterSales') return
   const title = board.label + ' · ' + card.label
   const note = card.metrics
-    ? '已上架 ' +
+    ? card.detail + ' · 已上架 ' +
       card.metrics.published +
       ' · 已入仓 ' +
       card.metrics.warehouse +
@@ -345,7 +340,7 @@ function cardDetails(board: Board, card: TrackCard) {
       ' · 失败 ' +
       card.metrics.failed +
       (card.progress
-        ? ' · 批次进度 ' + displayProgress(card.progress) + ' · ' +
+        ? ' · 当前进度 ' + displayProgress(card.progress) + ' · ' +
           displayCount(card.progress.taskCount) + ' 个批次'
         : '')
     : card.detail

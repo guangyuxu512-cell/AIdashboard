@@ -252,6 +252,11 @@ def test_listing_shops_keep_five_outcomes_at_reporting_volume(store):
         assert (shops["jst:901"].name, shops["jst:901"].warehouse) == ("上海模拟店", 25000)
         assert (shops["jst:902"].name, shops["jst:902"].warehouse) == ("广东模拟店", 25000)
 
+        # At Beijing midnight the period still includes yesterday, the shop cards do not.
+        next_day = read_overview(session, "week", now=datetime(2026, 12, 12, 16, tzinfo=UTC))
+        assert next_day.listing == report.listing
+        assert next_day.listing_shops == []
+
         statements = []
 
         def record(_connection, _cursor, statement, _parameters, _context, _executemany):
