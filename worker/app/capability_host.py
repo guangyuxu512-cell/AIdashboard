@@ -52,6 +52,16 @@ class CapabilityHost:
         from app.douyin_marketing_transport import exchange
         return await exchange(session, self._client, operation, data, transport=self._transport)
 
+    async def merchant_product_action(self, shop, operation, product_id, confirm_delete_id, correlation_id, lease_until):
+        if self._rpa is None or not hasattr(self._rpa, 'merchant_product_action'):
+            return {'not_submitted': 'PRODUCT_ACTION_UNAVAILABLE'}
+        return await self._rpa.merchant_product_action({
+            'type': 'merchant_product_action', 'localShopId': shop.local_shop_id,
+            'expectedPlatformShopId': shop.platform_shop_id, 'productId': product_id,
+            'operation': operation, 'confirmDeleteId': confirm_delete_id,
+            'correlationId': correlation_id, 'leaseUntil': lease_until.isoformat(),
+        })
+
     async def sign_compass_remote(self, query: str, user_agent: str) -> str:
         if (not isinstance(query, str) or not query or len(query) > 8192 or not query.isascii()
                 or not isinstance(user_agent, str) or not user_agent or len(user_agent) > 2048

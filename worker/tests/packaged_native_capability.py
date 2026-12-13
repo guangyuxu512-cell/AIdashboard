@@ -86,7 +86,8 @@ def test_frozen_helper_executes_only_signed_skill_and_preserves_large_numbers(tm
             directory = root / 'packages' / sha
             directory.mkdir()
             (directory / 'capability.py').write_bytes(source)
-            packages.append({'skill_id': skill, 'version': '1.1.0', 'entrypoint': 'capability.py',
+            version = '2.0.0' if skill == 'douyin.merchant_products' else '1.1.0'
+            packages.append({'skill_id': skill, 'version': version, 'entrypoint': 'capability.py',
                              'host_api_version': 1, 'sha256': sha, 'size': len(content)})
         manifest = {'schema_version': 1, 'sequence': 2, 'packages': packages}
         raw = json.dumps(manifest, sort_keys=True, separators=(',', ':')).encode()
@@ -102,6 +103,11 @@ def test_frozen_helper_executes_only_signed_skill_and_preserves_large_numbers(tm
         terminal = json.loads(base64.b64decode(real['body_base64']))
         assert terminal['status'] == 'failed' and terminal['error_code'] in {
             'RPA_NOT_READY', 'RPA_HELPER_UNTRUSTED', 'RPA_SESSION_UNAVAILABLE'}
+        product = exchange({'id': 'product-run', 'action': 'run', 'task': {**task,
+            'skill_id': 'douyin.merchant_products',
+            'input': {'correlation_id': str(uuid4()), 'operation': 'relist', 'product_id': '1001'}}})
+        terminal = json.loads(base64.b64decode(product['body_base64']))
+        assert terminal['status'] == 'failed' and terminal['error_code'] == 'PRODUCT_ACTION_UNAVAILABLE'
         marketing = exchange({'id': 'marketing-run', 'action': 'run', 'task': {**task,
             'skill_id': 'douyin.marketing', 'input': {'correlation_id': str(uuid4()), 'operation': 'list'}}})
         terminal = json.loads(base64.b64decode(marketing['body_base64']))

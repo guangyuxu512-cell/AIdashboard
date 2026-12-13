@@ -254,7 +254,7 @@ class RpaLocalBridge:
         self.timeout = timeout
 
     @asynccontextmanager
-    async def _connection(self) -> AsyncIterator["_BridgeProcess"]:
+    async def _connection(self, *, product_action: bool = False) -> AsyncIterator["_BridgeProcess"]:
         # Recheck immediately before launch; the marker never chooses an exe.
         await asyncio.to_thread(verify_discovery, self.discovery, self.data_directory, self.trust)
         try:
@@ -262,14 +262,14 @@ class RpaLocalBridge:
             environment.pop("SHOP_FLEET_WORKER_TEST", None)
             environment.pop("SHOP_FLEET_WORKER_TEST_DELAY_MS", None)
             process = await asyncio.create_subprocess_exec(
-                self.discovery.helper_path, "--worker-session-stdio",
+                self.discovery.helper_path, "--worker-product-stdio" if product_action else "--worker-session-stdio",
                 stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.DEVNULL, limit=_MAX_LINE, env=environment,
                 creationflags=windows_no_window_creation_flags(),
             )
         except OSError:
             raise RpaBridgeError("RPA_NOT_READY") from None
-        bridge = _BridgeProcess(process, self.timeout)
+        bridge = _BridgeProcess(process, 90 if product_action else self.timeout)
         try:
             init = await bridge.call({"type": "init", "databasePath": self.discovery.database_path})
             if (
@@ -280,6 +280,11 @@ class RpaLocalBridge:
             yield bridge
         finally:
             await bridge.close()
+
+    async def merchant_product_action(self, command: dict) -> dict:
+        # 写操作走单独的一次性业务入口，不能使用读取失败后的自动重试。
+        async with self._connection(product_action=True) as controller:
+            return await controller.call(command)
 
     async def list_shops(self) -> LocalShopInventory:
         async with self._connection() as bridge:
@@ -434,6 +439,13 @@ class RpaAutoBridge:
 
     async def read_session(self, local_shop_id: str, platform_shop_id: str) -> LocalSession:
         return await self._read_only('read_session', local_shop_id, platform_shop_id)
+
+    async def merchant_product_action(self, command: dict) -> dict:
+        try:
+            bridge = await asyncio.to_thread(self._bridge)
+        except RpaBridgeError:
+            return {'not_submitted': 'PRODUCT_ACTION_UNAVAILABLE'}
+        return await bridge.merchant_product_action(command)
 
     async def _read_only(self, method: str, *args):
         for attempt in range(2):

@@ -1,27 +1,48 @@
-"""Read a single merchant product page with one Worker-local RPA session."""
+"""One merchant page or one explicitly requested workstation product operation."""
+from datetime import UTC, datetime
 from ipaddress import ip_address
 import math
 import re
 from typing import ClassVar, Literal
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-from pydantic import Field, ValidationError
+from pydantic import Field, ValidationError, model_validator
 
 from app.contracts import ExecutionResult, ExecutionStatus
 from app.skills.sdk import BusinessSkillInput, SkillExecutionError, SkillResult
 
 
 SKILL_ID = 'douyin.merchant_products'
+_STATES = {'relist': ('offline', 'on_sale'), 'delist': ('on_sale', 'offline'), 'delete': ('offline', 'deleted')}
+_PRODUCT = r'^[1-9][0-9]{0,31}$'
 
 
 class ProductPageInput(BusinessSkillInput):
     correlation_id: str = Field(pattern=r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')
-    sync_id: str = Field(pattern=r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')
-    operation: str = Field(default='list', pattern=r'^list$')
-    state: Literal['on_sale', 'offline', 'forbidden', 'draft']
-    page: int = Field(ge=0, le=100000, strict=True)
+    sync_id: str = Field(default_factory=str, pattern=r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')
+    operation: Literal['list', 'relist', 'delist', 'delete'] = 'list'
+    state: Literal['on_sale', 'offline', 'forbidden', 'draft'] = Field(default_factory=str)
+    page: int = Field(default_factory=int, ge=0, le=100000, strict=True)
     page_size: int = Field(default=20, ge=1, le=100, strict=True)
     include_raw: bool = Field(default=False, strict=True)
+    product_id: str = Field(default_factory=str, pattern=_PRODUCT, strict=True)
+    confirm_delete_id: str = Field(default_factory=str, pattern=_PRODUCT, strict=True)
+
+    @model_validator(mode='after')
+    def check_operation(self):
+        fields = self.model_fields_set
+        if self.operation == 'list':
+            if not {'sync_id', 'state', 'page'} <= fields or fields & {'product_id', 'confirm_delete_id'}:
+                raise ValueError('invalid product page')
+        else:
+            required = {'correlation_id', 'operation', 'product_id'}
+            if self.operation == 'delete':
+                required.add('confirm_delete_id')
+                if self.confirm_delete_id != self.product_id:
+                    raise ValueError('deletion not confirmed')
+            if fields != required:
+                raise ValueError('invalid single-product operation')
+        return self
 
 
 INPUT_SCHEMA = ProductPageInput.model_json_schema(mode='validation')
@@ -136,6 +157,37 @@ def _project(payload, params, secrets=()):
             'total': total, 'items': items}
 
 
+async def _change(host, task, shop, params):
+    if task.result_delivery != 'operations_direct' or task.direct_attempt != 1 or task.assets:
+        raise SkillExecutionError('SKILL_INPUT_INVALID', '商品操作仅限工作站首轮单商品任务')
+    if task.lease_until.tzinfo is None or task.lease_until <= datetime.now(UTC):
+        raise SkillExecutionError('PRODUCT_LEASE_EXPIRED', '商品操作已过期')
+    perform = getattr(host, 'merchant_product_action', None)
+    if not callable(perform):
+        raise SkillExecutionError('PRODUCT_ACTION_UNAVAILABLE', '当前工作站不支持商品操作')
+    # 只接收工作站实际回读的同店同商品结果，未找到商品不等于已删除。
+    before, after = _STATES[params.operation]
+    result = {'product_id': params.product_id, 'before': before, 'after': after}
+    try:
+        receipt = await perform(shop, params.operation, params.product_id, params.confirm_delete_id,
+                                params.correlation_id, task.lease_until)
+    except Exception:
+        receipt = None
+    if receipt == {'platform_shop_id': shop.platform_shop_id, **result}:
+        return SkillResult(summary='商品操作已核对', data=result)
+    if isinstance(receipt, dict) and set(receipt) == {'not_submitted'}:
+        for code, message in (
+            ('PRODUCT_ACTION_UNAVAILABLE', '工作站的商品管理入口不可用'),
+            ('PRODUCT_STATE_MISMATCH', '商品当前状态不符'),
+            ('PRODUCT_IDENTITY_MISMATCH', '店铺或商品身份不符'),
+            ('PRODUCT_READ_FAILED', '未能核对目标商品'),
+            ('PRODUCT_LEASE_EXPIRED', '商品操作已过期'),
+        ):
+            if receipt['not_submitted'] == code:
+                raise SkillExecutionError(code, message)
+    raise SkillExecutionError('PRODUCT_ACTION_UNKNOWN', '商品操作结果待核对，请勿重复提交')
+
+
 async def _run(host, task, params):
     if task.result_delivery not in {'operations', 'operations_direct'}:
         raise SkillExecutionError('OPERATIONS_DELIVERY_REQUIRED', '运营中心结果通道尚不可用')
@@ -144,6 +196,8 @@ async def _run(host, task, params):
     shop = task.local_shops[0]
     if shop.platform != 'douyin' or not shop.platform_shop_id:
         raise SkillExecutionError('SKILL_INPUT_INVALID', '本机店铺映射无效')
+    if params.operation != 'list':
+        return await _change(host, task, shop, params)
     try:
         session = await host.read_session(shop.local_shop_id, shop.platform_shop_id)
     except Exception as error:
@@ -187,8 +241,9 @@ async def execute(host, task):
         result = await _run(host, task, params)
         return ExecutionResult(status=ExecutionStatus.SUCCESS, result={
             'kind': SKILL_ID, 'operation': params.operation,
-            'platform_shop_id': task.local_shops[0].platform_shop_id, 'data': result.model_dump(mode='json')})
+            'platform_shop_id': task.local_shops[0].platform_shop_id,
+            'data': result.model_dump(mode='json') if params.operation == 'list' else result.data})
     except ValidationError:
-        return ExecutionResult(status=ExecutionStatus.FAILED, error_code='SKILL_INPUT_INVALID', error_message='商品读取参数无效')
+        return ExecutionResult(status=ExecutionStatus.FAILED, error_code='SKILL_INPUT_INVALID', error_message='商品参数无效')
     except SkillExecutionError as error:
         return ExecutionResult(status=ExecutionStatus.FAILED, error_code=error.code, error_message=error.message)

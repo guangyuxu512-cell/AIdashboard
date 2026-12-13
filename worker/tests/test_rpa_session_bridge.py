@@ -35,6 +35,30 @@ def fixture_installation(tmp_path: Path):
     return root, data_dir, trust, discovery
 
 
+def test_product_action_uses_trusted_one_shot_entry_and_never_retries_a_lost_receipt(tmp_path, monkeypatch):
+    _, data_dir, trust, info = fixture_installation(tmp_path)
+    original = asyncio.create_subprocess_exec
+    calls = []
+    program = """
+import json, sys
+assert json.loads(sys.stdin.readline())['type'] == 'init'
+print(json.dumps({'ok': True, 'result': {'contractVersion': 1, 'installationId': sys.argv[1]}}), flush=True)
+assert json.loads(sys.stdin.readline())['type'] == 'merchant_product_action'
+"""
+
+    async def spawn(path, mode, **kwargs):
+        assert str(path) == str(info.helper_path)
+        assert mode == '--worker-product-stdio'
+        calls.append(mode)
+        return await original(sys.executable, '-c', program, str(info.installation_id), **kwargs)
+
+    monkeypatch.setattr(asyncio, 'create_subprocess_exec', spawn)
+    bridge = RpaAutoBridge(data_dir, lambda: {trust.helper_tree_sha256})
+    with pytest.raises(RpaBridgeError, match='RPA_BRIDGE_COMMAND_(EXITED|EOF)'):
+        asyncio.run(bridge.merchant_product_action({'type':'merchant_product_action'}))
+    assert calls == ['--worker-product-stdio']
+
+
 def test_session_revision_changes_when_rpa_saves_a_new_snapshot(tmp_path):
     database = tmp_path / "shop-manager.db"
     with sqlite3.connect(database) as connection:
