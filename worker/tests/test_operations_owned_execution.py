@@ -109,3 +109,58 @@ def test_product_and_operations_claims_are_fair_and_keep_separate_limits(tmp_pat
         assert (await worker._claim_parallel(prechecks=1, selections=5)).result_delivery == 'product_direct'
         assert await worker._claim_parallel(prechecks=15, selections=5) is None
     asyncio.run(scenario())
+
+
+def test_claim_declares_merchant_products_v2_and_accepts_warehouse_task(tmp_path):
+    device, task_id = uuid4(), uuid4()
+    settings = WorkerSettings(server_url='https://central.test', device_id=device,
+        device_token='ccw_' + 'x' * 64, operations_direct_origin='https://ops.test/operations',
+        runtime_root=tmp_path)
+    seen = []
+
+    def operations(request):
+        seen.append(request)
+        assert request.headers['x-operations-capability'] == 'douyin.merchant_products'
+        assert request.headers['x-operations-capability-version'] == '2'
+        return httpx.Response(200, json={'task_id': str(task_id),
+            'skill_id': 'douyin.merchant_products',
+            'input': {'correlation_id': str(uuid4()), 'operation': 'online', 'product_id': '1001'},
+            'lease_until': (datetime.now(UTC) + timedelta(minutes=3)).isoformat(),
+            'local_shops': [{'local_shop_id': 'local', 'platform': 'douyin', 'platform_shop_id': '123'}],
+            'assets': [], 'result_delivery': 'operations_direct', 'direct_attempt': 1})
+
+    async def scenario():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(operations)) as o:
+            api = WorkerApiClient(settings, operations_direct_client=o)
+            task = await api.claim_operations_direct()
+            assert task is not None and task.input['operation'] == 'online'
+            await api.close()
+    asyncio.run(scenario())
+    assert len(seen) == 1
+
+
+def test_claim_falls_back_headerless_when_server_rejects_capability(tmp_path):
+    device, task_id = uuid4(), uuid4()
+    settings = WorkerSettings(server_url='https://central.test', device_id=device,
+        device_token='ccw_' + 'x' * 64, operations_direct_origin='https://ops.test/operations',
+        runtime_root=tmp_path)
+    seen = []
+
+    def operations(request):
+        seen.append(request.headers.get('x-operations-capability'))
+        if 'x-operations-capability' in request.headers:
+            return httpx.Response(422, json={'detail': '执行端能力无效'})
+        return httpx.Response(200, json={'task_id': str(task_id),
+            'skill_id': 'douyin.compass_selection', 'input': {'operation': 'categories'},
+            'lease_until': (datetime.now(UTC) + timedelta(minutes=3)).isoformat(),
+            'local_shops': [{'local_shop_id': 'local', 'platform': 'douyin', 'platform_shop_id': '123'}],
+            'assets': [], 'result_delivery': 'operations_direct', 'direct_attempt': 1})
+
+    async def scenario():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(operations)) as o:
+            api = WorkerApiClient(settings, operations_direct_client=o)
+            task = await api.claim_operations_direct()
+            assert task is not None and task.skill_id == 'douyin.compass_selection'
+            await api.close()
+    asyncio.run(scenario())
+    assert seen == ['douyin.merchant_products', None]

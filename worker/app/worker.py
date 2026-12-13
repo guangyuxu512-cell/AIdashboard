@@ -53,8 +53,12 @@ def _is_compass_selection(task: WorkerTask) -> bool:
 
 
 def _is_parallel_shop_task(task: WorkerTask) -> bool:
+    # Warehouse online polls the platform audit for up to 30 minutes; it must
+    # occupy a parallel shop slot (same-shop lock included), never the
+    # exclusive main loop.
     return (_is_compass_selection(task) or task.skill_id == _MERCHANT_KIND
-            and task.input.get('operation') == 'list' and len(task.local_shops) == 1)
+            and task.input.get('operation') in {'list', 'online', 'offline'}
+            and len(task.local_shops) == 1)
 
 
 def _health_task_scope(task: WorkerTask) -> tuple[str, bool] | None:
