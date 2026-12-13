@@ -187,9 +187,23 @@ class WorkerApiClient:
     async def claim_operations_direct(self) -> WorkerTask | None:
         if self.operations_direct_client is None or self._operations_direct_origin is None:
             return None
+        # Declaring merchant_products v2 makes warehouse online/offline tasks
+        # claimable; selection/store tasks stay claimable under the same
+        # headers, so one claim covers all three. Marketing stays
+        # workstation-only and is never claimed here.
+        headers = {**self._operations_headers(),
+                   'X-Operations-Capability': 'douyin.merchant_products',
+                   'X-Operations-Capability-Version': '2'}
         response = await self.operations_direct_client.post(
             self._operations_direct_origin + '/internal/worker/v1/direct/claim',
-            headers=self._operations_headers(), follow_redirects=False)
+            headers=headers, follow_redirects=False)
+        if response.status_code == 422:
+            # An older Operations server does not know this capability yet;
+            # fall back to the headerless claim so selection/store keep
+            # flowing (warehouse tasks simply stay pending there).
+            response = await self.operations_direct_client.post(
+                self._operations_direct_origin + '/internal/worker/v1/direct/claim',
+                headers=self._operations_headers(), follow_redirects=False)
         if response.status_code in (204, 404):
             return None
         self._raise_for_error(response)
@@ -197,7 +211,7 @@ class WorkerApiClient:
         valid_operation = ((task.skill_id == 'douyin.compass_selection'
                             and task.input.get('operation') in {'categories', 'rank', 'basic'})
                            or (task.skill_id == 'douyin.merchant_products'
-                               and task.input.get('operation') == 'list'))
+                               and task.input.get('operation') in {'list', 'online', 'offline'}))
         if (task.result_delivery != 'operations_direct' or task.direct_attempt is None
                 or len(task.local_shops) != 1 or task.local_shops[0].platform != 'douyin'
                 or not task.local_shops[0].platform_shop_id or not valid_operation):

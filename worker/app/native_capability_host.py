@@ -33,6 +33,19 @@ SKILLS = frozenset({'douyin.compass_selection', 'douyin.merchant_products', 'dou
 _REQUEST_ID = re.compile(r'^[A-Za-z0-9_-]{1,80}$')
 
 
+def _timeout_seconds(task) -> int:
+    # Marketing performs several verified reads around one write. Warehouse
+    # online polls the platform audit for up to 30 minutes, so online/offline
+    # need headroom beyond that; merchant list keeps the short read timeout.
+    if task.skill_id == 'douyin.marketing':
+        return 300
+    if (task.skill_id == 'douyin.merchant_products'
+            and isinstance(task.input, dict)
+            and task.input.get('operation') in ('online', 'offline')):
+        return 35 * 60
+    return 120
+
+
 class NativeCapabilityHost:
     def __init__(self, runtime: CapabilityRuntime, updater: CapabilityUpdater, client: WorkerApiClient,
                  bridge=None, health=None):
@@ -101,8 +114,8 @@ class NativeCapabilityHost:
                     return {'id': identifier, 'ok': False, 'error': 'CAPABILITY_HOST_BUSY'}
                 self.running += 1
                 try:
-                    # Marketing performs several verified reads around one write.
-                    result = await asyncio.wait_for(self.runtime.execute(task), timeout=300 if task.skill_id == 'douyin.marketing' else 120)
+                    result = await asyncio.wait_for(self.runtime.execute(task),
+                                                    timeout=_timeout_seconds(task))
                     body = result.model_dump_json().encode('utf-8')
                     if len(body) > MAX_RESULT_BYTES:
                         raise ValueError('result too large')

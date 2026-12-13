@@ -1,4 +1,5 @@
 # AGENTS.md
+## 底线.在完成功能的前提下，以精简并删除历史冗余代码为荣，以对且重复实现为耻
 
 2026-11-21 中控旧选品退役：`feat/retire-central-selection-v1` 使用唯一 active Slot `20261121_0058`，
 down revision `20261120_0057`。仅删除用户确认不再保留的中控旧选品数据与代码；保留通用 Worker、
