@@ -52,6 +52,11 @@ class CapabilityHost:
         from app.douyin_marketing_transport import exchange
         return await exchange(session, self._client, operation, data, transport=self._transport)
 
+    async def warehouse_request(self, session: LocalSession, operation: str, data: dict) -> tuple[int, object]:
+        """One fixed warehouse route (wh_list/wh_count/wh_can_online/wh_launch/wh_guide/wh_offline)."""
+        from app.douyin_warehouse_transport import exchange
+        return await exchange(session, self._client, operation, data, transport=self._transport)
+
     async def sign_compass_remote(self, query: str, user_agent: str) -> str:
         if (not isinstance(query, str) or not query or len(query) > 8192 or not query.isascii()
                 or not isinstance(user_agent, str) or not user_agent or len(user_agent) > 2048

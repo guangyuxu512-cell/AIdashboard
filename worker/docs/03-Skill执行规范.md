@@ -263,9 +263,9 @@ Backend Queue 中可以同时存在多个 PENDING Task；Queue 深度与 Worker 
 
 罗盘选品类目、榜单和基础信息使用并行领取，最多每设备 5 家店、每店 1 个，并可与商品预检共存。普通任务仍独占；较早的独占任务会阻止后续并行任务继续领取。同店不同选品任务间随机等待 30～60 秒，同次榜单翻页随机等待 3～6 秒。
 
-抖店商品管理 `douyin.merchant_products` 是只读分页能力，和选品共用上述店铺并行槽及同店互斥；同一次商品同步的翻页间隔使用 3～6 秒，不同店铺可并行。商品详情页结果直接可靠回传运营中心，中控只保留任务回执；本机会话不离开执行设备。
+抖店商品管理 `douyin.merchant_products` 是分页读取加单品上架/下架能力，和选品共用上述店铺并行槽及同店互斥；同一次商品同步的翻页间隔使用 3～6 秒，不同店铺可并行。商品详情页结果直接可靠回传运营中心，中控只保留任务回执；本机会话不离开执行设备。仓库写动作只走宿主固定路由白名单（`wh_list`/`wh_count`/`wh_can_online`/`wh_launch`/`wh_guide`/`wh_offline`），写前回读、预检、写后 list+aggs 双回读；删除留位未启用，明确拒绝且不发请求。
 
-商品管理技能 1.1.0 支持 `page_size` 最大 100，并以 `include_raw` 请求返回平台商品列表实际提供的业务字段；敏感认证字段和本机 Session 不离开设备。大整数转为字符串防止精度丢失。此技能的单次结果允许最多 9 MiB，其他技能继续使用 64 KiB 上限。运营中心仅对 Worker 0.5.21 和该技能均已更新的设备启用新契约；旧设备仍按 20 条分页。
+商品管理技能 2.0.0 在 1.1.0 分页契约（`page_size` 最大 100、`include_raw` 返回平台业务字段、敏感字段与本机 Session 不离开设备、大整数转字符串、单次结果上限 9 MiB）之上新增 `operation=online/offline` 单品仓库动作（输入 `product_id`，删除 `operation=delete` 返回未启用错误）；运营中心仅对 Worker 0.5.21 和该技能均已更新的设备启用新契约，旧设备仍按 20 条分页。仓库下发输入为 `{correlation_id, operation, product_id}`（无 `sync_id`，技能内缺省取 `correlation_id`；`list` 仍带 `sync_id`）；领取须带头 `X-Operations-Capability: douyin.merchant_products` + `X-Operations-Capability-Version: 2`。成功回执严格为 `{kind, operation, platform_shop_id, product_id, data:{product_id, outcome: applied|already, before_status, after_status}}`，不多带字段；已在目标状态（上架时售卖中、下架时已下架）报 `already` 且不发写请求。写前失败用运营中心白名单错误码（`SESSION_INVALID`/`SHOP_MISMATCH`/`SIGNER_UNAVAILABLE`/`PLATFORM_READ_FAILED`/`PRODUCT_NOT_FOUND`/`PRODUCT_INELIGIBLE`/`PREFLIGHT_REJECTED`/`VERIFICATION_REQUIRED`）释放商品，写后结果不明保留 `WAREHOUSE_*` 码锁定待人工核对。`online` 送审轮询上限 30 分钟，native host 对仓库动作给 35 分钟超时（`list` 保持 120 秒）。
 
 Yingdao Provider V1 的 execution capacity 固定为 1。RPAExecutor 使用 Provider 级 Semaphore，
 ShadowBot Adapter 保留自身互斥作为防御层。Skill 内部不得通过 sleep/poll 等待槽。正常情况下，

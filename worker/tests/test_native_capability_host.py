@@ -120,3 +120,17 @@ def test_local_health_checks_only_the_requested_matching_snapshot():
         mismatch = await host.handle({'id': 'stale', 'action': 'health', 'task': {**requested, 'revision': 'c' * 64}})
         assert not mismatch['ok']
     asyncio.run(run())
+
+
+def test_timeout_selection_gives_warehouse_writes_audit_headroom():
+    from app.contracts import WorkerTask
+    from app.native_capability_host import _timeout_seconds
+
+    def make(skill, operation):
+        return WorkerTask.model_validate({**task(skill), 'input': {'operation': operation}})
+
+    assert _timeout_seconds(make('douyin.merchant_products', 'online')) == 35 * 60
+    assert _timeout_seconds(make('douyin.merchant_products', 'offline')) == 35 * 60
+    assert _timeout_seconds(make('douyin.merchant_products', 'list')) == 120
+    assert _timeout_seconds(make('douyin.marketing', 'add')) == 300
+    assert _timeout_seconds(make('douyin.compass_selection', 'basic')) == 120
