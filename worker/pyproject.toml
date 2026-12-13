@@ -13,6 +13,7 @@ dependencies = [
     "Pillow>=11,<13",
     "pydantic-settings>=2.7,<3",
     "pystray>=0.19,<1",
+    "tzdata>=2025.1; sys_platform == 'win32'",
 ]
 
 [project.optional-dependencies]

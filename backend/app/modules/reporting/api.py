@@ -3,7 +3,7 @@ from datetime import UTC, date, datetime
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, Query, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import AwareDatetime, TypeAdapter
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy import select
@@ -19,7 +19,8 @@ from app.modules.reporting.database import get_reporting_session
 from app.modules.reporting.exceptions import ReportingCursorInvalid, ReportingForbidden, ReportingSnapshotNotFound, ReportingTokenInvalid
 from app.modules.reporting.models import ReportingSourceToken, ReportingSourceTokenAudit
 from app.modules.reporting.overview import (
-    OverviewListingProgressRead, OverviewRange, OverviewRead, read_listing_progress, read_overview,
+    ListingOutcome, OverviewListingProgressRead, OverviewListingResults, OverviewRange, OverviewRead,
+    read_listing_progress, read_listing_results, read_overview,
 )
 from app.modules.reporting.system_activity import SystemActivityRead, read_system_activity
 from app.modules.reporting.pagination import decode_cursor, encode_cursor
@@ -185,17 +186,30 @@ def get_daily_summary(response: Response,
         total=total, page=page, page_size=page_size)
 
 
-@router.get("/overview", tags=["reporting"], response_model=OverviewRead | OverviewListingProgressRead | SystemActivityRead)
+OverviewResponse = OverviewRead | OverviewListingProgressRead | OverviewListingResults | SystemActivityRead
+
+
+@router.get("/overview", tags=["reporting"], response_model=OverviewResponse)
 def get_overview(response: Response,
                  principal: Annotated[HumanPrincipal, Depends(get_reporting_principal)],
                  service: Annotated[ReportingService, Depends(get_service)],
                  period: OverviewRange = "today",
-                 view: Literal["full", "listing-progress", "system-activity"] = "full") -> OverviewRead | OverviewListingProgressRead | SystemActivityRead:
+                 view: Literal["full", "listing-progress", "listing-results", "system-activity"] = "full",
+                 start: AwareDatetime | None = None, end: AwareDatetime | None = None,
+                 result: ListingOutcome | None = None,
+                 shop_id: str | None = Query(default=None, alias="shopId", max_length=200),
+                 cursor: str | None = Query(default=None, max_length=2048),
+                 page_size: int = Query(default=20, alias="pageSize", ge=1, le=100)) -> OverviewResponse:
     if principal.api_token_id is not None:
         raise ReportingForbidden()
     response.headers["Cache-Control"] = "no-store"
     if view == "listing-progress":
         return read_listing_progress(service.session)
+    if view == "listing-results":
+        if start is None or end is None or start >= end:
+            raise HTTPException(status_code=422, detail="请指定有效的上架结果时间范围")
+        return read_listing_results(service.session, start, end, result=result, shop_id=shop_id,
+                                    cursor=cursor, page_size=page_size)
     if view == "system-activity":
         return read_system_activity(service.session)
     _consistent_snapshot_read(service.session)

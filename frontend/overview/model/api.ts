@@ -144,6 +144,7 @@ export async function readActors(signal?: AbortSignal): Promise<ActorReport[]> {
 }
 
 export interface DetailFilter {
+  result?: string
   source?: string
   groupId?: string
   shopId?: string
@@ -172,6 +173,16 @@ export async function readEventDetails(
   filter: DetailFilter,
   signal?: AbortSignal,
 ) {
+  if (filter.source === 'listing-tool') {
+    const { start, end, shopId, result, cursor } = filter
+    const { data } = await httpClient.get<{ items: ReportingEvent[]; nextCursor: string | null }>(
+      path + '/overview', {
+        params: { view: 'listing-results', start, end, shopId, result, cursor, pageSize: 20 },
+        signal,
+      },
+    )
+    return data
+  }
   const { data } = await httpClient.get<
     ReportPage<RawEvent> & { nextCursor: string | null }
   >(path + '/events', {
