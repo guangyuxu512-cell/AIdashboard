@@ -158,6 +158,97 @@ def test_listing_batch_progress_combines_windows_without_recounting_outcomes(sto
         assert next(shop for shop in updated.listing_shops if shop.id == "jst:10").progress.task_count == 1
 
 
+def test_listing_prefers_live_work_then_most_recent_batch_start_not_last_repair(store):
+    factory, token = store
+    with factory() as session:
+        def batch(task, shop, seq, minute, state, done, total):
+            event = progress_event(task, "jst:" + shop, "同名店", seq, status=state, completed=done,
+                total=total, at=f"2026-12-04T00:{minute:02}:00+08:00", lease=None)
+            ReportingService(session).ingest(EventCreate.model_validate(event), token)
+
+        batch("a", "10", 1, 1, "paused", 46, 50)
+        batch("b", "10", 1, 2, "completed", 50, 50)
+        batch("a", "10", 2, 3, "waiting", 46, 50)
+        day = datetime(2026, 12, 3, 16, 3, 30, tzinfo=UTC)
+        active, = read_overview(session, "today", now=day).listing_shops
+        assert active.progress.status == "waiting" and active.last_batch is None
+        batch("a", "10", 3, 4, "paused", 46, 50)
+        batch("c", "20", 1, 1, "paused", 20, 20)
+        batch("d", "20", 1, 2, "completed", 100, 100)
+        batch("e", "30", 1, 2, "paused", 20, 20)
+        batch("f", "40", 1, 2, "failed", 3, 10)
+        batch("9", "50", 1, 2, "paused", 4, 5)
+        latest = read_overview(session, "today", now=day + timedelta(minutes=2))
+        shops = {row.id: row for row in latest.listing_shops}
+        for shop, total in (("10", 50), ("20", 100)):
+            row = shops["jst:" + shop]
+            assert row.progress is None and row.last_batch.status == "completed"
+            assert row.last_batch.completed_count == row.last_batch.total_count == total
+        assert shops["jst:30"].progress.status == "paused"
+        assert shops["jst:40"].last_batch.status == "failed"
+        assert shops["jst:50"].progress.status == "paused"
+        assert sum(latest.listing.model_dump().values()) == 0
+
+
+def test_listing_details_rank_whole_period_before_filter_cursor_and_shop(store):
+    factory, token = store
+    with factory() as session:
+        def result(product, *, shop="10", library="a", minute=1, failed=True):
+            emit(session, token, "listing-tool", product=product, shopId="jst:" + shop,
+                 at=f"2026-12-04T00:{minute:02}:00+08:00", detail={"libraryBase": library},
+                 action="listing.warehouse_failed" if failed else "listing.warehouse_saved",
+                 status="failed" if failed else "completed")
+
+        for index in range(26):
+            result(str(index))
+        for index in range(24):
+            result(str(index), minute=2, failed=index != 0)
+        result("0", shop="20")
+        result("1", shop="20")
+        result("1", library="b")
+        emit(session, token, "listing-tool", eventType="work.status", action="listing.run", status="paused",
+             shopId="jst:10", taskId="pause", product="2", at="2026-12-04T00:03:00+08:00",
+             detail={"libraryBase": "a", "stateSequence": 1})
+        report = read_overview(session, "today", now=datetime(2026, 12, 3, 16, 4, tzinfo=UTC))
+        assert (report.listing.warehouse, report.listing.failed, report.listing.pending) == (1, 27, 1)
+        assert report.listing_products.failed == 26
+        assert report.listing_products.warehouse == report.listing_products.pending == 1
+
+    app = create_app()
+    app.dependency_overrides[get_reporting_session] = lambda: factory()
+    app.dependency_overrides[get_reporting_principal] = lambda: HumanPrincipal(user_id=uuid4(), display_name="test")
+    client = TestClient(app)
+    interval = {"start": "2026-12-04T00:00:00+08:00", "end": "2026-12-04T00:04:00+08:00"}
+    url = "/api/v1/reporting/overview"
+
+    def details(**filters):
+        query = {"view": "listing-results", **interval, **filters}
+        items = []
+        while True:
+            response = client.get(url, params=query)
+            assert response.status_code == 200 and response.headers["Cache-Control"] == "no-store"
+            page = response.json()
+            items.extend(page["items"])
+            if not page["nextCursor"]:
+                return items
+            assert len(items) < 30
+            query["cursor"] = page["nextCursor"]
+
+    failures = details(result="failed")
+    assert len(failures) == len({item["id"] for item in failures}) == 27
+    assert sum(item["productId"] == "1" for item in failures) == 3
+    assert all(item["productId"] not in ("0", "2") or item["shopId"] == "jst:20" for item in failures)
+    assert len(details(shopId="jst:10")) == 27
+    assert len(details(shopId="jst:20", result="failed")) == 2
+    assert details(result="pending")[0]["productId"] == "2"
+    assert details(result="warehouse")[0]["productId"] == "0"
+    raw = client.get("/api/v1/reporting/events", params={"start": "2026-12-03T16:00:00Z",
+                     "end": "2026-12-03T16:04:00Z", "source": "listing-tool",
+                     "eventType": "item.result", "status": "failed"})
+    assert raw.json()["total"] == 52
+    assert client.get(url, params={"view": "listing-results"}).status_code == 422
+
+
 def test_listing_uses_last_known_shop_name_after_nameless_progress_and_across_days(store):
     factory, token = store
     with factory() as session:
@@ -261,5 +352,6 @@ def test_overview_uses_human_reporting_auth_and_returns_no_store(store):
         assert live.headers["Cache-Control"] == "no-store"
         assert set(live.json()) == {"generatedAt", "shops"}
         card, = live.json()["shops"]
-        assert set(card) == {"id", "name", "progress"}
+        assert set(card) == {"id", "name", "progress", "lastBatch"}
+        assert card["lastBatch"] is None
         assert (card["id"], card["name"], card["progress"]["status"]) == ("jst:10", "水物语", "working")

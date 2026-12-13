@@ -4,10 +4,12 @@ from typing import Literal
 from zoneinfo import ZoneInfo
 
 from pydantic import ValidationError
-from sqlalchemy import and_, func, or_, select
-from sqlalchemy.orm import Session
+from sqlalchemy import and_, case, func, null, or_, select
+from sqlalchemy.orm import Session, aliased
 
+from app.modules.reporting.exceptions import ReportingCursorInvalid
 from app.modules.reporting.models import ReportingEvent, ReportingWorkCurrent
+from app.modules.reporting.pagination import decode_cursor, encode_cursor
 from app.modules.reporting.schemas import (
     LISTING_PROGRESS, LISTING_SOURCE, LISTING_TASK_PREFIX, Contract, ListingProgressDetail,
 )
@@ -35,7 +37,7 @@ LISTING_ACTIONS = {
 }
 BUSINESS_TIMEZONE = ZoneInfo("Asia/Shanghai")
 LISTING_WAIT_TTL = timedelta(seconds=60)
-LISTING_PROGRESS_ORDER = ("working", "waiting", "paused", "unknown")
+ListingOutcome = Literal["published", "warehouse", "draft", "pending", "failed"]
 
 
 class OverviewGroups(Contract):
@@ -64,10 +66,17 @@ class OverviewListingProgress(Contract):
     lease_until: datetime | None = None
 
 
+class OverviewLastBatch(Contract):
+    status: Literal["completed", "failed"]
+    completed_count: int
+    total_count: int
+
+
 class OverviewListingShopProgress(Contract):
     id: str
     name: str | None = None
     progress: OverviewListingProgress | None = None
+    last_batch: OverviewLastBatch | None = None
 
 
 class OverviewListingShop(OverviewListingShopProgress, OverviewListingCounts):
@@ -94,6 +103,11 @@ class OverviewEvent(Contract):
     reason_code: str | None
 
 
+class OverviewListingResults(Contract):
+    items: list[OverviewEvent]
+    next_cursor: str | None
+
+
 class OverviewRead(Contract):
     start_date: date
     end_date: date
@@ -101,6 +115,7 @@ class OverviewRead(Contract):
     operations: dict[str, int] | None
     library: dict[str, int] | None
     listing: OverviewListingCounts | None
+    listing_products: OverviewListingCounts | None
     listing_shops: list[OverviewListingShop]
     groups: list[OverviewGroups]
     recent: list[OverviewEvent]
@@ -139,9 +154,8 @@ def _product_counts(session: Session, start: datetime, end: datetime):
     return operations, library
 
 
-def _listing_counts(session: Session, start: datetime, end: datetime):
-    if not _received(session, LISTING):
-        return None, []
+def _listing_outcomes(start: datetime, end: datetime):
+    """Select one outcome per library product and shop before filtering or paging."""
     event, current = ReportingEvent, ReportingWorkCurrent
     action = event.payload["action"].as_string()
     shop = event.payload["shopId"].as_string()
@@ -149,7 +163,8 @@ def _listing_counts(session: Session, start: datetime, end: datetime):
     result_actions = tuple(key for key in LISTING_ACTIONS if key != "listing.run")
     # A retry replaces the outcome for the same library product and shop.
     # A pending attempt must still be the latest work state at read time.
-    ranked = select(action.label("action"), shop.label("shop"), func.row_number().over(
+    ranked = select(event.event_id, library.label("library"), event.subject_id, shop.label("shop"),
+                    case(LISTING_ACTIONS, value=action).label("outcome"), func.row_number().over(
         partition_by=(library, event.subject_id, shop),
         order_by=(event.occurred_at.desc(), event.accepted_at.desc(), event.event_id.desc()),
     ).label("rank")).where(
@@ -164,26 +179,63 @@ def _listing_counts(session: Session, start: datetime, end: datetime):
                  ).exists()),
         ),
     ).subquery()
-    rows = session.execute(select(ranked.c.shop, ranked.c.action, func.count()).where(
-        ranked.c.rank == 1,
-    ).group_by(ranked.c.shop, ranked.c.action).order_by(ranked.c.shop))
+    return select(ranked).where(ranked.c.rank == 1).cte("listing_outcomes")
+
+
+def read_listing_results(session: Session, start: datetime, end: datetime, *, result: ListingOutcome | None,
+                         shop_id: str | None, cursor: str | None, page_size: int) -> OverviewListingResults:
+    latest = _listing_outcomes(start.astimezone(UTC), end.astimezone(UTC))
+    event = ReportingEvent
+    query = select(event).join(latest, event.event_id == latest.c.event_id).where(event.source == LISTING)
+    if result is not None:
+        query = query.where(latest.c.outcome == result)
+    if shop_id is not None:
+        query = query.where(latest.c.shop == shop_id)
+    if cursor:
+        when, source, event_id = decode_cursor(cursor)
+        if source != LISTING:
+            raise ReportingCursorInvalid()
+        query = query.where(or_(event.occurred_at < when,
+                                and_(event.occurred_at == when, event.event_id < event_id)))
+    rows = session.scalars(query.order_by(event.occurred_at.desc(), event.event_id.desc()).limit(page_size + 1)).all()
+    return OverviewListingResults(items=[overview_event(row) for row in rows[:page_size]],
+                                  next_cursor=encode_cursor(rows[page_size - 1]) if len(rows) > page_size else None)
+
+
+def _listing_counts(session: Session, start: datetime, end: datetime):
+    if not _received(session, LISTING):
+        return None, None, []
+    latest = _listing_outcomes(start, end).c
+    per_shop = select(latest.shop, latest.outcome, func.count()).group_by(latest.shop, latest.outcome)
+    products = select(latest.library, latest.subject_id, latest.outcome).distinct().subquery()
+    per_product = select(null(), products.c.outcome, func.count()).group_by(products.c.outcome)
+    rows = session.execute(per_shop.union_all(per_product).order_by("shop"))
     total = OverviewListingCounts()
+    distinct_products = OverviewListingCounts()
     shops: dict[str, OverviewListingShop] = {}
-    for shop_id, result, count in rows:
+    for shop_id, key, count in rows:
+        if shop_id is None:
+            setattr(distinct_products, key, count)
+            continue
         card = shops.setdefault(shop_id, OverviewListingShop(id=shop_id))
-        key = LISTING_ACTIONS[result]
-        setattr(card, key, getattr(card, key) + count)
+        setattr(card, key, count)
         setattr(total, key, getattr(total, key) + count)
     for batch in read_listing_progress(session, now=end).shops:
         card = shops.setdefault(batch.id, OverviewListingShop(id=batch.id))
-        card.name, card.progress = batch.name, batch.progress
+        card.name, card.progress, card.last_batch = batch.name, batch.progress, batch.last_batch
     _attach_listing_names(session, end, shops)
-    return total, list(shops.values())
+    return total, distinct_products, list(shops.values())
 
 
 def read_listing_progress(session: Session, *, now: datetime | None = None) -> OverviewListingProgressRead:
     end = now or datetime.now(UTC)
     event, current = ReportingEvent, ReportingWorkCurrent
+    # A correction to an old task can be newer than the last completed batch.
+    # Use the indexed first observation of that task, including before the 24 h window.
+    first = aliased(ReportingEvent)
+    started = select(func.min(first.occurred_at)).where(
+        first.source == current.source, first.event_type == "work.status", first.task_id == current.task_id,
+    ).correlate(current).scalar_subquery()
     rows = session.execute(
         select(event.payload, event.status, current.occurred_at).select_from(current)
         .join(event, and_(current.source == event.source, current.event_id == event.event_id))
@@ -192,10 +244,10 @@ def read_listing_progress(session: Session, *, now: datetime | None = None) -> O
             current.task_id.startswith(LISTING_TASK_PREFIX),
             current.occurred_at >= end - timedelta(days=1), current.occurred_at <= end,
             event.subject_type == "listing_task", event.payload["action"].as_string() == LISTING_PROGRESS,
-        ).order_by(current.occurred_at.desc(), current.accepted_at.desc(), current.event_id.desc())
+        ).order_by(started.desc(), current.occurred_at.desc(), current.event_id.desc())
     )
     shops: dict[str, OverviewListingShopProgress] = {}
-    work: dict[str, dict[str, list[tuple[ListingProgressDetail, datetime | None]]]] = {}
+    active: dict[str, dict[str, list[tuple[ListingProgressDetail, datetime]]]] = {}
     for payload, status, occurred in rows:
         shop_id = payload.get("shopId")
         if not isinstance(shop_id, str) or not shop_id:
@@ -207,25 +259,33 @@ def read_listing_progress(session: Session, *, now: datetime | None = None) -> O
         shop = shops.setdefault(shop_id, OverviewListingShopProgress(id=shop_id))
         if shop.name is None and detail.shop_name:
             shop.name = detail.shop_name
-        if status not in {"working", "waiting", "paused"}:
-            continue
         deadline = detail.lease_until
         if status == "waiting":
             if occurred.tzinfo is None:
                 occurred = occurred.replace(tzinfo=UTC)
             deadline = occurred + LISTING_WAIT_TTL
-        if status in {"working", "waiting"} and (deadline is None or deadline <= end):
-            status, deadline = "unknown", None
-        work.setdefault(shop_id, {}).setdefault(status, []).append((detail, deadline))
+        if status in {"working", "waiting"} and deadline is not None and deadline > end:
+            active.setdefault(shop_id, {}).setdefault(status, []).append((detail, deadline))
+        elif shop.progress is None and shop.last_batch is None:
+            # Only the newest inactive batch represents an idle shop. Never infer
+            # completion from the counters or translate a stopped batch into sales.
+            counts = dict(completed_count=detail.completed_count, total_count=detail.total_count)
+            if status in {"completed", "failed"}:
+                shop.last_batch = OverviewLastBatch(status=status, **counts)
+            else:
+                shop.progress = OverviewListingProgress(
+                    status="paused" if status == "paused" else "unknown", task_count=1, **counts,
+                )
 
-    for shop_id, states in work.items():
-        status = next(key for key in LISTING_PROGRESS_ORDER if key in states)
+    for shop_id, states in active.items():
+        status = "working" if "working" in states else "waiting"
         selected = states[status]
+        shops[shop_id].last_batch = None
         shops[shop_id].progress = OverviewListingProgress(
             status=status,
             completed_count=sum(job.completed_count for job, _ in selected),
             total_count=sum(job.total_count for job, _ in selected), task_count=len(selected),
-            lease_until=max((deadline for _, deadline in selected if deadline is not None), default=None),
+            lease_until=max(deadline for _, deadline in selected),
         )
     return OverviewListingProgressRead(generated_at=end, shops=list(shops.values()))
 
@@ -315,8 +375,9 @@ def read_overview(session: Session, period: OverviewRange, *, now: datetime | No
     first_day = _start_date(today, period)
     start = datetime.combine(first_day, time.min, tzinfo=BUSINESS_TIMEZONE).astimezone(UTC)
     operations, library = _product_counts(session, start, end)
-    listing, shops = _listing_counts(session, start, end)
+    listing, products, shops = _listing_counts(session, start, end)
     return OverviewRead(
         start_date=first_day, end_date=today, generated_at=end, operations=operations, library=library,
-        listing=listing, listing_shops=shops, groups=_group_counts(session), recent=_recent_results(session, start, end),
+        listing=listing, listing_products=products, listing_shops=shops,
+        groups=_group_counts(session), recent=_recent_results(session, start, end),
     )

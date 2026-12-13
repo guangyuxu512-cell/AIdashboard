@@ -219,6 +219,7 @@ def test_listing_batch_concurrent_sequences_cannot_mix_shops(store):
         projection = read_overview(session, "today", now=datetime(2026, 12, 10, 2, 0, 30, tzinfo=UTC))
         shops = {shop.id: shop for shop in projection.listing_shops}
         assert shops["jst:100"].name == "模拟店铺" and shops["jst:100"].progress is None
+        assert shops["jst:100"].last_batch.status == "completed"
         assert shops["jst:300"].progress.completed_count == 2
         assert shops["jst:400"].progress.completed_count == 16
         assert "jst:200" not in shops and projection.listing.published == 0
@@ -249,6 +250,7 @@ def test_listing_shops_keep_five_outcomes_at_reporting_volume(store):
         report = read_overview(session, "today", now=now)
         shops = {shop.id: shop for shop in report.listing_shops}
         assert report.listing.model_dump() == {"published": 0, "warehouse": 50000, "draft": 0, "pending": 0, "failed": 0}
+        assert report.listing_products.warehouse == 25000 and report.listing_products.failed == 0
         assert (shops["jst:901"].name, shops["jst:901"].warehouse) == ("上海模拟店", 25000)
         assert (shops["jst:902"].name, shops["jst:902"].warehouse) == ("广东模拟店", 25000)
 

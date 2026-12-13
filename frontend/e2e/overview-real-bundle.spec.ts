@@ -17,7 +17,7 @@ const stamp = '2026-12-04T00:05:00+08:00'
 const overviewPath = '/api/v1/reporting/overview'
 type PreferenceStore = { version: number; preferences: Record<PreferenceArea, DisplayPreference> | null }
 const isOverviewSummary = (url: URL) =>
-  url.pathname === overviewPath && !['listing-progress', 'system-activity'].includes(url.searchParams.get('view') ?? '')
+  url.pathname === overviewPath && !['listing-progress', 'listing-results', 'system-activity'].includes(url.searchParams.get('view') ?? '')
 const operationsGroups = [
   { id: '1', name: '待采集', productCount: 2, snapshotId: 'ops-1' },
   { id: '2', name: '找货源', productCount: 9, snapshotId: 'ops-1' },
@@ -37,6 +37,7 @@ async function stubBuiltSite(
     reportCount?: number
     overview?: (report: OverviewReport) => OverviewReport
     listingProgress?: () => ListingProgressSnapshot
+    listingResults?: (params: URLSearchParams) => unknown
     systemActivity?: () => SystemActivitySnapshot
     actors?: () => ActorReport[]
     groupActors?: () => ActorReport[]
@@ -93,6 +94,9 @@ async function stubBuiltSite(
       })
     }
     if (path === overviewPath) {
+      if (url.searchParams.get('view') === 'listing-results') {
+        return json(options.listingResults?.(url.searchParams) ?? { items: [], nextCursor: null })
+      }
       if (url.searchParams.get('view') === 'system-activity') {
         return json(options.systemActivity?.() ?? { generatedAt: stamp, items: [] })
       }
@@ -1550,6 +1554,50 @@ test('listing uses real shop names and the shared active-first flow without doub
   const detail = page.locator('.n-drawer-content')
   await expect(detail).toContainText('上架 · 水物语')
   await expect(detail).toContainText('已上架 2 · 已入仓 3 · 草稿 4 · 待确认 5 · 失败 6')
+})
+
+test('listing cards distinguish warehouse from published, completed batches and final result details', async ({ page }) => {
+  const counts = { published: 0, warehouse: 560, failed: 105, pending: 0, draft: 0 }
+  const shop = { id: 'jst:11', name: '模拟甲店', ...counts, warehouse: 278, failed: 52 }
+  const lastBatch = { status: 'completed' as const, completedCount: 50, totalCount: 50 }
+  const seen: URLSearchParams[] = []
+  await stubBuiltSite(page, {
+    overview: (report) => ({
+      ...report,
+      listing: counts,
+      listingProducts: { ...counts, warehouse: 295, failed: 58 },
+      listingShops: [{ ...shop, lastBatch }],
+    }),
+    listingResults: (params) => {
+      seen.push(params)
+      return { items: [{
+        id: 'x', source: 'listing-tool', action: 'listing.warehouse_failed', status: 'failed',
+        acceptedAt: stamp, productId: 'item-a', shopId: shop.id,
+      }], nextCursor: null }
+    },
+  })
+  await page.goto('/')
+  const board = page.locator('[data-board=listing]')
+  const card = board.locator('.overview-track-card').filter({ hasText: shop.name })
+  await expect(card).toContainText('已结束')
+  await expect(card).toContainText('已入仓 278')
+  await expect(card).toContainText('50/50')
+  await expect(card).toHaveAttribute('data-active', 'false')
+  await expect(board.locator('[data-metric=warehouse] small')).toHaveText('295 款商品')
+  await expect(board.locator('[data-metric=failed] strong')).toHaveText('105')
+  await board.locator('[data-metric=failed]').click()
+  const drawer = page.locator('.n-drawer-content')
+  await expect(drawer).toContainText('105 条逐店结果 · 58 款商品')
+  await expect(drawer).toContainText('item-a')
+  expect(seen.at(-1)?.get('result')).toBe('failed')
+  expect(seen.at(-1)?.get('end')).toBe(stamp)
+  await page.keyboard.press('Escape')
+  await expect(drawer).toBeHidden()
+  await card.getByRole('button').click()
+  await expect(drawer).toContainText('最近批次已处理 50/50')
+  await expect(drawer).toContainText('item-a')
+  expect(seen.at(-1)?.get('shopId')).toBe(shop.id)
+  expect(seen.at(-1)?.has('result')).toBe(false)
 })
 
 test('the listing refreshes progress in the background faster than the business totals', async ({ page }) => {

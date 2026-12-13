@@ -281,11 +281,6 @@ const operationActions: Record<string, string> = {
   sourced: 'sourcing.ready',
   transferred: 'product.transferred',
 }
-const listingActions: Record<string, string> = {
-  published: 'listing.published',
-  warehouse: 'listing.warehouse_saved',
-  draft: 'listing.draft_saved',
-}
 
 function filter(extra: Partial<DetailFilter> = {}): DetailFilter | undefined {
   const data = overview.data.value
@@ -312,17 +307,16 @@ function metricDetails(board: Board, value: BoardMetric) {
     })
     return
   }
-  if (board.id === 'listing' && value.id === 'pending') {
-    showDetails({ title, note: note + '等待平台核实' })
+  if (board.id === 'listing') {
+    showDetails({
+      title,
+      note: note + ' · ' + value.detail,
+      filter: filter({ source: sources.listing, result: value.id }),
+    })
     return
   }
   if (board.id === 'afterSales') return
-  const action =
-    board.id === 'operations'
-      ? operationActions[value.id]
-      : board.id === 'listing'
-        ? listingActions[value.id]
-        : undefined
+  const action = board.id === 'operations' ? operationActions[value.id] : undefined
   const status = value.id === 'failed' ? 'failed' : 'completed'
   showDetails({
     title,
@@ -347,7 +341,7 @@ function cardDetails(board: Board, card: TrackCard) {
       (card.progress
         ? ' · 批次进度 ' + displayProgress(card.progress) + ' · ' +
           displayCount(card.progress.taskCount) + ' 个批次'
-        : '')
+        : card.lastBatch ? ' · 最近批次已处理 ' + displayProgress(card.lastBatch) : '')
     : card.detail
   showDetails({
     title,
