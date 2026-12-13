@@ -18,17 +18,10 @@ export interface ListingProgress {
   leaseUntil: string | null
 }
 
-export interface LastListingBatch {
-  status: 'completed' | 'failed'
-  completedCount: number
-  totalCount: number
-}
-
 export interface ListingShopProgress {
   id: string
   name?: string | null
   progress?: ListingProgress | null
-  lastBatch?: LastListingBatch | null
 }
 
 export type ListingShop = ListingShopProgress & ListingCounts
@@ -92,7 +85,6 @@ export interface OverviewReport {
   operations: Record<string, number> | null
   library: Record<string, number> | null
   listing: ListingCounts | null
-  listingProducts?: ListingCounts | null
   listingShops: ListingShop[]
   groups: GroupSnapshot[]
   recent: ReportingEvent[]
@@ -147,7 +139,6 @@ export interface TrackCard {
   productCount?: number
   metrics?: ListingCounts
   progress?: ListingProgress
-  lastBatch?: LastListingBatch
   activity?: { label: string; tone: MetricTone; active: boolean }
 }
 

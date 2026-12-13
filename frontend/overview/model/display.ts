@@ -4,7 +4,6 @@ import type {
   BoardId,
   BoardMetric,
   GroupRecord,
-  ListingCounts,
   ListingProgress,
   ListingProgressSnapshot,
   ListingShop,
@@ -97,7 +96,7 @@ export function displayCount(value: number | null): string {
   return value === null ? '—' : numbers.format(value)
 }
 
-export function displayProgress(progress: Pick<ListingProgress, 'completedCount' | 'totalCount'>): string {
+export function displayProgress(progress: ListingProgress): string {
   return displayCount(progress.completedCount) + '/' + displayCount(progress.totalCount)
 }
 
@@ -153,18 +152,16 @@ export function activeFirst<T>(items: readonly T[], isActive: (item: T) => boole
 
 function listingCard(shop: ListingShop, now: number): TrackCard {
   const progress = shop.progress ?? undefined
-  const lastBatch = shop.lastBatch ?? undefined
   const expires = Date.parse(progress?.leaseUntil ?? '')
+  const total = shop.published + shop.warehouse + shop.draft + shop.pending + shop.failed
   return {
     id: shop.id,
     label: shop.name?.trim() || '店铺名称待同步',
-    detail: '',
+    detail: '今日处理 ' + displayCount(total),
     metrics: shop,
-    progress,
-    lastBatch,
-    activity: progress ? workActivity(progress.status, expires > now, expires <= now)
-      : lastBatch?.status === 'failed' ? { label: '批次失败', tone: 'error', active: false }
-      : lastBatch ? { label: '已结束', tone: 'neutral', active: false } : undefined,
+    progress: expires > now && (progress?.status === 'working' || progress?.status === 'waiting')
+      ? progress : undefined,
+    activity: progress ? workActivity(progress.status, expires > now, expires <= now) : undefined,
   }
 }
 
@@ -194,15 +191,13 @@ function listingShops(report: OverviewReport | undefined, current?: ListingProgr
   const merged = resultShops.map((shop) => {
     const latest = latestByShop.get(shop.id)
     latestByShop.delete(shop.id)
-    return { ...shop, name: latest?.name || shop.name, progress: latest?.progress ?? null,
-      lastBatch: latest?.lastBatch ?? null }
+    return { ...shop, name: latest?.name || shop.name, progress: latest?.progress ?? null }
   })
   for (const latest of latestByShop.values()) {
     merged.push({
       id: latest.id,
       name: latest.name,
       progress: latest.progress ?? null,
-      lastBatch: latest.lastBatch ?? null,
       published: 0, warehouse: 0, draft: 0, pending: 0, failed: 0,
     })
   }
@@ -223,11 +218,6 @@ export function createBoards(
   const librarySnapshot =
     libraryGroups?.snapshot ??
     report?.groups.find((item) => item.source === 'product-library')
-  const listingMetric = (key: keyof ListingCounts, label: string, detail: string, tone?: MetricTone) => {
-    const products = report?.listingProducts?.[key]
-    return metric(key, label, report?.listing?.[key],
-      products == null ? detail : displayCount(products) + ' 款商品', tone)
-  }
   return [
     {
       id: 'operations',
@@ -338,19 +328,43 @@ export function createBoards(
     {
       id: 'listing',
       label: boardNames.listing,
-      subtitle: '按店计数，同款跨店分别计入',
+      subtitle: '逐店结果与平台在售确认',
       status: report?.listing ? '已收到回传' : '待回传',
       statusTone: report?.listing ? 'success' : 'neutral',
       metrics: [
-        listingMetric('published', '平台已上架', '确认在售', 'success'),
-        listingMetric('warehouse', '已入仓', '仓库回执', 'info'),
-        listingMetric('pending', '待确认', '等待平台证据', 'warning'),
-        listingMetric('failed', '失败', '明确失败结果', 'error'),
-        listingMetric('draft', '已存草稿', '草稿回执'),
+        metric(
+          'published',
+          '平台已上架',
+          report?.listing?.published,
+          '确认在售',
+          'success',
+        ),
+        metric(
+          'warehouse',
+          '已入仓',
+          report?.listing?.warehouse,
+          '仓库回执',
+          'info',
+        ),
+        metric(
+          'pending',
+          '待确认',
+          report?.listing?.pending,
+          '等待平台证据',
+          'warning',
+        ),
+        metric(
+          'failed',
+          '失败',
+          report?.listing?.failed,
+          '明确失败结果',
+          'error',
+        ),
+        metric('draft', '已存草稿', report?.listing?.draft, '草稿回执'),
       ],
       trackLabel: '店铺上架结果',
       trackCards: listingShops(report, listingProgress).map((shop) => listingCard(shop, now)),
-      empty: report?.listing ? '本期暂无逐店结果' : '店铺结果待回传',
+      empty: report?.listing ? '今日暂无逐店结果' : '店铺结果待回传',
     },
   ]
 }

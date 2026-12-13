@@ -286,7 +286,8 @@ function filter(extra: Partial<DetailFilter> = {}): DetailFilter | undefined {
   const data = overview.data.value
   if (!data) return undefined
   return {
-    start: data.startDate + 'T00:00:00+08:00',
+    start: (extra.source === sources.listing && extra.shopId ? data.endDate : data.startDate) +
+      'T00:00:00+08:00',
     end: data.generatedAt,
     ...extra,
   }
@@ -310,7 +311,7 @@ function metricDetails(board: Board, value: BoardMetric) {
   if (board.id === 'listing') {
     showDetails({
       title,
-      note: note + ' · ' + value.detail,
+      note,
       filter: filter({ source: sources.listing, result: value.id }),
     })
     return
@@ -328,7 +329,7 @@ function cardDetails(board: Board, card: TrackCard) {
   if (board.id === 'afterSales') return
   const title = board.label + ' · ' + card.label
   const note = card.metrics
-    ? '已上架 ' +
+    ? card.detail + ' · 已上架 ' +
       card.metrics.published +
       ' · 已入仓 ' +
       card.metrics.warehouse +
@@ -339,9 +340,9 @@ function cardDetails(board: Board, card: TrackCard) {
       ' · 失败 ' +
       card.metrics.failed +
       (card.progress
-        ? ' · 批次进度 ' + displayProgress(card.progress) + ' · ' +
+        ? ' · 当前进度 ' + displayProgress(card.progress) + ' · ' +
           displayCount(card.progress.taskCount) + ' 个批次'
-        : card.lastBatch ? ' · 最近批次已处理 ' + displayProgress(card.lastBatch) : '')
+        : '')
     : card.detail
   showDetails({
     title,

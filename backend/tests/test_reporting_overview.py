@@ -171,7 +171,7 @@ def test_listing_prefers_live_work_then_most_recent_batch_start_not_last_repair(
         batch("a", "10", 2, 3, "waiting", 46, 50)
         day = datetime(2026, 12, 3, 16, 3, 30, tzinfo=UTC)
         active, = read_overview(session, "today", now=day).listing_shops
-        assert active.progress.status == "waiting" and active.last_batch is None
+        assert active.progress.status == "waiting"
         batch("a", "10", 3, 4, "paused", 46, 50)
         batch("c", "20", 1, 1, "paused", 20, 20)
         batch("d", "20", 1, 2, "completed", 100, 100)
@@ -180,14 +180,40 @@ def test_listing_prefers_live_work_then_most_recent_batch_start_not_last_repair(
         batch("9", "50", 1, 2, "paused", 4, 5)
         latest = read_overview(session, "today", now=day + timedelta(minutes=2))
         shops = {row.id: row for row in latest.listing_shops}
-        for shop, total in (("10", 50), ("20", 100)):
-            row = shops["jst:" + shop]
-            assert row.progress is None and row.last_batch.status == "completed"
-            assert row.last_batch.completed_count == row.last_batch.total_count == total
+        assert shops["jst:10"].progress is None
+        assert shops["jst:20"].progress is None
         assert shops["jst:30"].progress.status == "paused"
-        assert shops["jst:40"].last_batch.status == "failed"
+        assert shops["jst:40"].progress is None
         assert shops["jst:50"].progress.status == "paused"
         assert sum(latest.listing.model_dump().values()) == 0
+
+
+def test_listing_shop_cards_always_use_beijing_today_while_metrics_follow_period(store):
+    factory, token = store
+    with factory() as session:
+        def result(product, shop, at, action):
+            emit(session, token, "listing-tool", product=product, shopId="jst:" + shop,
+                 action="listing." + action, at=at, detail={"libraryBase": "a"},
+                 status="failed" if action.endswith("_failed") else "completed")
+
+        yesterday = "2026-12-03T23:59:59+08:00"
+        midnight = "2026-12-04T00:00:00+08:00"
+        result("old", "10", yesterday, "warehouse_saved")
+        result("other", "30", yesterday, "published")
+        result("retry", "10", yesterday, "publish_failed")
+        result("retry", "10", midnight, "warehouse_failed")
+        result("retry", "10", "2026-12-04T00:01:00+08:00", "warehouse_saved")
+        result("retry", "20", midnight, "warehouse_failed")
+        result("direct", "10", midnight, "published")
+        result("future", "10", "2026-12-04T00:05:00+08:00", "published")
+        end = datetime(2026, 12, 3, 16, 5, tzinfo=UTC)
+        for period in ("today", "week", "month"):
+            report = read_overview(session, period, now=end)
+            count = 1 if period == "today" else 2
+            assert (report.listing.warehouse, report.listing.published, report.listing.failed) == (count, count, 1)
+            assert [(row.id, row.warehouse, row.published, row.failed) for row in report.listing_shops] == [
+                ("jst:10", 1, 1, 0), ("jst:20", 0, 0, 1),
+            ]
 
 
 def test_listing_details_rank_whole_period_before_filter_cursor_and_shop(store):
@@ -211,8 +237,9 @@ def test_listing_details_rank_whole_period_before_filter_cursor_and_shop(store):
              detail={"libraryBase": "a", "stateSequence": 1})
         report = read_overview(session, "today", now=datetime(2026, 12, 3, 16, 4, tzinfo=UTC))
         assert (report.listing.warehouse, report.listing.failed, report.listing.pending) == (1, 27, 1)
-        assert report.listing_products.failed == 26
-        assert report.listing_products.warehouse == report.listing_products.pending == 1
+        assert [(row.id, row.warehouse, row.pending, row.failed) for row in report.listing_shops] == [
+            ("jst:10", 1, 1, 25), ("jst:20", 0, 0, 2),
+        ]
 
     app = create_app()
     app.dependency_overrides[get_reporting_session] = lambda: factory()
@@ -352,6 +379,5 @@ def test_overview_uses_human_reporting_auth_and_returns_no_store(store):
         assert live.headers["Cache-Control"] == "no-store"
         assert set(live.json()) == {"generatedAt", "shops"}
         card, = live.json()["shops"]
-        assert set(card) == {"id", "name", "progress", "lastBatch"}
-        assert card["lastBatch"] is None
+        assert set(card) == {"id", "name", "progress"}
         assert (card["id"], card["name"], card["progress"]["status"]) == ("jst:10", "水物语", "working")

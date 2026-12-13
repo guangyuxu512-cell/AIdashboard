@@ -24,7 +24,7 @@ const emit = defineEmits<{ detail: [card: TrackCard] }>()
       :title="card.label"
       @click="emit('detail', card)"
     >
-      <span class="overview-card-copy">
+      <span class="overview-card-copy" :class="{ 'overview-card-copy--shop': card.metrics }">
         <span class="overview-card-copy__heading">
           <NIcon
             v-if="pinned"
@@ -43,24 +43,22 @@ const emit = defineEmits<{ detail: [card: TrackCard] }>()
             {{ card.activity.label }}
           </NTag>
         </span>
+        <span v-if="card.metrics" class="overview-card-copy__metrics overview-card-copy__today">
+          <span>{{ card.detail }}</span>
+          <span v-if="card.progress">当前 <b>{{ displayProgress(card.progress) }}</b></span>
+        </span>
         <span class="overview-card-copy__metrics">
           <template v-if="card.productCount !== undefined">
             当前商品 <b>{{ displayCount(card.productCount) }}</b>
           </template>
           <template v-else-if="card.metrics">
-            <span v-if="!card.metrics.published && card.metrics.warehouse">
-              已入仓 <b>{{ displayCount(card.metrics.warehouse) }}</b>
-            </span>
-            <span v-else>已上架 <b>{{ displayCount(card.metrics.published) }}</b></span>
-            <span v-if="card.progress">
-              进度 <b>{{ displayProgress(card.progress) }}</b>
-            </span>
-            <span v-else-if="card.lastBatch">
-              最近 <b>{{ displayProgress(card.lastBatch) }}</b>
-            </span>
-            <span v-else>
-              待确认 <b>{{ displayCount(card.metrics.pending) }}</b>
-            </span>
+            <span v-if="card.metrics.published">上架 <b>{{ displayCount(card.metrics.published) }}</b></span>
+            <span v-if="card.metrics.warehouse">入仓 <b>{{ displayCount(card.metrics.warehouse) }}</b></span>
+            <template v-if="!card.metrics.published && !card.metrics.warehouse">
+              <span v-if="card.metrics.draft">草稿 <b>{{ displayCount(card.metrics.draft) }}</b></span>
+              <span v-if="card.metrics.pending">待确认 <b>{{ displayCount(card.metrics.pending) }}</b></span>
+            </template>
+            <span>失败 <b>{{ displayCount(card.metrics.failed) }}</b></span>
           </template>
           <template v-else>{{ card.detail }}</template>
         </span>

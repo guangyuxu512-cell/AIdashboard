@@ -594,6 +594,27 @@
   color: var(--text-primary);
 }
 
+.overview-card-copy--shop {
+  grid-template-rows: auto 1fr auto;
+}
+
+.overview-card-copy--shop .overview-card-copy__metrics {
+  justify-content: space-between;
+  padding-top: 3px;
+  line-height: 1.25;
+}
+
+.overview-card-copy--shop .overview-card-copy__today {
+  border: none;
+  padding-top: 0;
+  align-self: center;
+  color: var(--text-primary);
+}
+
+.overview-card-copy--shop .overview-card-copy__metrics > span:last-child {
+  margin-inline-start: 0;
+}
+
 .overview-track-card--empty {
   display: flex;
   align-items: center;
