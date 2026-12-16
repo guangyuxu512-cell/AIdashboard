@@ -1,4 +1,4 @@
-"""Manage products in existing discount, newcomer-gift and single-discount activities."""
+"""Manage discount, newcomer-gift and single-discount activities and their products."""
 import math
 import re
 import time
@@ -61,7 +61,11 @@ class MarketingInput(BusinessSkillInput):
     gift_products: list[GiftProduct] = Field(default_factory=list, max_length=50)
     discount_products: list[DiscountProduct] = Field(default_factory=list, max_length=50)
     title: str | None = Field(default=None, min_length=1, max_length=25)
-    duration_days: int = Field(default=365, ge=1, le=365, strict=True)
+    # Default depends on the promotion: single-discount 365 days, newcomer
+    # gift 90 days (platform cap 180). Resolved in operation_fields.
+    duration_days: int | None = Field(default=None, ge=1, le=365, strict=True)
+    # Newcomer-gift create only: platform renew_switch_on, default off.
+    renew_switch_on: bool = Field(default=False, strict=True)
 
     @field_validator('product_ids')
     @classmethod
@@ -74,11 +78,13 @@ class MarketingInput(BusinessSkillInput):
     def operation_fields(self):
         if self.promotion_type == 'single_discount':
             self._single_discount_fields()
+        elif self.operation == 'create' and self.promotion_type == 'newcomer_gift':
+            self._gift_create_fields()
         elif self.operation in ('create', 'remove'):
             raise ValueError('operation requires single discount')
         elif self.operation == 'list':
             if (self.discount_tenths is not None or self.product_ids or self.gift_products or self.discount_products
-                    or self.title is not None or self.duration_days != 365
+                    or self.title is not None or self.duration_days is not None or self.renew_switch_on
                     or (self.promotion_type == 'full_discount' and self.activity_id is not None)):
                 raise ValueError('unexpected list parameters')
         elif self.promotion_type == 'full_discount':
@@ -88,15 +94,28 @@ class MarketingInput(BusinessSkillInput):
               or len({item.product_id for item in self.gift_products}) != len(self.gift_products)):
             raise ValueError('invalid newcomer gift parameters')
         if self.promotion_type != 'single_discount' and self.operation == 'add' and (
-                self.discount_products or self.title is not None or self.duration_days != 365):
+                self.discount_products or self.title is not None or self.duration_days is not None
+                or self.renew_switch_on):
             raise ValueError('unexpected single-discount parameters')
         return self
 
+    def _gift_create_fields(self):
+        if (self.activity_id is not None or self.discount_tenths is not None or self.product_ids
+                or self.discount_products or not self.gift_products or self.title is None
+                or len({item.product_id for item in self.gift_products}) != len(self.gift_products)):
+            raise ValueError('missing gift create parameters')
+        if self.page != 1 or self.page_size != 20:
+            raise ValueError('write operations do not accept paging')
+        if self.duration_days is None:
+            self.duration_days = 90
+        elif self.duration_days > 180:
+            raise ValueError('gift duration exceeds 180 days')
+
     def _single_discount_fields(self):
-        if self.discount_tenths is not None or self.gift_products:
+        if self.discount_tenths is not None or self.gift_products or self.renew_switch_on:
             raise ValueError('unexpected discount parameters')
         if self.operation == 'list':
-            if self.discount_products or self.product_ids or self.title is not None or self.duration_days != 365:
+            if self.discount_products or self.product_ids or self.title is not None or self.duration_days is not None:
                 raise ValueError('unexpected list parameters')
             return
         if self.page != 1 or self.page_size != 20:
@@ -104,12 +123,14 @@ class MarketingInput(BusinessSkillInput):
         if self.operation == 'create':
             if self.activity_id is not None or not self.discount_products or self.product_ids or self.title is None:
                 raise ValueError('missing create parameters')
+            if self.duration_days is None:
+                self.duration_days = 365
         elif self.operation == 'add':
             if self.activity_id is None or not self.discount_products or self.product_ids or self.title is not None \
-                    or self.duration_days != 365:
+                    or self.duration_days is not None:
                 raise ValueError('missing add parameters')
         elif self.activity_id is None or not self.product_ids or self.discount_products \
-                or self.title is not None or self.duration_days != 365:
+                or self.title is not None or self.duration_days is not None:
             raise ValueError('missing remove parameters')
         if len({item.product_id for item in self.discount_products}) != len(self.discount_products):
             raise ValueError('duplicate products')
@@ -119,8 +140,8 @@ INPUT_SCHEMA = MarketingInput.model_json_schema(mode='validation')
 _PROJECTED = ('product_id', 'name', 'img', 'stock_num', 'max_price', 'min_price', 'channel_id', 'channel_type')
 _STABLE = ('activity_id', 'activity_type', 'activity_name', 'start_time', 'end_time', 'discount_type',
            'enable_use_coupon', 'discounts')
-_SD_WRITES = {'sd_create', 'sd_update'}
-_SD_PREFLIGHT = {'sd_check', 'sd_validate', 'sd_price_check'}
+_SD_WRITES = {'sd_create', 'sd_update', 'gift_create'}
+_SD_PREFLIGHT = {'sd_check', 'sd_validate', 'sd_price_check', 'gift_validate'}
 # Platform refusals that prove the write was not committed (begin time locked,
 # empty goods list). Any other write failure stays result-unknown.
 _SD_DETERMINISTIC_REFUSALS = {'520200021', '520100001'}
@@ -475,6 +496,132 @@ async def _gift_add(host, session, params):
             'product_amounts': [item.model_dump() for item in params.gift_products],
             'added_product_ids': added, 'updated_product_ids': changed, 'already_product_ids': already,
             'before_count': len(existing), 'after_count': len(final_rows), 'preserved_originals': True}
+
+
+async def _gift_template_id(host, session):
+    data = await _request(host, session, 'gift_template', {})
+    infos = data.get('activity_infos') if isinstance(data, dict) else None
+    if not isinstance(infos, list):
+        _fail('PLATFORM_READ_FAILED')
+    # The template activity (type 4, 店铺全资礼金) is what create/check carry
+    # as activity_id; never guess it when the platform does not return one.
+    templates = [row for row in infos if isinstance(row, dict) and _number(row.get('type')) == 4]
+    if len(templates) != 1:
+        _fail('GIFT_TEMPLATE_UNAVAILABLE', f'新人礼金模板活动不可用（返回 {len(infos)} 条）')
+    try:
+        return _id(templates[0].get('activity_id'))
+    except ValueError:
+        _fail('GIFT_TEMPLATE_UNAVAILABLE', '新人礼金模板活动编号无效')
+
+
+async def _gift_available(host, session, product_ids, begin, end):
+    data = await _request(host, session, 'gift_available',
+                          {'product_ids': product_ids, 'start_time': begin, 'end_time': end})
+    if not isinstance(data, list):
+        _fail('PLATFORM_READ_FAILED')
+    found = {}
+    for row in data:
+        if not isinstance(row, dict):
+            continue
+        try:
+            product_id = _id(row.get('product_id'))
+        except ValueError:
+            continue
+        if product_id in product_ids and product_id not in found:
+            found[product_id] = row
+    for product_id in product_ids:
+        row = found.get(product_id)
+        if row is None:
+            _fail('PRODUCT_INELIGIBLE', '商品不在可添加范围')
+        reject_msg = row.get('reject_msg') if isinstance(row.get('reject_msg'), str) else ''
+        if row.get('allow') not in (True, 1, '1') or reject_msg \
+                or _number(row.get('reject_type')) not in (None, 0) \
+                or row.get('is_not_for_sale') in (True, 1, '1'):
+            _fail('PRODUCT_INELIGIBLE', '商品不能加入新人礼金活动' + (f'：{reject_msg[:60]}' if reject_msg else ''))
+        if not isinstance(row.get('name'), str) or not row['name'] \
+                or not isinstance(row.get('img'), str) or not row['img']:
+            _fail('PLATFORM_READ_FAILED', '平台未返回商品名称或图片')
+    return found
+
+
+async def _gift_validate(host, session, params, begin, end):
+    """Run the captured pre-submit validations in page order: 2, 3, then 1."""
+    products = [{'product_id': item.product_id, 'credit_fen': item.amount_yuan * 100}
+                for item in params.gift_products]
+    for validate_type in (2, 3, 1):
+        data = await _request(host, session, 'gift_validate',
+                              {'validate_type': validate_type, 'start_time': begin,
+                               'end_time': end, 'gift_products': products})
+        if not isinstance(data, dict):
+            _fail('PLATFORM_READ_FAILED')
+        info = data.get('activity_check_info')
+        if info is not None and not (isinstance(info, dict) and info.get('check_pass') is True):
+            reason = info.get('reject_reason') if isinstance(info, dict) else None
+            _fail('PREFLIGHT_REJECTED',
+                  f'平台校验未通过（validate_type={validate_type}）：{str(reason or info)[:160]}')
+        checks = data.get('product_check_infos')
+        if checks:
+            if not isinstance(checks, dict):
+                _fail('PLATFORM_READ_FAILED')
+            for product_id, check in checks.items():
+                if isinstance(check, dict) and check.get('check_pass') is True:
+                    continue
+                reason = check.get('reject_reason') if isinstance(check, dict) else None
+                code = check.get('reject_reason_code') if isinstance(check, dict) else None
+                _fail('PREFLIGHT_REJECTED',
+                      f'平台校验未通过（validate_type={validate_type}，商品 {product_id}'
+                      + (f'，{code}' if code else '') + f'）：{str(reason or check)[:160]}')
+
+
+async def _gift_create(host, session, params):
+    begin = int(time.time())
+    end = begin + params.duration_days * 86400
+    template_id = await _gift_template_id(host, session)
+    wanted = [item.product_id for item in params.gift_products]
+    available = await _gift_available(host, session, wanted, begin, end)
+    deductions = [{'name': available[item.product_id]['name'], 'img': available[item.product_id]['img'],
+                   'product_id': item.product_id, 'shop_deduction_credit': item.amount_yuan * 100}
+                  for item in params.gift_products]
+    common = {'activity_id': template_id, 'product_deductions': deductions,
+              'apply_name': params.title, 'activity_start_time': begin, 'activity_end_time': end,
+              'deduction_discount_type': 0, 'create_source': 'marketing_tool_page_create',
+              'participate_type': 1}
+    await _gift_validate(host, session, params, begin, end)
+    checked = await _request(host, session, 'gift_check', common)
+    if not isinstance(checked, dict):
+        _fail('PLATFORM_READ_FAILED')
+    blocked = {key: checked.get(key) for key in _SD_CHECK_KEYS if checked.get(key) is not None}
+    if blocked:
+        _fail('PREFLIGHT_REJECTED', f'平台提示新人礼金需要人工核对：{str(blocked)[:160]}')
+    # Submit exactly once: a transport failure may follow a platform commit,
+    # so _request maps it to MARKETING_RESULT_UNKNOWN and nothing retries.
+    created = await _request(host, session, 'gift_create',
+                             {**common, 'full_shop_black_products': [],
+                              'renew_switch_on': params.renew_switch_on})
+    try:
+        apply_id = _id(created.get('apply_id') if isinstance(created, dict) else None)
+    except ValueError:
+        _fail('MARKETING_RESULT_UNKNOWN', '新人礼金创建后需要人工核对')
+    try:
+        record, detail = await _gift_detail(host, session, apply_id)
+        rule = detail['basic_rule']
+        final = {_id(row['product_id']): _number(row['allowance_info']['coupon_value'])
+                 for row in detail['apply_products']}
+        desired = {item.product_id: item.amount_yuan * 100 for item in params.gift_products}
+        if (_number(record.get('status')) != 3 or record.get('apply_name') != params.title
+                or _number(record.get('product_num')) != len(wanted)
+                or _number(rule.get('activity_start_time')) != begin
+                or _number(rule.get('activity_end_time')) != end
+                or _number(rule.get('deduction_discount_type')) != 0
+                or rule.get('renew_switch_on') is not params.renew_switch_on
+                or final != desired):
+            _fail('MARKETING_RESULT_UNKNOWN', '新人礼金创建后需要人工核对')
+    except SkillExecutionError:
+        _fail('MARKETING_RESULT_UNKNOWN', '新人礼金创建后需要人工核对')
+    return {'activity_id': apply_id, 'name': params.title, 'requested_product_ids': wanted,
+            'product_amounts': [item.model_dump() for item in params.gift_products],
+            'after_count': len(final), 'start_time': begin, 'end_time': end,
+            'renew_switch_on': params.renew_switch_on}
 
 
 def _sd_time(epoch):
@@ -1092,7 +1239,8 @@ async def execute(host, task):
             result = await {'list': _sd_list, 'create': _sd_create, 'add': _sd_add,
                             'remove': _sd_remove}[params.operation](host, session, params)
         elif params.promotion_type == 'newcomer_gift':
-            result = await (_gift_list(host, session, params) if params.operation == 'list' else _gift_add(host, session, params))
+            result = await {'list': _gift_list, 'create': _gift_create,
+                            'add': _gift_add}[params.operation](host, session, params)
         else:
             result = await (_list(host, session, params) if params.operation == 'list' else _add(host, session, params))
         return ExecutionResult(status=ExecutionStatus.SUCCESS, result={
