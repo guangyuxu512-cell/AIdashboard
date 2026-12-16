@@ -5,7 +5,7 @@ import { extname, join } from 'node:path'
 import type { ActorReport, ListingProgressSnapshot, OverviewReport, SystemActivitySnapshot } from '../overview/model/contracts'
 import type { DisplayPreference, PreferenceArea } from '../overview/model/display'
 
-const built = join(process.cwd(), 'overview', 'dist')
+const built = process.env.OVERVIEW_TEST_DIST ?? join(process.cwd(), 'overview', 'dist')
 const mime: Record<string, string> = {
   '.html': 'text/html',
   '.js': 'text/javascript',
@@ -1134,6 +1134,33 @@ test('all four reference palettes reach the dashboard and teleported dialogs', a
   }
 })
 
+test('same sourcing card displays both stages without adding a visitor card', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1755, height: 906 })
+  await page.clock.setFixedTime(new Date(stamp))
+  await stubBuiltSite(page)
+  const now = Date.parse(stamp) / 1000
+  await page.route('**/api/v1/devices/sourcing-account-overview', route => route.fulfill({
+    json: { items: [], progress: { observedAt: now, guestState: 'running', groups: {
+      2: {
+        guestSearch: { total:100, done:60, failed:0, until:now+45 },
+        loginDetail: { total:40, done:20, failed:0, running:0, until:null, reason:'quota', waitUntil:now+60 },
+      },
+    } } },
+  }))
+  await page.goto('/')
+  const cards = page.locator('[data-board=operations] .overview-track-card')
+  await expect(cards).toHaveCount(operationsGroups.length)
+  const source = cards.filter({ hasText:'找货源' })
+  await expect(source).toHaveCount(1)
+  await expect(source).toHaveAttribute('data-active', 'true')
+  await expect(source).toContainText('当前商品 9')
+  const line = source.getByText('图搜 60/100 · 补价 20/40')
+  await expect(line).toBeVisible()
+  expect(await line.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+  await expect(source.getByRole('button')).toHaveAttribute('title', /游客图搜.*登录补价.*等额度/)
+  await source.screenshot({ path:testInfo.outputPath('sourcing.png') })
+})
+
 test('device details preserve the reference modal proportions and read real status contracts', async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1755, height: 906 })
   await page.clock.setFixedTime(new Date(stamp))
@@ -1186,8 +1213,20 @@ test('device details preserve the reference modal proportions and read real stat
     json: [{ installation_id: 'install', device_id: 'd-1', host_name: 'host-2' }],
   }))
   await page.goto('/')
-  await page.getByRole('button', { name: '中控明细' }).click()
+  const issues = page.locator('.overview-control-bar .overview-hub-issue')
+  await expect(issues).toHaveText(/5 项异常/)
+  expect(reads).toBe(1)
+  await issues.click()
   const dialog = page.locator('.overview-modal')
+  await expect(dialog.getByText('5 项异常', { exact: true })).toBeVisible()
+  await expect(dialog.getByRole('switch', { name: '仅看异常' })).toBeChecked()
+  await expect(dialog.getByText('测试上架窗口 B')).toBeVisible()
+  await expect(dialog.getByText('测试上架窗口 A')).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await expect(dialog).toBeHidden()
+  await page.getByRole('button', { name: '中控明细' }).click()
+  await expect(dialog.getByRole('switch', { name: '仅看异常' })).not.toBeChecked()
+  expect(reads).toBe(1)
   await expect(dialog).toBeVisible()
   await expect(dialog.getByText('会话 待复验')).toBeVisible()
   await expect(dialog.getByText('罗盘 有效').first()).toBeVisible()

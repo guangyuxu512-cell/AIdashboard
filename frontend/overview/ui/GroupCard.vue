@@ -21,10 +21,10 @@ const emit = defineEmits<{ detail: [card: TrackCard] }>()
     <AppButton
       class="overview-track-card__body"
       tone="text"
-      :title="card.label"
+      :title="card.sourcing ? card.label + ' · ' + card.sourcing.title : card.label"
       @click="emit('detail', card)"
     >
-      <span class="overview-card-copy" :class="{ 'overview-card-copy--shop': card.metrics }">
+      <span class="overview-card-copy" :class="{ 'overview-card-copy--shop': card.metrics || card.sourcing }">
         <span class="overview-card-copy__heading">
           <NIcon
             v-if="pinned"
@@ -42,6 +42,9 @@ const emit = defineEmits<{ detail: [card: TrackCard] }>()
           >
             {{ card.activity.label }}
           </NTag>
+        </span>
+        <span v-if="card.sourcing" class="overview-card-copy__metrics overview-card-copy__today">
+          {{ card.sourcing.line }}
         </span>
         <span v-if="card.metrics" class="overview-card-copy__metrics overview-card-copy__today">
           <span>{{ card.detail }}</span>

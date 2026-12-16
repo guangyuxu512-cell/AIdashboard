@@ -2,7 +2,7 @@ import { apiMode } from '@/shared/api'
 import type { DeviceListFilters } from '../model/types'
 import { deviceApi } from './device-api'
 import { deviceDataSource } from './device-data-source'
-import type { DeviceShopOverviewDto, WatchdogOverviewDto } from './contracts'
+import type { DeviceShopOverviewDto, SourcingOverviewDto, WatchdogOverviewDto } from './contracts'
 
 // The explicit Mock mode shares the existing mutable device fixtures. Real
 // mode always reads the server and never falls back to fixture data.
@@ -30,6 +30,9 @@ export const deviceOverviewDataSource = {
       device_id:device.deviceId, device_name:device.deviceName, device_enabled:device.enabled,
       connection_status:'not_configured', version:null, last_seen_at:null, items:[],
     }))
+  },
+  async getSourcingSnapshot(): Promise<SourcingOverviewDto> {
+    return apiMode === 'real' ? deviceApi.getSourcingSnapshot() : { items: [] }
   },
   async getSourcingOverview() { return apiMode === 'real' ? deviceApi.getSourcingOverview() : [] },
   async getSourcingBindings() { return apiMode === 'real' ? deviceApi.getSourcingBindings() : [] },

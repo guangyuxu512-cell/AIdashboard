@@ -16,7 +16,7 @@ export interface HealthLine {
   abnormal: boolean
 }
 
-interface HealthPanel {
+export interface HealthPanel {
   key: string
   name: string
   deviceId?: string
@@ -134,4 +134,32 @@ export function filterHealth(
       software: row.software.filter((line) => line.abnormal),
       accounts: row.accounts.filter((line) => line.abnormal),
     }))
+}
+
+export function summarizeHealth(all: HealthPanel[]) {
+  const devices = all.filter((row) => row.deviceId)
+  const software = all.flatMap((row) => row.software)
+  const accounts = all.flatMap((row) => row.accounts)
+  const count = (rows: typeof software) =>
+    rows.filter(
+      (item) =>
+        item.statuses.length &&
+        item.statuses.every((status) => status.tone === 'success'),
+    ).length +
+    ' / ' +
+    rows.length
+  return {
+    online:
+      devices.filter((row) => !row.abnormal).length + ' / ' + devices.length,
+    software: count(software),
+    accounts: count(accounts),
+    anomalies: all.reduce(
+      (n, row) =>
+        n +
+        Number(row.abnormal) +
+        [...row.software, ...row.accounts].filter((line) => line.abnormal)
+          .length,
+      0,
+    ),
+  }
 }
