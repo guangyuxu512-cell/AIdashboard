@@ -10,7 +10,7 @@ import OverviewIcon from './OverviewIcon.vue'
 defineProps<{
   devices: WatchdogOverviewDto[]
   online: number
-  incidents: number
+  incidents: number | null
   loading: boolean
   failed: boolean
 }>()
@@ -86,7 +86,7 @@ const labels = {
     </div>
     <div class="overview-hub-links">
       <NButton
-        v-if="!loading && !failed"
+        v-if="incidents !== null"
         class="overview-hub-issue"
         :data-tone="incidents ? 'amber' : 'emerald'"
         size="tiny"
@@ -101,6 +101,7 @@ const labels = {
         />
         {{ incidents }} 项异常
       </NButton>
+      <span v-else class="overview-muted">异常待确认</span>
       <NButton quaternary size="tiny" class="overview-hub-link" @click="emit('details')">
         中控明细 <OverviewIcon :glyph="ChevronRight" tone="neutral" />
       </NButton>

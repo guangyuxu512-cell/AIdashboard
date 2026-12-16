@@ -1,3 +1,5 @@
+import type { SourcingProgressDto } from '@/entities/device/api/contracts'
+import { withSourcingProgress } from './sourcing-progress'
 import type {
   ActorReport,
   Board,
@@ -211,6 +213,7 @@ export function createBoards(
   groupStates: ReadonlyMap<string, NonNullable<TrackCard['activity']>>,
   now: number,
   listingProgress?: ListingProgressSnapshot,
+  sourcingProgress?: SourcingProgressDto,
 ): Board[] {
   const operationSnapshot =
     operationGroups?.snapshot ??
@@ -257,7 +260,8 @@ export function createBoards(
         ),
       ],
       trackLabel: '当前候选分组',
-      trackCards: groups(operationGroups?.rows ?? [], 'operations-center', groupStates),
+      trackCards: groups(operationGroups?.rows ?? [], 'operations-center', groupStates)
+        .map(card => withSourcingProgress(card, sourcingProgress, now)),
       empty: operationSnapshot?.groupCount
         ? '读取分组快照'
         : operationSnapshot

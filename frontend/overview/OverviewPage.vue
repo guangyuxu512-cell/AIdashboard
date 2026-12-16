@@ -12,7 +12,6 @@ import {
 } from 'naive-ui'
 import { computed, ref, watch } from 'vue'
 
-import { deviceOverviewDataSource } from '@/entities/device/api/device-overview-data-source'
 import ErrorState from '@/shared/components/ErrorState.vue'
 import LoadingState from '@/shared/components/LoadingState.vue'
 import StatusTag from '@/shared/components/StatusTag.vue'
@@ -63,6 +62,7 @@ import { useOverviewPreferences } from './model/preferences'
 import { useOverviewUpdate } from './model/useOverviewUpdate'
 import { createManagedActors, getAiDirectory } from './model/ai-management'
 import AiManagement from './ui/AiManagement.vue'
+import { useControlHealth } from './model/use-control-health'
 import ControlDetails from './ui/ControlDetails.vue'
 import AiRail from './ui/AiRail.vue'
 import BusinessPanel from './ui/BusinessPanel.vue'
@@ -103,7 +103,9 @@ const activeDevice = ref<string>()
 const activeAiRole = ref<string>()
 useOverviewUpdate(() => auth.isAuthenticated && !settingsOpen.value && !detailOpen.value &&
   !controlOpen.value && !aiOpen.value)
-function showControl(deviceId?: string) {
+const anomaliesOnly = ref(false)
+function showControl(deviceId?: string, onlyAbnormal = false) {
+  anomaliesOnly.value = onlyAbnormal
   activeDevice.value = deviceId
   controlOpen.value = true
 }
@@ -145,11 +147,7 @@ watch(
   () => { void overview.refetch() },
 )
 
-const deviceQuery = useQuery({
-  queryKey: ['overview-guard-health'],
-  queryFn: () => deviceOverviewDataSource.getWatchdogOverview(),
-  refetchInterval: interval,
-})
+const health = useControlHealth(now)
 const actorQuery = useQuery({
   queryKey: ['overview-actors'],
   queryFn: ({ signal }) => readActors(signal),
@@ -207,6 +205,7 @@ const boards = computed(() =>
     mergeSystemGroupStates(createGroupStates(actorQuery.data.value ?? [], now.value), systemActivity.data.value, now.value),
     now.value,
     listingProgress.data.value,
+    health.value.sourcingProgress,
   ).map((board) => ({
     ...board,
     status: board.id === 'operations' || board.id === 'library'
@@ -239,24 +238,8 @@ const visibleActors = computed(() =>
 const actorCount = computed(
   () => dashboardActors.value.filter((actor) => actor.acceptedAt).length,
 )
-const devices = computed(() =>
-  (deviceQuery.data.value ?? []).filter((device) => device.device_enabled),
-)
-const online = computed(() =>
-  devices.value.filter((device) => device.connection_status === 'online'),
-)
-const incidents = computed(
-  () =>
-    devices.value.filter((device) => device.connection_status === 'offline')
-      .length +
-    online.value.reduce(
-      (sum, device) =>
-        sum +
-        device.items.filter(
-          (item) => item.state === 'offline' || item.state === 'error',
-        ).length,
-      0,
-    ),
+const incidents = computed(() =>
+  health.value.failed || health.value.loading ? null : health.value.summary.anomalies,
 )
 const permissionDenied = computed(
   () =>
@@ -359,7 +342,6 @@ function eventDetails(event: ReportingEvent) {
 function showIssues() {
   showDetails({
     title: '异常与追溯',
-    note: '守护异常 ' + incidents.value + ' 项',
     filter: filter({ status: 'failed' }),
   })
 }
@@ -434,14 +416,14 @@ async function fullscreen() {
         <NButton
           v-if="overview.data.value"
           class="overview-hub-issue"
-          :data-tone="incidents ? 'amber' : 'emerald'"
+          :data-tone="incidents === 0 ? 'emerald' : 'amber'"
           size="small"
           secondary
           @click="showIssues"
         >
           <OverviewIcon
             :glyph="TriangleAlert"
-            :tone="incidents ? 'amber' : 'emerald'"
+            :tone="incidents === 0 ? 'emerald' : 'amber'"
           />
           异常排查
         </NButton>
@@ -487,12 +469,12 @@ async function fullscreen() {
           />
         </div>
         <ControlStatusBar
-          :devices="devices"
-          :online="online.length"
+          :devices="health.guards"
+          :online="health.online"
           :incidents="incidents"
-          :loading="deviceQuery.isPending.value"
-          :failed="deviceQuery.isError.value"
-          @issues="showIssues"
+          :loading="health.guardLoading"
+          :failed="health.guardFailed"
+          @issues="showControl(undefined, true)"
           @details="showControl"
         />
         <div class="overview-board-row">
@@ -558,13 +540,11 @@ async function fullscreen() {
     <ReportDetails v-model:show="detailOpen" v-bind="detail" />
     <ControlDetails
       v-model:show="controlOpen"
-      :guards="deviceQuery.data.value ?? []"
-      :guard-failed="deviceQuery.isError.value"
-      :guard-loading="deviceQuery.isFetching.value"
+      :health="health"
+      :anomalies-only="anomaliesOnly"
       :scale="screenScale"
       :now="now"
       :active-device="activeDevice"
-      :refresh-guards="deviceQuery.refetch"
     />
     <AiManagement
       v-if="auth.isSuperAccount"
