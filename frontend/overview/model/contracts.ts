@@ -136,6 +136,7 @@ export interface TrackCard {
   label: string
   detail: string
   snapshotGroup?: boolean
+  sourcing?: { line: string; title: string }
   productCount?: number
   metrics?: ListingCounts
   progress?: ListingProgress

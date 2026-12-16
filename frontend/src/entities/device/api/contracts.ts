@@ -132,3 +132,29 @@ export type SourcingInstallationBindingDto = {
   device_id: string
   host_name: string
 }
+
+export type SourcingStepDto = {
+  total: number
+  done: number
+  failed: number
+  until: number | null
+}
+
+export type SourcingProgressDto = {
+  observedAt: number
+  guestState: 'running' | 'idle' | 'blocked' | 'stopped' | 'unknown' | null
+  groups: Record<string, {
+    guestSearch?: SourcingStepDto
+    guestDetail?: SourcingStepDto
+    loginDetail?: SourcingStepDto & {
+      running: number
+      reason: 'quota' | 'cooldown' | 'queued' | 'account' | 'unconfirmed' | null
+      waitUntil: number | null
+    }
+  }>
+}
+
+export type SourcingOverviewDto = {
+  items: SourcingAgentPresenceDto[]
+  progress?: SourcingProgressDto
+}
