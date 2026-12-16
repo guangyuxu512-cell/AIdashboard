@@ -236,3 +236,212 @@ def test_signed_gift_entry_uses_real_host_and_returns_no_credentials():
     assert all(any(body == request.content for _query, body in signed) for request in writes)
     serialized = json.dumps(result.model_dump(mode='json'), ensure_ascii=False)
     assert all(secret not in serialized for secret in ('synthetic-session', 'synthetic-fingerprint', 'synthetic-signature'))
+
+
+class CreateHost:
+    """Platform double for the captured newcomer-gift create chain."""
+
+    def __init__(self):
+        self.calls = []
+        self.template_infos = [{'activity_id': '7089387213862994213',
+                                'activity_name': '店铺全资礼金', 'type': 4}]
+        self.available_rows = None  # default: every requested product eligible
+        self.validation = {}  # validate_type -> data override
+        self.check_blocked = False
+        self.create_timeout = False
+        self.created = None
+        self.corrupt_coupon = False
+        self.corrupt_status = False
+
+    async def read_session(self, local, platform):
+        assert (local, platform) == ('local-a', '123')
+        return object()
+
+    async def verify_marketing_identity(self, _session, platform):
+        return platform == '123'
+
+    async def marketing_request(self, _session, operation, data):
+        self.calls.append((operation, deepcopy(data)))
+        if operation == 'gift_template':
+            return 200, {'code': 0, 'data': {'activity_infos': deepcopy(self.template_infos)}}
+        if operation == 'gift_available':
+            rows = self.available_rows
+            if rows is None:
+                rows = [{'product_id': pid, 'name': f'商品{pid}', 'img': f'https://example.test/{pid}',
+                         'allow': True, 'reject_msg': '', 'reject_type': 0, 'is_not_for_sale': False}
+                        for pid in data['product_ids']]
+            return 200, {'code': 0, 'data': deepcopy(rows)}
+        if operation == 'gift_validate':
+            return 200, {'code': 0, 'data': deepcopy(self.validation.get(
+                data['validate_type'], {'activity_check_info': None, 'product_check_infos': None}))}
+        if operation == 'gift_check':
+            six = {key: None for key in ('price_warning', 'activity_product_check_res',
+                   'gift_product_check_res', 'campaign_check_res', 'channel_product_checkRes',
+                   'price_check_res')}
+            if self.check_blocked:
+                six['price_warning'] = {'reason': 'review'}
+            return 200, {'code': 0, 'data': six}
+        if operation == 'gift_create':
+            if self.create_timeout:
+                raise RuntimeError('MARKETING_RESULT_UNKNOWN')
+            self.created = deepcopy(data)
+            return 200, {'code': 0, 'data': {'apply_id': '9001'}}
+        if operation in {'gift_record', 'gift_list'}:
+            return 200, {'code': 0, 'data': {'total': 1, 'records': [{
+                'apply_id': '9001', 'apply_name': self.created['apply_name'],
+                'activity_start_time': self.created['activity_start_time'],
+                'activity_end_time': self.created['activity_end_time'],
+                'status': 5 if self.corrupt_status else 3,
+                'product_num': len(self.created['product_deductions'])}]}}
+        if operation == 'gift_detail':
+            products = [{'product_id': item['product_id'], 'product_name': item['name'],
+                         'img_url': item['img'],
+                         'allowance_info': {'coupon_value': item['shop_deduction_credit']
+                                            + (100 if self.corrupt_coupon else 0),
+                                            'coupon_count': 0}}
+                        for item in self.created['product_deductions']]
+            return 200, {'code': 0, 'data': {
+                'basic_rule': {'activity_id': '7374789344424526118',
+                               'activity_name': self.created['apply_name'],
+                               'activity_start_time': self.created['activity_start_time'],
+                               'activity_end_time': self.created['activity_end_time'], 'type': 4,
+                               'deduction_discount_type': 0,
+                               'renew_switch_on': self.created['renew_switch_on']},
+                'participate_type': 1, 'apply_products': products}}
+        raise AssertionError('unexpected endpoint')
+
+    def ops(self):
+        return [op for op, _ in self.calls]
+
+
+def create_task(**values):
+    defaults = {'title': '新人礼金', 'gift_products': [{'product_id': '1001', 'amount_yuan': 1}]}
+    return task('create', **{**defaults, **values})
+
+
+def test_gift_create_runs_captured_chain_and_reads_back():
+    host = CreateHost()
+    result = execute(host, create_task(gift_products=[{'product_id': '1001', 'amount_yuan': 1},
+                                                      {'product_id': '1002', 'amount_yuan': 3}]))
+    assert result.status == ExecutionStatus.SUCCESS
+    data = result.result['data']
+    assert data['activity_id'] == '9001' and data['after_count'] == 2
+    assert data['product_amounts'] == [{'product_id': '1001', 'amount_yuan': 1},
+                                       {'product_id': '1002', 'amount_yuan': 3}]
+    assert data['end_time'] - data['start_time'] == 90 * 86400  # default duration
+    assert data['renew_switch_on'] is False
+    assert host.ops() == ['gift_template', 'gift_available', 'gift_validate', 'gift_validate',
+                          'gift_validate', 'gift_check', 'gift_create', 'gift_record', 'gift_detail']
+    assert [call[1]['validate_type'] for call in host.calls if call[0] == 'gift_validate'] == [2, 3, 1]
+    check = next(call[1] for call in host.calls if call[0] == 'gift_check')
+    assert check['activity_id'] == '7089387213862994213'
+    assert check['create_source'] == 'marketing_tool_page_create'
+    assert check['product_deductions'] == [
+        {'name': '商品1001', 'img': 'https://example.test/1001', 'product_id': '1001',
+         'shop_deduction_credit': 100},
+        {'name': '商品1002', 'img': 'https://example.test/1002', 'product_id': '1002',
+         'shop_deduction_credit': 300}]
+    created = next(call[1] for call in host.calls if call[0] == 'gift_create')
+    assert created == {**check, 'full_shop_black_products': [], 'renew_switch_on': False}
+
+
+def test_gift_create_renew_and_duration_pass_through():
+    host = CreateHost()
+    result = execute(host, create_task(duration_days=180, renew_switch_on=True))
+    assert result.status == ExecutionStatus.SUCCESS
+    assert result.result['data']['end_time'] - result.result['data']['start_time'] == 180 * 86400
+    assert host.created['renew_switch_on'] is True
+
+
+def test_gift_create_validation_rejection_never_writes_and_keeps_platform_reason():
+    host = CreateHost()
+    host.validation[2] = {'activity_check_info': None, 'product_check_infos': {'1001': {
+        'check_pass': False, 'reject_reason_code': 'FakeDiscount',
+        'reject_reason': '为避免资损或虚假营销，减额需小于80%，可填写的区间为¥1-¥7'}}}
+    result = execute(host, create_task(gift_products=[{'product_id': '1001', 'amount_yuan': 21}]))
+    assert result.error_code == 'PREFLIGHT_REJECTED'
+    assert 'FakeDiscount' in result.error_message and '¥1-¥7' in result.error_message
+    assert 'gift_create' not in host.ops() and 'gift_check' not in host.ops()
+
+
+def test_gift_create_activity_validation_and_check_block_before_write():
+    host = CreateHost()
+    host.validation[1] = {'activity_check_info': {'check_pass': False, 'reject_reason': '活动冲突'},
+                          'product_check_infos': None}
+    result = execute(host, create_task())
+    assert result.error_code == 'PREFLIGHT_REJECTED' and '活动冲突' in result.error_message
+    assert 'gift_create' not in host.ops()
+    host = CreateHost()
+    host.check_blocked = True
+    result = execute(host, create_task())
+    assert result.error_code == 'PREFLIGHT_REJECTED'
+    assert 'gift_create' not in host.ops()
+
+
+def test_gift_create_missing_template_never_guesses_or_writes():
+    for infos in ([], [{'activity_id': '1', 'type': 9}],
+                  [{'activity_id': '1', 'type': 4}, {'activity_id': '2', 'type': 4}]):
+        host = CreateHost()
+        host.template_infos = infos
+        result = execute(host, create_task())
+        assert result.error_code == 'GIFT_TEMPLATE_UNAVAILABLE'
+        assert host.ops() == ['gift_template']
+
+
+def test_gift_create_ineligible_or_unnamed_product_never_writes():
+    host = CreateHost()
+    host.available_rows = [{'product_id': '1001', 'name': '商品', 'img': 'https://example.test/1',
+                            'allow': False, 'reject_msg': '已参加其他活动', 'reject_type': 3}]
+    result = execute(host, create_task())
+    assert result.error_code == 'PRODUCT_INELIGIBLE' and '已参加其他活动' in result.error_message
+    assert 'gift_create' not in host.ops()
+    host = CreateHost()
+    host.available_rows = [{'product_id': '1001', 'allow': True, 'reject_msg': ''}]
+    result = execute(host, create_task())
+    assert result.error_code == 'PLATFORM_READ_FAILED'
+    assert 'gift_create' not in host.ops()
+
+
+def test_gift_create_unknown_write_or_readback_mismatch_never_retries():
+    for attr in ('create_timeout', 'corrupt_coupon', 'corrupt_status'):
+        host = CreateHost()
+        setattr(host, attr, True)
+        result = execute(host, create_task())
+        assert result.error_code == 'MARKETING_RESULT_UNKNOWN'
+        assert host.ops().count('gift_create') == 1
+
+
+@pytest.mark.parametrize('values', [
+    {'activity_id': '456'},
+    {'title': None},
+    {'title': 'x' * 26},
+    {'gift_products': []},
+    {'gift_products': [{'product_id': '1001', 'amount_yuan': 1.5}]},
+    {'gift_products': [{'product_id': '1001', 'amount_yuan': 1},
+                       {'product_id': '1001', 'amount_yuan': 2}]},
+    {'duration_days': 181},
+    {'duration_days': 0},
+    {'renew_switch_on': 'true'},
+    {'product_ids': ['1001']},
+    {'page': 2},
+])
+def test_gift_create_invalid_parameters_never_reach_platform(values):
+    host = CreateHost()
+    result = execute(host, create_task(**values))
+    assert result.error_code == 'MARKETING_VALIDATION_FAILED' and not host.calls
+
+
+def test_full_discount_create_and_gift_remove_stay_rejected():
+    host = CreateHost()
+    value = WorkerTask(task_id=uuid4(), skill_id=capability.SKILL_ID,
+        input={'correlation_id': str(uuid4()), 'operation': 'create',
+               'promotion_type': 'full_discount', 'title': '满减', 'discount_tenths': 50,
+               'product_ids': ['1001']},
+        lease_until=datetime.now(UTC) + timedelta(seconds=180),
+        result_delivery='operations_direct', direct_attempt=1,
+        local_shops=[LocalShopContext(local_shop_id='local-a', platform='douyin',
+                                      platform_shop_id='123')])
+    assert execute(host, value).error_code == 'MARKETING_VALIDATION_FAILED' and not host.calls
+    assert execute(host, task('remove', activity_id='456',
+                              product_ids=['1001'])).error_code == 'MARKETING_VALIDATION_FAILED'
+    assert not host.calls

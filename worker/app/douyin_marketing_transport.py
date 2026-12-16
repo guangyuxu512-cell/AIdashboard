@@ -27,6 +27,10 @@ _ROUTES = {
     'gift_product': ('GET', '/marketing/union_allowance/v1/search_product'),
     'gift_check': ('POST', '/marketing/union_allowance/v1/check_deduction_create'),
     'gift_update': ('POST', '/marketing/union_allowance/v1/edit_apply'),
+    'gift_template': ('GET', '/marketing/shop_smart_activity/v1/list_available_activity'),
+    'gift_available': ('POST', '/marketing/activity/v1/query_available_product_v2'),
+    'gift_validate': ('POST', '/marketing/promotion/v1/check_promotion_validation'),
+    'gift_create': ('POST', '/marketing/union_allowance/v1/create_apply'),
     'sd_list': ('GET', '/marketing/promotion/v1/listFlashWithTimeLimit'),
     'sd_detail': ('GET', '/marketing/promotion/v1/get_time_buy_detail'),
     'sd_product': ('POST', '/marketing/activity/v1/query_available_product_v2'),
@@ -37,7 +41,10 @@ _ROUTES = {
     'sd_create': ('POST', '/marketing/promotion/v1/createFlashAndGoods'),
     'sd_update': ('POST', '/marketing/promotion/v1/editFlashAndGoods'),
 }
-_SD_WRITES = {'update', 'gift_update', 'sd_create', 'sd_update'}
+_SD_WRITES = {'update', 'gift_update', 'sd_create', 'sd_update', 'gift_create'}
+# Newcomer-gift create routes use the allowance pages as Referer (captured
+# 2026-12-16); existing gift list/add routes keep the moneyoff Referer.
+_GIFT_CREATE_ROUTES = {'gift_template', 'gift_available', 'gift_validate', 'gift_create'}
 _SD_BODY_KEYS = {'activity_type', 'business_code', 'shop_stype', 'title', 'begin_time', 'end_time',
                  'pre_begin_time', 'order_expire_time', 'promotion_goods', 'time_set_type', 'sold_out_type',
                  'limit_stock_type', 'config_scope', 'limit_num_type', 'user_limit_type',
@@ -98,6 +105,10 @@ def _pairs(operation: str, data: dict[str, Any]) -> list[tuple[str, str]]:
         if isinstance(data['activity_id'], str) and _ID.fullmatch(data['activity_id']):
             return [('activity_id', data['activity_id']), ('filter_unable_product', '1'),
                     ('display_reject_goods', 'true')]
+    if operation == 'gift_template' and not data:
+        # Captured list-page request for the newcomer-gift template activity;
+        # the [] array parameter is sent exactly as the page sends it.
+        return [('page', '1'), ('page_size', '15'), ('shop_smart_activity_types[]', '21')]
     if operation == 'gift_product' and set(data) == {'product_id', 'activity_id', 'apply_id', 'start_time', 'end_time'}:
         identifier, activity, apply_id = data['product_id'], data['activity_id'], data['apply_id']
         start, end = data['start_time'], data['end_time']
@@ -219,6 +230,93 @@ def _sd_price_check_body(data: dict[str, Any]) -> dict[str, Any]:
             'source_end': 1}
 
 
+def _gift_validate_body(data: dict[str, Any]) -> dict[str, Any]:
+    """Build newcomer-gift check_promotion_validation bodies exactly as captured.
+
+    Same endpoint as sd_validate but activity_tool_type=4: types 2/3 carry the
+    per-product credit in fen, type 1 carries channel fields instead.
+    """
+    if set(data) != {'validate_type', 'start_time', 'end_time', 'gift_products'}:
+        raise ValueError('invalid marketing body')
+    validate_type, start, end = data['validate_type'], data['start_time'], data['end_time']
+    products = data['gift_products']
+    if not (validate_type in (1, 2, 3) and type(start) is int and type(end) is int and 0 <= start <= end
+            and isinstance(products, list) and 1 <= len(products) <= 500):
+        raise ValueError('invalid marketing body')
+    infos = []
+    for product in products:
+        if not isinstance(product, dict) or set(product) != {'product_id', 'credit_fen'}:
+            raise ValueError('invalid marketing body')
+        if not (isinstance(product['product_id'], str) and _ID.fullmatch(product['product_id'])
+                and type(product['credit_fen']) is int and product['credit_fen'] >= 100
+                and product['credit_fen'] % 100 == 0):
+            raise ValueError('invalid marketing body')
+        if validate_type == 1:
+            infos.append({'product_id': product['product_id'], 'channel_type': 0, 'channel_id': '0'})
+        else:
+            infos.append({'product_id': product['product_id'], 'credit': product['credit_fen']})
+    if validate_type == 1:
+        return {'validate_type': 1, 'participate_type': 1, 'activity_tool_type': 4,
+                'start_time': start, 'end_time': end, 'product_infos': infos}
+    return {'participate_type': 1, 'activity_tool_type': 4, 'activity_tool_discount_type': 1,
+            'validate_type': validate_type, 'product_infos': infos,
+            'start_time': start, 'end_time': end}
+
+
+def _gift_available_body(data: dict[str, Any]) -> dict[str, Any]:
+    """Build the captured product-picker search (activityToolType=4)."""
+    if set(data) != {'product_ids', 'start_time', 'end_time'}:
+        raise ValueError('invalid marketing body')
+    product_ids, start, end = data['product_ids'], data['start_time'], data['end_time']
+    if not (isinstance(product_ids, list) and 1 <= len(product_ids) <= 100
+            and all(isinstance(item, str) and _ID.fullmatch(item) for item in product_ids)
+            and len(set(product_ids)) == len(product_ids)
+            and type(start) is int and type(end) is int and 0 <= start <= end):
+        raise ValueError('invalid marketing body')
+    return {'start_time': str(start), 'end_time': str(end), 'activityToolType': 4,
+            'page': 1, 'pageSize': 50, 'product_str_list': product_ids}
+
+
+def _validate_gift_create_body(operation: str, data: dict[str, Any]) -> None:
+    """Strict shape for the captured create-form check/create bodies.
+
+    Only the specified-products form was captured: participate_type=1,
+    floating amount off (deduction_discount_type=0), no black-list products.
+    """
+    keys = {'activity_id', 'product_deductions', 'apply_name', 'activity_start_time',
+            'activity_end_time', 'deduction_discount_type', 'create_source', 'participate_type'}
+    if operation == 'gift_create':
+        keys |= {'full_shop_black_products', 'renew_switch_on'}
+    if set(data) != keys:
+        raise ValueError('invalid marketing body')
+    start, end = data['activity_start_time'], data['activity_end_time']
+    if not (isinstance(data['activity_id'], str) and _ID.fullmatch(data['activity_id'])
+            and isinstance(data['apply_name'], str) and 1 <= len(data['apply_name']) <= 25
+            and type(start) is int and type(end) is int and 0 <= start <= end
+            and data['deduction_discount_type'] == 0 and type(data['deduction_discount_type']) is int
+            and data['create_source'] == 'marketing_tool_page_create'
+            and data['participate_type'] == 1 and type(data['participate_type']) is int):
+        raise ValueError('invalid marketing body')
+    if operation == 'gift_create' and (data['full_shop_black_products'] != []
+                                       or type(data['renew_switch_on']) is not bool):
+        raise ValueError('invalid marketing body')
+    deductions = data['product_deductions']
+    if not isinstance(deductions, list) or not 1 <= len(deductions) <= 500:
+        raise ValueError('invalid marketing body')
+    seen = set()
+    for item in deductions:
+        if not isinstance(item, dict) or set(item) != {'name', 'img', 'product_id', 'shop_deduction_credit'}:
+            raise ValueError('invalid marketing body')
+        credit = item['shop_deduction_credit']
+        if not (isinstance(item['name'], str) and item['name']
+                and isinstance(item['img'], str) and item['img']
+                and isinstance(item['product_id'], str) and _ID.fullmatch(item['product_id'])
+                and item['product_id'] not in seen
+                and type(credit) is int and credit >= 100 and credit % 100 == 0):
+            raise ValueError('invalid marketing body')
+        seen.add(item['product_id'])
+
+
 async def exchange(session: LocalSession, signer, operation: str, data: dict[str, Any], *, transport=None):
     if operation not in _ROUTES or not isinstance(data, dict):
         raise ValueError('invalid marketing operation')
@@ -259,6 +357,14 @@ async def exchange(session: LocalSession, signer, operation: str, data: dict[str
                     'start_time': str(start), 'end_time': str(end)}
         elif operation in {'sd_check', 'sd_create', 'sd_update'}:
             _validate_sd_body(operation, data)
+        elif operation == 'gift_validate':
+            data = _gift_validate_body(data)
+        elif operation == 'gift_available':
+            data = _gift_available_body(data)
+        elif operation == 'gift_create' or (operation == 'gift_check' and 'create_source' in data):
+            # Create-form check carries the template activity_id and
+            # create_source; the edit-form check below stays unchanged.
+            _validate_gift_create_body(operation, data)
         elif operation in {'check', 'update'}:
             if set(data) != {'full_discount_activity'} or not isinstance(data['full_discount_activity'], dict):
                 raise ValueError('invalid marketing body')
@@ -305,6 +411,10 @@ async def exchange(session: LocalSession, signer, operation: str, data: dict[str
                'cookie': cookie, 'referer': 'https://fxg.jinritemai.com/ffa/marketing/tools/moneyoff'}
     if operation.startswith('sd_'):
         headers['referer'] = 'https://fxg.jinritemai.com/ffa/marketing/tools/limitsales'
+        headers['x-price-warning-uuid'] = str(uuid.uuid4())
+    elif operation in _GIFT_CREATE_ROUTES or (operation == 'gift_check' and 'create_source' in data):
+        page = 'home' if operation == 'gift_template' else 'create'
+        headers['referer'] = f'https://fxg.jinritemai.com/ffa/marketing/union/allowance/{page}'
         headers['x-price-warning-uuid'] = str(uuid.uuid4())
     if method == 'POST':
         headers.update({'content-type': 'application/json;charset=UTF-8', 'origin': _BASE})
