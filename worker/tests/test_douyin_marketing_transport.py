@@ -270,3 +270,107 @@ def test_sd_new_routes_reject_malformed_bodies_before_signing():
         with pytest.raises(ValueError, match='invalid marketing body'):
             asyncio.run(exchange(fixture_session(), signer, operation, body, transport=transport))
     assert signer.calls == []
+
+
+def _gift_create_body(**overrides):
+    body = {'activity_id': '7089387213862994213',
+            'product_deductions': [{'name': '计时器', 'img': 'https://example.test/t.png',
+                                    'product_id': '1001', 'shop_deduction_credit': 100}],
+            'apply_name': '新人礼金', 'activity_start_time': 100, 'activity_end_time': 200,
+            'deduction_discount_type': 0, 'create_source': 'marketing_tool_page_create',
+            'participate_type': 1}
+    body.update(overrides)
+    return body
+
+
+def test_gift_create_routes_use_captured_bodies_and_allowance_referer():
+    seen, signer = [], Signer()
+    transport = httpx.MockTransport(lambda request: (seen.append(request), httpx.Response(200, json={'code': 0}))[1])
+    products = [{'product_id': '1001', 'credit_fen': 100}]
+    async def run():
+        await exchange(fixture_session(), signer, 'gift_template', {}, transport=transport)
+        await exchange(fixture_session(), signer, 'gift_available',
+                       {'product_ids': ['1001'], 'start_time': 100, 'end_time': 200}, transport=transport)
+        for validate_type in (2, 3, 1):
+            await exchange(fixture_session(), signer, 'gift_validate',
+                           {'validate_type': validate_type, 'start_time': 100, 'end_time': 200,
+                            'gift_products': products}, transport=transport)
+        await exchange(fixture_session(), signer, 'gift_check', _gift_create_body(), transport=transport)
+        await exchange(fixture_session(), signer, 'gift_create',
+                       _gift_create_body(full_shop_black_products=[], renew_switch_on=False),
+                       transport=transport)
+    asyncio.run(run())
+    assert [r.url.path for r in seen] == [
+        '/marketing/shop_smart_activity/v1/list_available_activity',
+        '/marketing/activity/v1/query_available_product_v2',
+        '/marketing/promotion/v1/check_promotion_validation',
+        '/marketing/promotion/v1/check_promotion_validation',
+        '/marketing/promotion/v1/check_promotion_validation',
+        '/marketing/union_allowance/v1/check_deduction_create',
+        '/marketing/union_allowance/v1/create_apply']
+    query = parse_qs(seen[0].url.query.decode())
+    assert query['page'] == ['1'] and query['page_size'] == ['15']
+    assert query['shop_smart_activity_types[]'] == ['21']
+    assert json.loads(seen[1].content) == {'start_time': '100', 'end_time': '200',
+                                           'activityToolType': 4, 'page': 1, 'pageSize': 50,
+                                           'product_str_list': ['1001']}
+    assert json.loads(seen[2].content) == {'participate_type': 1, 'activity_tool_type': 4,
+                                           'activity_tool_discount_type': 1, 'validate_type': 2,
+                                           'product_infos': [{'product_id': '1001', 'credit': 100}],
+                                           'start_time': 100, 'end_time': 200}
+    assert json.loads(seen[3].content)['validate_type'] == 3
+    assert json.loads(seen[4].content) == {'validate_type': 1, 'participate_type': 1,
+                                           'activity_tool_type': 4, 'start_time': 100, 'end_time': 200,
+                                           'product_infos': [{'product_id': '1001', 'channel_type': 0,
+                                                              'channel_id': '0'}]}
+    assert json.loads(seen[5].content) == _gift_create_body()
+    assert json.loads(seen[6].content) == _gift_create_body(full_shop_black_products=[],
+                                                             renew_switch_on=False)
+    assert signer.calls[6][2]['body'] == seen[6].content
+    assert seen[0].headers['referer'].endswith('/ffa/marketing/union/allowance/home')
+    for request in seen[1:]:
+        assert request.headers['referer'].endswith('/ffa/marketing/union/allowance/create')
+        assert request.headers['x-price-warning-uuid']
+
+
+def test_gift_create_routes_reject_malformed_bodies_before_signing():
+    signer = Signer()
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, json={'code': 0}))
+    create = _gift_create_body(full_shop_black_products=[], renew_switch_on=False)
+    bad_calls = [
+        ('gift_template', {'page': 1}),
+        ('gift_available', {'product_ids': [], 'start_time': 1, 'end_time': 2}),
+        ('gift_available', {'product_ids': ['../x'], 'start_time': 1, 'end_time': 2}),
+        ('gift_validate', {'validate_type': 4, 'start_time': 1, 'end_time': 2,
+                           'gift_products': [{'product_id': '1001', 'credit_fen': 100}]}),
+        ('gift_validate', {'validate_type': 2, 'start_time': 1, 'end_time': 2,
+                           'gift_products': [{'product_id': '1001', 'credit_fen': 150}]}),
+        ('gift_check', _gift_create_body(create_source='other')),
+        ('gift_check', _gift_create_body(activity_id='')),
+        ('gift_create', _gift_create_body()),
+        ('gift_create', {**create, 'unexpected': 1}),
+        ('gift_create', {**create, 'full_shop_black_products': ['1002']}),
+        ('gift_create', {**create, 'renew_switch_on': 'false'}),
+        ('gift_create', {**create, 'participate_type': 2}),
+        ('gift_create', {**create, 'product_deductions': [
+            {'name': '计时器', 'img': 'https://example.test/t.png', 'product_id': '1001',
+             'shop_deduction_credit': 150}]}),
+        ('gift_create', {**create, 'product_deductions': [
+            {'product_id': '1001', 'shop_deduction_credit': 100}]}),
+    ]
+    for operation, body in bad_calls:
+        with pytest.raises(ValueError, match='invalid marketing'):
+            asyncio.run(exchange(fixture_session(), signer, operation, body, transport=transport))
+    assert signer.calls == []
+
+
+def test_gift_create_timeout_is_unknown_and_never_repeated():
+    seen = []
+    def lost(request):
+        seen.append(request)
+        raise httpx.ReadTimeout('synthetic timeout', request=request)
+    body = _gift_create_body(full_shop_black_products=[], renew_switch_on=True)
+    with pytest.raises(RuntimeError, match='MARKETING_RESULT_UNKNOWN'):
+        asyncio.run(exchange(fixture_session(), Signer(), 'gift_create', body,
+                             transport=httpx.MockTransport(lost)))
+    assert len(seen) == 1
