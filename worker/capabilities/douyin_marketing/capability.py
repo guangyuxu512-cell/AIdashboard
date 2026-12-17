@@ -1,5 +1,7 @@
 """Manage discount, newcomer-gift and single-discount activities and their products."""
 import asyncio
+import hashlib
+import json
 import math
 import re
 import time
@@ -52,7 +54,11 @@ class DiscountProduct(BaseModel):
 
 class MarketingInput(BusinessSkillInput):
     correlation_id: str = Field(pattern=r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')
-    operation: Literal['list', 'add', 'create', 'remove']
+    operation: Literal['list', 'add', 'create', 'remove', 'verify']
+    check_operation: Literal['add', 'create', 'remove'] | None = None
+    preserved_sha256: str | None = Field(default=None, pattern=r'^[0-9a-f]{64}$')
+    claimed_at: int | None = Field(default=None, ge=1, strict=True)
+    stopped_at: int | None = Field(default=None, ge=1, strict=True)
     promotion_type: Literal['full_discount', 'newcomer_gift', 'single_discount'] = 'full_discount'
     page: int = Field(default=1, ge=1, le=100, strict=True)
     page_size: int = Field(default=20, ge=1, le=100, strict=True)
@@ -77,6 +83,21 @@ class MarketingInput(BusinessSkillInput):
 
     @model_validator(mode='after')
     def operation_fields(self):
+        if self.operation == 'verify':
+            if self.check_operation is None:
+                raise ValueError('missing verification target')
+            # Validate the requested facts under the normal price/amount rules.
+            # Never switch this task to a write operation.
+            fields = self.model_dump(exclude={'check_operation', 'claimed_at', 'stopped_at', 'preserved_sha256'})
+            if self.check_operation == 'create':
+                if not self.claimed_at or not self.stopped_at or self.claimed_at > self.stopped_at:
+                    raise ValueError('missing original execution window')
+                fields['activity_id'] = None
+            target = MarketingInput.model_validate({**fields, 'operation': self.check_operation})
+            self.duration_days = target.duration_days
+            return self
+        if self.check_operation or self.claimed_at is not None or self.stopped_at is not None or self.preserved_sha256:
+            raise ValueError('unexpected verification fields')
         if self.promotion_type == 'single_discount':
             self._single_discount_fields()
         elif self.operation == 'create' and self.promotion_type == 'newcomer_gift':
@@ -220,7 +241,7 @@ async def _update_once(host, session, operation, payload):
         return None
 
 
-async def _confirm(verify, activity_id, written=None):
+async def _confirm(verify, activity_id, written=None, *, preservation=None):
     # A processing acknowledgement is not proof of refusal. Only an explicit
     # block without a pending write can be treated as deterministic.
     if isinstance(written, dict) and written.get('is_processing') is not True:
@@ -238,7 +259,9 @@ async def _confirm(verify, activity_id, written=None):
                 break
         except (KeyError, TypeError, ValueError):
             break
-    _fail('MARKETING_RESULT_UNKNOWN', f'活动 {activity_id} 的提交结果待核实，不重复提交')
+    # The failure envelope of older Operations releases permits no result.
+    suffix = f' [v1:{_preserved_digest(*preservation)}]' if preservation else ''
+    _fail('MARKETING_RESULT_UNKNOWN', f'活动 {activity_id} 的提交结果待核实，不重复提交{suffix}')
 
 
 async def _activity(host, local_session, activity_id):
@@ -359,7 +382,7 @@ async def _add(host, session, params):
             _fail('MARKETING_RESULT_UNKNOWN', '活动更新后需要人工核对')
         return len(final_rows)
 
-    after_count = await _confirm(verify, params.activity_id)
+    after_count = await _confirm(verify, params.activity_id, preservation=(params, original))
     return {'activity_id': params.activity_id, 'requested_product_ids': params.product_ids,
             'added_product_ids': missing, 'already_product_ids': already, 'before_count': before_count,
             'after_count': after_count, 'preserved_originals': True}
@@ -528,7 +551,7 @@ async def _gift_add(host, session, params):
             _fail('MARKETING_RESULT_UNKNOWN', '新人礼金更新后需要人工核对')
         return len(final_rows)
 
-    after_count = await _confirm(verify, params.activity_id)
+    after_count = await _confirm(verify, params.activity_id, preservation=(params, original))
     return {'activity_id': params.activity_id, 'requested_product_ids': list(desired),
             'product_amounts': [item.model_dump() for item in params.gift_products],
             'added_product_ids': added, 'updated_product_ids': changed, 'already_product_ids': already,
@@ -1081,6 +1104,10 @@ async def _sd_list(host, session, params):
         if len(rows) < 20:
             break
         page += 1
+    if params.operation == 'verify':
+        if page > 50:
+            _fail('MARKETING_RESULT_UNKNOWN', '活动列表不完整')
+        return {'items': found, 'total': len(found)}
     start = (params.page - 1) * params.page_size
     return {'items': found[start:start + params.page_size], 'page': params.page,
             'page_size': params.page_size, 'total': len(found)}
@@ -1213,7 +1240,7 @@ async def _sd_add(host, session, params):
                 or not _sd_preserved(existing, final['products'], touched, original['mode'])):
             _fail('MARKETING_RESULT_UNKNOWN', '活动更新后需要人工核对')
 
-    await _confirm(verify, params.activity_id, written)
+    await _confirm(verify, params.activity_id, written, preservation=(params, original))
     return receipt
 
 
@@ -1247,8 +1274,117 @@ async def _sd_remove(host, session, params):
                 or not _sd_preserved(candidate, final['products'], set(), original['mode'])):
             _fail('MARKETING_RESULT_UNKNOWN', '活动更新后需要人工核对')
 
-    await _confirm(verify, params.activity_id, written)
+    await _confirm(verify, params.activity_id, written, preservation=(params, original))
     return receipt
+
+
+def _preserved_digest(params, detail):
+    # Keep the original preservation check across delayed readbacks, without
+    # uploading or persisting the store's other products.
+    if params.promotion_type == 'newcomer_gift':
+        touched = {item.product_id for item in params.gift_products}
+        rows = {_id(row['product_id']): row['allowance_info'] for row in detail['apply_products']
+                if _id(row['product_id']) not in touched}
+        stable = [detail['basic_rule'], detail.get('shop_deduction'), _gift_exclusions(detail), rows]
+    elif params.promotion_type == 'single_discount':
+        touched = {(item.product_id, sku.sku_id) for item in params.discount_products for sku in item.skus}
+        pinned = 'cut' if detail['mode'] == 'amount_off' else 'fixed'
+        rows = {pid: {sid: [sku[pinned], sku['user_limit']] for sid, sku in item['skus'].items()
+                      if (pid, sid) not in touched}
+                for pid, item in detail['products'].items() if pid not in params.product_ids}
+        stable = [detail['campaign_id'], detail['mode'], {pid: row for pid, row in rows.items() if row}]
+    else:
+        rows = {pid: row.get('activity_skus') for pid, row in _rows(detail).items()
+                if pid not in params.product_ids}
+        stable = [[detail.get(key) for key in _STABLE], rows]
+    return hashlib.sha256(json.dumps(stable, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+
+
+def _same_window(params, begin, end):
+    return (begin is not None and params.claimed_at <= begin <= params.stopped_at
+            and end == begin + params.duration_days * 86400)
+
+
+async def _created_id(host, session, params):
+    # A lost create reply has no activity id. Never pick a name alone, or
+    # infer uniqueness from a partial page. The detail is checked separately.
+    gift = params.promotion_type == 'newcomer_gift'
+    listing = _gift_list if gift else _sd_list
+    query = params.model_copy(update={'page': 1, 'page_size': 100})
+    page = await listing(host, session, query)
+    rows = page['items']
+    if gift:
+        for number in range(2, min(100, math.ceil(page['total'] / query.page_size)) + 1):
+            more = await listing(host, session, query.model_copy(update={'page': number}))
+            if more['total'] != page['total'] or not more['items']:
+                _fail('MARKETING_RESULT_UNKNOWN', '活动列表已变化')
+            rows.extend(more['items'])
+    if len(rows) != page['total'] or len({row['activity_id'] for row in rows}) != len(rows):
+        _fail('MARKETING_RESULT_UNKNOWN', '活动列表不完整，暂不自动确认')
+    matches = [row for row in rows if row['name'] == params.title
+               and _same_window(params, row['start_time'], row['end_time'])]
+    if len(matches) != 1:
+        _fail('MARKETING_RESULT_UNKNOWN', '没有唯一匹配的活动')
+    return matches[0]['activity_id']
+
+
+async def _verify_target(host, session, params):
+    """Read-only, including when the creating workstation lost its response."""
+    activity_id = params.activity_id or await _created_id(host, session, params)
+    creating = params.check_operation == 'create'
+    evidence = {'correlation_id': params.correlation_id, 'activity_id': activity_id,
+                'check_operation': params.check_operation, 'promotion_type': params.promotion_type}
+    if params.promotion_type == 'full_discount':
+        detail = await _activity(host, session, activity_id)
+        _rule(detail, params.discount_tenths)
+        if not set(params.product_ids).issubset(_rows(detail)):
+            _fail('ACTIVITY_MISMATCH')
+        evidence.update(product_ids=params.product_ids, discount_tenths=params.discount_tenths)
+    elif params.promotion_type == 'newcomer_gift':
+        record, detail = await _gift_detail(host, session, activity_id)
+        rule = detail['basic_rule']
+        observed = {_id(row['product_id']): _number(row['allowance_info']['coupon_value'])
+                    for row in detail['apply_products']}
+        if (_number(record.get('status')) != 3 or any(
+                observed.get(item.product_id) != item.amount_yuan * 100 for item in params.gift_products)):
+            _fail('ACTIVITY_MISMATCH')
+        evidence['gift_products'] = [item.model_dump() for item in params.gift_products]
+        if creating:
+            begin, end = _number(rule.get('activity_start_time')), _number(rule.get('activity_end_time'))
+            if (record.get('apply_name') != params.title or not _same_window(params, begin, end)
+                    or len(observed) != len(params.gift_products)
+                    or _number(rule.get('deduction_discount_type')) != 0
+                    or rule.get('renew_switch_on') is not params.renew_switch_on):
+                _fail('ACTIVITY_MISMATCH')
+            evidence.update(title=params.title, start_time=begin, end_time=end, renew_switch_on=params.renew_switch_on)
+    else:
+        detail = await _sd_detail(host, session, activity_id)
+        products = detail['products']
+        if params.check_operation == 'remove':
+            if not products or not set(params.product_ids).isdisjoint(products):
+                _fail('ACTIVITY_MISMATCH')
+            evidence['absent_product_ids'] = params.product_ids
+        else:
+            if not _sd_verify_final(detail, params.discount_products) or any(
+                    products[item.product_id]['skus'][sku.sku_id]['drift']
+                    for item in params.discount_products for sku in item.skus):
+                _fail('ACTIVITY_MISMATCH')
+            evidence['discount_products'] = [item.model_dump() for item in params.discount_products]
+        if creating:
+            if (detail['name'] != params.title or not _same_window(params, detail['begin'], detail['end'])
+                    or detail['mode'] != 'amount_off' or detail['renew']
+                    or len(products) != len(params.discount_products)
+                    or any(len(products[item.product_id]['skus']) != len(item.skus)
+                           or any(products[item.product_id]['skus'][sku.sku_id]['cut'] != 100 for sku in item.skus)
+                           for item in params.discount_products)):
+                _fail('ACTIVITY_MISMATCH')
+            evidence.update(title=detail['name'], start_time=detail['begin'], end_time=detail['end'])
+    if params.preserved_sha256:
+        observed_hash = _preserved_digest(params, detail)
+        if observed_hash != params.preserved_sha256:
+            _fail('ACTIVITY_MISMATCH', '原活动规则或其他商品仍不一致')
+        evidence['preserved_sha256'] = observed_hash
+    return evidence
 
 
 async def execute(host, task):
@@ -1270,7 +1406,9 @@ async def execute(host, task):
             raise
         except Exception:
             _fail('PLATFORM_READ_FAILED', '店铺身份暂不可用')
-        if params.promotion_type == 'single_discount':
+        if params.operation == 'verify':
+            result = await _verify_target(host, session, params)
+        elif params.promotion_type == 'single_discount':
             result = await {'list': _sd_list, 'create': _sd_create, 'add': _sd_add,
                             'remove': _sd_remove}[params.operation](host, session, params)
         elif params.promotion_type == 'newcomer_gift':
