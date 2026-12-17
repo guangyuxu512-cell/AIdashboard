@@ -37,7 +37,7 @@ class ProductPageInput(BusinessSkillInput):
     # Warehouse dispatches carry no sync_id; list dispatches still do.
     sync_id: str = Field(default='',
                          pattern=r'^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?$')
-    operation: str = Field(default='list', pattern=r'^(list|online|offline|delete)$')
+    operation: str = Field(default='list', pattern=r'^(list|online|offline|delete|verify)$')
     state: Literal['on_sale', 'offline', 'forbidden', 'draft'] = 'on_sale'
     page: int = Field(default=0, ge=0, le=100000, strict=True)
     page_size: int = Field(default=20, ge=1, le=100, strict=True)
@@ -50,7 +50,7 @@ class ProductPageInput(BusinessSkillInput):
 
     @model_validator(mode='after')
     def _operation_fields(self):
-        if self.operation in ('online', 'offline', 'delete') and not self.product_id:
+        if self.operation != 'list' and not self.product_id:
             raise ValueError('product_id is required for warehouse actions')
         if not self.sync_id:
             self.sync_id = self.correlation_id
@@ -401,6 +401,14 @@ async def _run(host, task, params):
         elif not isinstance(code, str) or not re.fullmatch(r'[A-Z][A-Z0-9_]{2,63}', code):
             code = 'RPA_SESSION_UNAVAILABLE'
         raise SkillExecutionError(code, '设备没有可用的本机店铺会话') from None
+    if params.operation == 'verify':
+        # No preflight, mutation or polling. Return only the observed state;
+        # Operations compares it with the separately persisted target.
+        row = await _warehouse_row(host, session, shop, params.product_id, 'all', kind='readback')
+        status = _status_of(row)
+        if status not in (0, 1) or str(row.get('shop_id')) != shop.platform_shop_id:
+            raise SkillExecutionError('WAREHOUSE_READBACK_MISMATCH', '尚未核实同店商品状态')
+        return {'correlation_id': params.correlation_id, 'status': status}
     if params.operation == 'online':
         return await _online(host, session, shop, params)
     if params.operation == 'offline':
@@ -444,7 +452,7 @@ async def execute(host, task):
             raise SkillExecutionError('WAREHOUSE_DELETE_NOT_ENABLED',
                                       '仓库删除尚未启用，不发删除请求')
         result = await _run(host, task, params)
-        if params.operation in ('online', 'offline'):
+        if params.operation in ('online', 'offline', 'verify'):
             # Strict Operations receipt: exactly these five top-level fields.
             return ExecutionResult(status=ExecutionStatus.SUCCESS, result={
                 'kind': SKILL_ID, 'operation': params.operation,

@@ -485,3 +485,52 @@ def test_gift_update_lost_reply_rechecks_existing_products_only(monkeypatch):
     host.marketing_request = request
     assert execute(host).status == ExecutionStatus.SUCCESS
     assert [op for op, _ in host.calls].count('gift_update') == 1
+
+
+def test_recheck_gift_update_reads_real_amounts_and_checks_shop():
+    host = Host()
+    check = task('verify', activity_id='456', check_operation='add',
+                 gift_products=[{'product_id': '1002', 'amount_yuan': 1}])
+    assert execute(host, check).result['data']['gift_products'] == check.input['gift_products']
+    host.current['apply_products'][1]['allowance_info']['coupon_value'] = 101
+    assert execute(host, check).error_code == 'ACTIVITY_MISMATCH'
+
+    async def wrong_shop(*args):
+        return False
+
+    host.verify_marketing_identity = wrong_shop
+    assert execute(host, check).error_code == 'SHOP_MISMATCH'
+    assert [op for op, _ in host.calls] == ['gift_record', 'gift_detail'] * 2
+
+
+def test_recheck_created_gift_after_crash_requires_unique_window_and_full_detail():
+    host = CreateHost()
+    assert execute(host, create_task()).status == ExecutionStatus.SUCCESS
+    host.calls.clear()
+    start = host.created['activity_start_time']
+    check = task('verify', title='新人礼金', claimed_at=start, stopped_at=start + 90,
+                 check_operation='create', gift_products=[{'product_id': '1001', 'amount_yuan': 1}])
+    assert execute(host, check).result['data']['activity_id'] == '9001'
+    assert host.ops() == ['gift_list', 'gift_record', 'gift_detail']
+    host.corrupt_coupon = True
+    assert execute(host, check).error_code == 'ACTIVITY_MISMATCH'
+    host.corrupt_coupon = False
+    check.input['claimed_at'] = start + 1
+    assert execute(host, check).error_code == 'MARKETING_RESULT_UNKNOWN'
+    check.input['claimed_at'] = start
+    original = host.marketing_request
+
+    async def duplicate(session, route, data):
+        status, payload = await original(session, route, data)
+        if route == 'gift_list':
+            record = payload['data']['records'][0]
+            payload['data']['records'].append({**record, 'apply_id': '9002'})
+            payload['data']['total'] = 2
+        return status, payload
+
+    host.marketing_request = duplicate
+    assert execute(host, check).error_code == 'MARKETING_RESULT_UNKNOWN'
+    check.input['activity_id'] = '9001'
+    assert execute(host, check).result['data']['activity_id'] == '9001'
+    assert host.ops()[-2:] == ['gift_record', 'gift_detail']
+    assert set(host.ops()) == {'gift_record', 'gift_detail', 'gift_list'}
