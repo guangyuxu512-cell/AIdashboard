@@ -512,3 +512,42 @@ def test_processing_updates_do_not_release_when_readback_never_catches_up(monkey
     assert result.error_code == 'MARKETING_RESULT_UNKNOWN'
     calls = [op for op, _ in host.calls]
     assert calls.count('sd_update') == 1 and calls[-3:] == ['sd_detail'] * 3
+
+
+def test_verify_discount_exact_sku_and_absence_do_not_submit():
+    host = Host()
+    add = task('verify', check_operation='add', activity_id='456', discount_products=[
+        {'product_id': '1001', 'skus': [{'sku_id': '2001', 'listing_price_fen': 4694,
+                                        'activity_price_fen': 4594}]}])
+    assert execute(host, add).result['data']['discount_products'] == add.input['discount_products']
+    add.input['discount_products'][0]['skus'][0]['activity_price_fen'] -= 1
+    assert execute(host, add).error_code == 'ACTIVITY_MISMATCH'
+    remove = task('verify', check_operation='remove', activity_id='456', product_ids=['1001'])
+    assert execute(host, remove).error_code == 'ACTIVITY_MISMATCH'
+    remove.input['product_ids'] = ['1002']
+    assert execute(host, remove).result['data']['absent_product_ids'] == ['1002']
+    host.products.clear()
+    assert execute(host, remove).error_code == 'ACTIVITY_MISMATCH'
+    assert [op for op, _ in host.calls] == ['sd_detail'] * 5
+
+
+def test_created_discount_recheck_compares_sku_set_and_terms():
+    host = Host()
+    host.products = [product_row('1001', [sku_row('2001', 4694, 4594)])]
+    original = host.marketing_request
+
+    async def read(session, route, data):
+        status, payload = await original(session, route, data)
+        if route == 'sd_detail':
+            payload['data']['time_buy_activity_detail']['time_buy_extra_config']['renew_switch_on'] = False
+        return status, payload
+
+    host.marketing_request = read
+    check = task('verify', check_operation='create', claimed_at=BEGIN - 1, stopped_at=BEGIN + 3,
+                 title='常驻直降', duration_days=30, discount_products=[
+                     {'product_id': '1001', 'skus': [{'sku_id': '2001', 'listing_price_fen': 4694,
+                                                      'activity_price_fen': 4594}]}])
+    assert execute(host, check).result['data']['activity_id'] == '456'
+    host.products[0]['activity_sku_list'].append(sku_row('2002', 2456, 2356))
+    assert execute(host, check).error_code == 'ACTIVITY_MISMATCH'
+    assert [op for op, _ in host.calls] == ['sd_list', 'sd_detail'] * 2

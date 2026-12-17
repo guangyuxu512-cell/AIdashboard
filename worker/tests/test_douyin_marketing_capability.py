@@ -175,3 +175,30 @@ def test_signed_entry_uses_existing_transport_and_returns_no_credentials():
     assert all(any(body == request.content for _query, body in signed) for request in posts)
     serialized = json.dumps(result.model_dump(mode='json'), ensure_ascii=False)
     assert all(value not in serialized for value in ('synthetic-session', 'synthetic-fingerprint', 'synthetic-signature'))
+
+
+def test_full_discount_reboot_verifies_rule_and_target_without_writes():
+    host = Host()
+    params = task('verify', activity_id='456', check_operation='add', product_ids=['1001'], discount_tenths=45)
+    assert execute(host, params).result['data']['product_ids'] == ['1001']
+    host.current['discounts'][0]['discount'] = 46
+    assert execute(host, params).error_code == 'ACTIVITY_MISMATCH'
+    assert [call[0] for call in host.calls] == ['detail', 'detail']
+    assert execute(host, task(check_operation='add')).error_code == 'MARKETING_VALIDATION_FAILED'
+    assert len(host.calls) == 2
+
+
+def test_lost_original_is_still_blocked_when_requested_product_is_present(monkeypatch):
+    host = Host()
+    original = deepcopy(host.current['activity_products'][0])
+    host.remove_existing = True
+    monkeypatch.setattr(capability, '_RETRY_DELAYS', ())
+    failure = execute(host)
+    assert failure.error_code == 'MARKETING_RESULT_UNKNOWN'
+    digest = failure.error_message.split('[v1:')[1].rstrip(']')
+    check = task('verify', check_operation='add', activity_id='456', discount_tenths=45,
+                 product_ids=['1002'], preserved_sha256=digest)
+    assert execute(host, check).error_code == 'ACTIVITY_MISMATCH'
+    host.current['activity_products'].append(original)
+    assert execute(host, check).result['data']['preserved_sha256'] == digest
+    assert [op for op, _ in host.calls].count('update') == 1

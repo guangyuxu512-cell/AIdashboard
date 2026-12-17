@@ -446,3 +446,23 @@ def test_whole_shop_counts_cannot_veto_one_item():
     result, _ = run(platform, 'offline')
     assert result.status == ExecutionStatus.SUCCESS
     assert 'aggsProductCount' not in platform.paths()
+
+
+def test_verify_reboot_reads_target_only_and_reports_actual_status():
+    for status in (0, 1):
+        platform = Platform(status=status)
+        result, _ = run(platform, 'verify')
+        assert result.status == ExecutionStatus.SUCCESS
+        assert result.result['operation'] == 'verify' and result.result['product_id'] == PID
+        assert result.result['data']['status'] == status
+        assert platform.paths() == ['list']
+
+
+def test_verify_needs_unique_shop_evidence_and_never_writes():
+    for unexpected in ({'shop_id': None}, {'shop_id': 123}, {'status': True}, {'product_id': '999'}):
+        platform = Platform(status=1)
+        row = platform.row()
+        platform.row = lambda: {**row, **unexpected}
+        result, _ = run(platform, 'verify')
+        assert result.error_code == 'WAREHOUSE_READBACK_MISMATCH'
+        assert platform.paths() == ['list']
