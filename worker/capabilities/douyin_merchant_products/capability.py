@@ -2,7 +2,7 @@
 
 Online/offline follow the 2026-12-13 warehouse skill pack (pure-HTTP probe):
 read back before writing, preflight (canOnline/product_guide), write once,
-then list+aggs double readback. Delete is reserved and always rejected here;
+then check the requested product in the same shop. Delete is reserved and always rejected here;
 its platform request has not been captured yet.
 
 Skill 2.0.0 aligns with the Operations warehouse contract: the dispatch input
@@ -44,7 +44,7 @@ class ProductPageInput(BusinessSkillInput):
     include_raw: bool = Field(default=False, strict=True)
     # Single-product warehouse actions (online/offline; delete is reserved).
     product_id: str = Field(default='', pattern=r'^([0-9]{1,32})?$')
-    # Online audit wait: poll list+aggs until status=0, at most this long.
+    # Online audit wait: poll the item until status=0, at most this long.
     audit_timeout_seconds: int = Field(default=1800, ge=0, le=7200, strict=True)
     poll_interval_seconds: int = Field(default=20, ge=0, le=300, strict=True)
 
@@ -170,7 +170,7 @@ def _project(payload, params, secrets=()):
 
 
 _SIGNER_CODES = {'SIGNER_UNAVAILABLE', 'SIGNER_AUTH_FAILED', 'SIGNER_INPUT_INVALID', 'SIGNER_UNCONFIGURED'}
-_COUNT_KEYS = ('audit', 'draft', 'forbidden', 'onsale', 'sell_out_new', 'unpass', 'unpass_new')
+_RETRY_DELAYS = (1, 3)
 
 
 def _login_expired(http_status, payload):
@@ -199,19 +199,31 @@ async def _warehouse(host, session, route, data, *, kind='read'):
     locks the product as unknown). Signing happens before any request is
     sent, so signer failures are whitelist-safe even on the write route.
     """
-    try:
-        http_status, payload = await host.warehouse_request(session, route, data)
-    except Exception as error:
-        if getattr(error, 'code', None) in _SIGNER_CODES:
-            raise SkillExecutionError('SIGNER_UNAVAILABLE', '签名服务暂不可用',
-                                      retryable=True) from None
-        if kind == 'write':
-            raise SkillExecutionError('WAREHOUSE_RESULT_UNKNOWN',
-                                      '仓库写请求结果不明，须回读判定') from None
-        if kind == 'readback':
-            raise SkillExecutionError('WAREHOUSE_READBACK_MISMATCH',
-                                      '写后回读未完成，锁定该商品上报') from None
-        raise SkillExecutionError('PLATFORM_READ_FAILED', '抖店仓库读取未完成', retryable=True) from None
+    # Retrying a read or preflight cannot send a second launch/offline.
+    delays = () if kind == 'write' else _RETRY_DELAYS
+    for attempt in range(len(delays) + 1):
+        try:
+            http_status, payload = await host.warehouse_request(session, route, data)
+        except Exception as error:
+            code = getattr(error, 'code', None)
+            transient = (code == 'SIGNER_UNAVAILABLE' or isinstance(error, OSError)
+                         or str(error) == 'PLATFORM_READ_FAILED')
+            if transient and attempt < len(delays):
+                await asyncio.sleep(delays[attempt])
+                continue
+            if kind == 'readback':
+                raise SkillExecutionError('WAREHOUSE_READBACK_MISMATCH',
+                                          '写后暂未查到商品状态，待核实') from None
+            if code in _SIGNER_CODES:
+                raise SkillExecutionError('SIGNER_UNAVAILABLE', '签名服务暂不可用',
+                                          retryable=True) from None
+            if kind == 'write':
+                raise SkillExecutionError('WAREHOUSE_RESULT_UNKNOWN',
+                                          '仓库写请求结果不明，须回读判定') from None
+            raise SkillExecutionError('PLATFORM_READ_FAILED', '抖店仓库读取未完成', retryable=True) from None
+        if http_status not in (408, 500, 502, 503, 504) or attempt == len(delays):
+            break
+        await asyncio.sleep(delays[attempt])
     if _login_expired(http_status, payload):
         if kind == 'readback':
             raise SkillExecutionError('WAREHOUSE_RESULT_UNKNOWN',
@@ -249,39 +261,22 @@ def _read_failure_code(kind):
     return 'WAREHOUSE_READBACK_MISMATCH' if kind == 'readback' else 'PLATFORM_READ_FAILED'
 
 
-async def _warehouse_row(host, session, product_id, tab, *, kind='read'):
+async def _warehouse_row(host, session, shop, product_id, tab, *, kind='read'):
     payload = await _warehouse(host, session, 'wh_list', {'product_id': product_id, 'tab': tab},
                                kind=kind)
     rows = payload.get('data')
     if not isinstance(rows, list):
         raise SkillExecutionError(_read_failure_code(kind), '抖店仓库列表返回格式无效')
-    for row in rows:
-        if isinstance(row, dict) and str(row.get('product_id')) == product_id:
-            return row
-    return None
-
-
-async def _warehouse_counts(host, session, *, kind='read'):
-    payload = await _warehouse(host, session, 'wh_count', {}, kind=kind)
-    data = payload.get('data')
-    if not isinstance(data, dict):
-        raise SkillExecutionError(_read_failure_code(kind), '抖店仓库计数返回格式无效')
-    counts = {}
-    for key in _COUNT_KEYS:
-        value = data.get(key)
-        if type(value) is int and value >= 0:
-            counts[key] = value
-        elif isinstance(value, str) and value.isdecimal():
-            counts[key] = int(value)
-        else:
-            raise SkillExecutionError(_read_failure_code(kind), '抖店仓库计数返回格式无效')
-    return counts
-
-
-def _check_row_shop(row, platform_shop_id):
-    shop_id = row.get('shop_id') if isinstance(row, dict) else None
-    if shop_id is not None and str(shop_id) != str(platform_shop_id):
-        raise SkillExecutionError('SHOP_MISMATCH', '商品不属于当前店铺，停下不写')
+    matches = [row for row in rows if isinstance(row, dict) and str(row.get('product_id')) == product_id]
+    if not matches:
+        return None
+    if len(matches) != 1:
+        raise SkillExecutionError(_read_failure_code(kind), '仓库商品记录不唯一')
+    shop_id = matches[0].get('shop_id')
+    if shop_id is not None and str(shop_id) != str(shop.platform_shop_id):
+        code = 'WAREHOUSE_READBACK_MISMATCH' if kind == 'readback' else 'SHOP_MISMATCH'
+        raise SkillExecutionError(code, '回读的商品与所选店铺不一致')
+    return matches[0]
 
 
 def _operation_id(kind):
@@ -297,10 +292,9 @@ def _warehouse_data(params, outcome, before_status, after_status):
 
 async def _online(host, session, shop, params):
     product_id = params.product_id
-    row = await _warehouse_row(host, session, product_id, 'all')
+    row = await _warehouse_row(host, session, shop, product_id, 'all')
     if row is None:
         raise SkillExecutionError('PRODUCT_NOT_FOUND', '仓库里查不到该商品，不送审')
-    _check_row_shop(row, shop.platform_shop_id)
     status_before = _status_of(row)
     if status_before == 0:
         # Idempotent: already on sale, report success without any write.
@@ -310,7 +304,6 @@ async def _online(host, session, shop, params):
         raise SkillExecutionError(
             'PRODUCT_INELIGIBLE',
             f'商品当前状态不是可上架的已下架（status={status_before}），不重复送审')
-    counts_before = await _warehouse_counts(host, session)
     operation_id = _operation_id('online')
     await _warehouse(host, session, 'wh_can_online',
                      {'product_id': product_id, 'operation_id': operation_id}, kind='preflight')
@@ -320,44 +313,44 @@ async def _online(host, session, shop, params):
     except SkillExecutionError as error:
         if error.code not in ('WAREHOUSE_RESULT_UNKNOWN', 'WAREHOUSE_WRITE_REJECTED'):
             raise
-        # Adjudicate by readback: audit/onsale evidence proves the submit
-        # landed; anything else stays unknown/rejected, never resubmitted.
-        row = await _warehouse_row(host, session, product_id, 'all', kind='readback')
-        counts = await _warehouse_counts(host, session, kind='readback')
-        landed = row is not None and (_status_of(row) == 0
-                                      or counts['audit'] > counts_before['audit']
-                                      or counts['onsale'] > counts_before['onsale'])
-        if not landed:
-            raise
+        return await _confirm_product(host, session, shop, params, error)
+    return await _confirm_product(host, session, shop, params)
+
+
+async def _confirm_product(host, session, shop, params, write_error=None):
+    # Shop-wide counts can change for unrelated products during this request.
+    online = params.operation == 'online'
+    target = 0 if online else 1
     deadline = time.monotonic() + params.audit_timeout_seconds
-    last_status, counts_after = status_before, counts_before
+    attempt = 0
     while True:
-        row = await _warehouse_row(host, session, product_id, 'all', kind='readback')
-        counts_after = await _warehouse_counts(host, session, kind='readback')
-        last_status = _status_of(row) if row is not None else None
-        if last_status == 0:
-            if counts_after['onsale'] < counts_before['onsale']:
-                raise SkillExecutionError('WAREHOUSE_READBACK_MISMATCH',
-                                          '商品已售卖中但售卖中计数回落，回读不一致')
-            return _warehouse_data(params, 'applied', status_before, 0)
-        if counts_after['unpass'] > counts_before['unpass']:
-            raise SkillExecutionError('WAREHOUSE_AUDIT_REJECTED',
-                                      '商品上架审核未通过，已停下上报，不自动重送')
-        if time.monotonic() >= deadline:
-            raise SkillExecutionError(
-                'WAREHOUSE_AUDIT_TIMEOUT',
-                f'送审后 {params.audit_timeout_seconds} 秒仍未进售卖中'
-                f'（status={last_status}，audit={counts_after["audit"]}），不重复送审')
-        await asyncio.sleep(min(params.poll_interval_seconds,
-                                max(0.0, deadline - time.monotonic())))
+        row = await _warehouse_row(host, session, shop, params.product_id,
+                                   'all' if online else 'offline', kind='readback')
+        if _status_of(row) == target:
+            return _warehouse_data(params, 'applied', 1 - target, target)
+        attempt += 1
+        if attempt > len(_RETRY_DELAYS) and write_error is not None:
+            # A missing launch reply can still be followed by a normal review.
+            if not online or write_error.code == 'WAREHOUSE_WRITE_REJECTED':
+                raise write_error
+        if not online and attempt > len(_RETRY_DELAYS):
+            raise SkillExecutionError('WAREHOUSE_READBACK_MISMATCH', '商品下架状态待核实')
+        remaining = deadline - time.monotonic()
+        if online and remaining <= 0:
+            raise SkillExecutionError('WAREHOUSE_AUDIT_TIMEOUT', '尚未确认该商品在售，不重复送审')
+        delay = params.poll_interval_seconds
+        if write_error is not None and attempt <= len(_RETRY_DELAYS):
+            delay = min(delay, _RETRY_DELAYS[attempt - 1])
+        elif attempt > len(_RETRY_DELAYS):
+            delay = max(1, delay)
+        await asyncio.sleep(min(delay, remaining) if online else delay)
 
 
 async def _offline(host, session, shop, params):
     product_id = params.product_id
-    row = await _warehouse_row(host, session, product_id, 'all')
+    row = await _warehouse_row(host, session, shop, product_id, 'all')
     if row is None:
         raise SkillExecutionError('PRODUCT_NOT_FOUND', '仓库里查不到该商品，不下架')
-    _check_row_shop(row, shop.platform_shop_id)
     status_before = _status_of(row)
     if status_before == 1:
         # Idempotent: already offline, report success without any write.
@@ -366,7 +359,6 @@ async def _offline(host, session, shop, params):
         raise SkillExecutionError(
             'PRODUCT_INELIGIBLE',
             f'商品当前状态不是售卖中（status={status_before}），不下架')
-    counts_before = await _warehouse_counts(host, session)
     await _warehouse(host, session, 'wh_guide', {'product_id': product_id}, kind='preflight')
     operation_id = _operation_id('offline')
     try:
@@ -387,22 +379,8 @@ async def _offline(host, session, shop, params):
     except SkillExecutionError as error:
         if error.code not in ('WAREHOUSE_RESULT_UNKNOWN', 'WAREHOUSE_WRITE_REJECTED'):
             raise
-        row = await _warehouse_row(host, session, product_id, 'all', kind='readback')
-        if row is None or _status_of(row) != 1:
-            raise
-    counts_after = counts_before
-    for attempt in range(3):
-        row = await _warehouse_row(host, session, product_id, 'offline', kind='readback')
-        counts_after = await _warehouse_counts(host, session, kind='readback')
-        if row is not None and _status_of(row) == 1:
-            if counts_after['onsale'] > counts_before['onsale']:
-                raise SkillExecutionError('WAREHOUSE_READBACK_MISMATCH',
-                                          '商品已下架但售卖中计数上升，回读不一致')
-            return _warehouse_data(params, 'applied', status_before, 1)
-        if attempt < 2:
-            await asyncio.sleep(params.poll_interval_seconds)
-    raise SkillExecutionError('WAREHOUSE_READBACK_MISMATCH',
-                              '下架后回读仍不是已下架，锁定该商品上报，不连环补操作')
+        return await _confirm_product(host, session, shop, params, error)
+    return await _confirm_product(host, session, shop, params)
 
 
 async def _run(host, task, params):

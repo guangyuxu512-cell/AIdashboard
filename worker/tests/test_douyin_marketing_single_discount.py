@@ -444,3 +444,71 @@ def test_channel_and_activity_settings_are_carried_through():
     assert update['order_expire_time'] == '3600'
     goods = {item['product_id']: item for item in update['promotion_goods']}
     assert goods['1002']['channel_id'] == '7' and goods['1002']['channel_type'] == 2
+
+
+@pytest.mark.parametrize('recovers', [True, False])
+def test_processing_and_readback_timeout_never_release_as_preflight(monkeypatch, recovers):
+    host = Host()
+    monkeypatch.setattr(capability, '_RETRY_DELAYS', (0, 0))
+    original = host.marketing_request
+    reads = []
+
+    async def request(session, operation, data):
+        status, payload = await original(session, operation, data)
+        if operation == 'sd_create':
+            payload['data']['is_processing'] = True
+        if operation == 'sd_detail':
+            reads.append(data['activity_id'])
+            if not recovers or len(reads) < 3:
+                raise TimeoutError()
+        return status, payload
+
+    host.marketing_request = request
+    result = execute(host, task('create', title='常驻直降', duration_days=365, discount_products=[
+        {'product_id': '1003', 'skus': [{'sku_id': '2003', 'listing_price_fen': 2000,
+                                         'activity_price_fen': 1900}]}]))
+    assert reads == ['777'] * 3
+    assert [op for op, _ in host.calls].count('sd_create') == 1
+    if recovers:
+        assert result.status == ExecutionStatus.SUCCESS and result.result['data']['activity_id'] == '777'
+    else:
+        assert result.error_code == 'MARKETING_RESULT_UNKNOWN' and '777' in result.error_message
+
+
+def test_sd_update_committed_response_lost_only_recheck(monkeypatch):
+    host = Host()
+    original = host.marketing_request
+    monkeypatch.setattr(capability, '_RETRY_DELAYS', (0, 0))
+
+    async def request(session, operation, data):
+        response = await original(session, operation, data)
+        if operation == 'sd_update':
+            raise TimeoutError()
+        return response
+
+    host.marketing_request = request
+    assert execute(host).status == ExecutionStatus.SUCCESS
+    assert [op for op, _ in host.calls].count('sd_update') == 1
+
+
+@pytest.mark.parametrize('operation', ['add', 'remove'])
+def test_processing_updates_do_not_release_when_readback_never_catches_up(monkeypatch, operation):
+    host = Host()
+    monkeypatch.setattr(capability, '_RETRY_DELAYS', (0, 0))
+    if operation == 'remove':
+        host.products.append(product_row('1002', [sku_row('2002', 1080, 980)]))
+    before = deepcopy(host.products)
+    original = host.marketing_request
+
+    async def request(session, route, data):
+        status, payload = await original(session, route, data)
+        if route == 'sd_update':
+            host.products = before
+            payload['data']['is_processing'] = True
+        return status, payload
+
+    host.marketing_request = request
+    result = execute(host, task('remove', activity_id='456', product_ids=['1002']) if operation == 'remove' else task())
+    assert result.error_code == 'MARKETING_RESULT_UNKNOWN'
+    calls = [op for op, _ in host.calls]
+    assert calls.count('sd_update') == 1 and calls[-3:] == ['sd_detail'] * 3

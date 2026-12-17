@@ -165,7 +165,7 @@ def test_online_success_polls_audit_to_onsale_with_probe_request_shapes():
     assert 'synthetic-cookie' not in json.dumps(result.result)
 
 
-def test_offline_success_with_form_body_and_double_readback():
+def test_offline_success_with_form_body_and_product_readback():
     platform = Platform(status=0)
     result, _signer = run(platform, 'offline')
     assert result.status == ExecutionStatus.SUCCESS
@@ -180,7 +180,7 @@ def test_offline_success_with_form_body_and_double_readback():
     assert form['operation_id'][0].startswith('single_offline_')
     guide = next(r for r in platform.requests if r.url.path.endswith('product_guide'))
     assert json.loads(guide.content) == {'main_product_ids': [PID]}
-    assert platform.paths()[-2:] == ['list', 'aggsProductCount']
+    assert platform.paths()[-2:] == ['batchOffline', 'list']
 
 
 @pytest.mark.parametrize(('operation', 'status'), [('online', 0), ('offline', 1)])
@@ -220,11 +220,11 @@ def test_audit_timeout_reports_without_resubmitting():
     assert platform.paths().count('launchProduct') == 1
 
 
-def test_audit_rejection_is_reported_not_resubmitted():
+def test_another_products_rejection_does_not_determine_this_audit():
     platform = Platform(status=1)
     platform.on_launch = lambda p: setattr(p, 'unpass', 1)
     result, _signer = run(platform, 'online', audit_timeout_seconds=0)
-    assert result.error_code == 'WAREHOUSE_AUDIT_REJECTED'
+    assert result.error_code == 'WAREHOUSE_AUDIT_TIMEOUT'
     assert platform.paths().count('launchProduct') == 1
 
 
@@ -377,3 +377,72 @@ def test_sync_id_defaults_to_correlation_and_list_input_still_accepted():
     params = capability.ProductPageInput.model_validate(
         {'correlation_id': correlation, 'sync_id': sync, 'operation': 'list'})
     assert params.sync_id == sync
+
+
+@pytest.mark.parametrize(('operation', 'status', 'write'), [
+    ('online', 1, 'launchProduct'), ('offline', 0, 'batchOffline')])
+def test_readback_never_accepts_another_shops_product(operation, status, write):
+    platform = Platform(status=status)
+    current = platform.row
+    platform.row = lambda: {**current(), 'shop_id': 999 if write in platform.paths() else 10125689}
+    result, _ = run(platform, operation)
+    assert result.error_code == 'WAREHOUSE_READBACK_MISMATCH'
+    assert platform.paths().count(write) == 1
+
+
+@pytest.mark.parametrize(('operation', 'status', 'write'), [
+    ('online', 1, 'launchProduct'), ('offline', 0, 'batchOffline')])
+@pytest.mark.parametrize('recover', [True, False])
+def test_post_write_signer_outage_only_retries_readback(monkeypatch, operation, status, write, recover):
+    platform = Platform(status=status)
+    monkeypatch.setattr(capability, '_RETRY_DELAYS', (0, 0))
+
+    class UnstableSigner(Signer):
+        checks = 0
+
+        async def sign_raw(self, query, user_agent, **kwargs):
+            if write in platform.paths():
+                self.checks += 1
+                if not recover or self.checks < 3:
+                    error = RuntimeError('offline')
+                    error.code = 'SIGNER_UNAVAILABLE'
+                    raise error
+            return await super().sign_raw(query, user_agent, **kwargs)
+
+    signer = UnstableSigner()
+    host = CapabilityHost(uuid4(), signer, Bridge(), transport=httpx.MockTransport(platform.handler))
+    result = asyncio.run(capability.execute(host, task(operation)))
+    assert platform.paths().count(write) == 1 and signer.checks == 3
+    if recover:
+        assert result.status == ExecutionStatus.SUCCESS
+    else:
+        assert result.error_code == 'WAREHOUSE_READBACK_MISMATCH'
+
+
+def test_warehouse_transient_preflight_then_stale_readback(monkeypatch):
+    platform = Platform(status=1)
+    platform.audit_polls_left = 1
+    monkeypatch.setattr(capability, '_RETRY_DELAYS', (0, 0))
+    handler = platform.handler
+    attempts = []
+
+    def request(req):
+        if req.url.path.endswith('canOnline'):
+            attempts.append(req.content)
+            if len(attempts) == 1:
+                return httpx.Response(503)
+        return handler(req)
+
+    platform.handler = request
+    result, _ = run(platform, 'online')
+    assert result.status == ExecutionStatus.SUCCESS
+    assert len(attempts) == 2 and attempts[0] == attempts[1]
+    assert platform.paths().count('launchProduct') == 1
+
+
+def test_whole_shop_counts_cannot_veto_one_item():
+    platform = Platform(status=0)
+    platform.fail['aggsProductCount'] = (503, {})
+    result, _ = run(platform, 'offline')
+    assert result.status == ExecutionStatus.SUCCESS
+    assert 'aggsProductCount' not in platform.paths()

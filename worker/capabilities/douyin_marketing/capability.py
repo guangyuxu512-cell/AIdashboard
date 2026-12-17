@@ -1,4 +1,5 @@
 """Manage discount, newcomer-gift and single-discount activities and their products."""
+import asyncio
 import math
 import re
 import time
@@ -141,6 +142,8 @@ _PROJECTED = ('product_id', 'name', 'img', 'stock_num', 'max_price', 'min_price'
 _STABLE = ('activity_id', 'activity_type', 'activity_name', 'start_time', 'end_time', 'discount_type',
            'enable_use_coupon', 'discounts')
 _SD_WRITES = {'sd_create', 'sd_update', 'gift_create'}
+_WRITES = _SD_WRITES | {'update', 'gift_update'}
+_RETRY_DELAYS = (1, 3)
 _SD_PREFLIGHT = {'sd_check', 'sd_validate', 'sd_price_check', 'gift_validate'}
 # Platform refusals that prove the write was not committed (begin time locked,
 # empty goods list). Any other write failure stays result-unknown.
@@ -170,42 +173,72 @@ def _id(value):
 
 
 async def _request(host, local_session, operation, data):
-    try:
-        status, payload = await host.marketing_request(local_session, operation, data)
-    except Exception as error:
-        code = getattr(error, 'code', None)
-        if code in {'SIGNER_UNAVAILABLE', 'SIGNER_AUTH_FAILED', 'SIGNER_INPUT_INVALID', 'SIGNER_UNCONFIGURED'}:
-            _fail('SIGNER_UNAVAILABLE', '签名服务暂不可用')
-        if isinstance(error, ValueError) and str(error) == 'BODY_TOO_LARGE':
-            _fail('BODY_TOO_LARGE', '活动商品过多，签名正文超过上限')
-        _fail('MARKETING_RESULT_UNKNOWN' if operation in _SD_WRITES | {'update', 'gift_update'}
-              else 'PLATFORM_READ_FAILED')
+    # Signed capabilities are standalone files. Never repeat a mutation here.
+    write = operation in _WRITES
+    delays = () if write else _RETRY_DELAYS
+    for attempt in range(len(delays) + 1):
+        try:
+            status, payload = await host.marketing_request(local_session, operation, data)
+        except Exception as error:
+            code = getattr(error, 'code', None)
+            transient = (code == 'SIGNER_UNAVAILABLE' or isinstance(error, OSError)
+                         or str(error) == 'PLATFORM_READ_FAILED')
+            if transient and attempt < len(delays):
+                await asyncio.sleep(delays[attempt])
+                continue
+            if code in {'SIGNER_UNAVAILABLE', 'SIGNER_AUTH_FAILED', 'SIGNER_INPUT_INVALID', 'SIGNER_UNCONFIGURED'}:
+                _fail('SIGNER_UNAVAILABLE', '签名服务暂不可用')
+            if isinstance(error, ValueError) and str(error) == 'BODY_TOO_LARGE':
+                _fail('BODY_TOO_LARGE', '活动商品过多，签名正文超过上限')
+            _fail('MARKETING_RESULT_UNKNOWN' if write else 'PLATFORM_READ_FAILED')
+        if status not in (408, 500, 502, 503, 504) or attempt == len(delays):
+            break
+        await asyncio.sleep(delays[attempt])
     if (status != 200 or not isinstance(payload, dict) or type(payload.get('code')) not in (int, str)
             or str(payload.get('code')) != '0'):
         detail = ''
         if isinstance(payload, dict):
             detail = f" http={status} code={payload.get('code')} msg={str(payload.get('msg') or '')[:80]}"
-        if operation in _SD_WRITES and isinstance(payload, dict) \
+        if status == 200 and operation in _SD_WRITES and isinstance(payload, dict) \
                 and str(payload.get('code')) in _SD_DETERMINISTIC_REFUSALS:
             _fail('PREFLIGHT_REJECTED', '平台拒绝本次写入' + detail)
-        _fail('MARKETING_RESULT_UNKNOWN' if operation in _SD_WRITES | {'update', 'gift_update'}
+        _fail('MARKETING_RESULT_UNKNOWN' if write
               else 'PREFLIGHT_REJECTED' if operation in {'check', 'gift_check'} | _SD_PREFLIGHT
               else 'PLATFORM_READ_FAILED',
               '店铺营销操作未完成' + detail)
     return payload.get('data')
 
 
-def _sd_write_outcome(data):
-    """Read shark/is_processing from a write response; returns (blocked, reason)."""
-    if not isinstance(data, dict):
-        return False, ''
-    shark = data.get('shark_result')
-    shark_type = shark.get('shark_type') if isinstance(shark, dict) else None
-    if isinstance(shark_type, str) and shark_type and shark_type != 'pass':
-        return True, f'shark_type={shark_type[:40]}'
-    if data.get('is_processing') is True:
-        return True, 'is_processing=true'
-    return False, ''
+async def _update_once(host, session, operation, payload):
+    # The activity id is already known. A lost response can still be resolved
+    # by reading it back and comparing the entire intended change.
+    try:
+        return await _request(host, session, operation, payload)
+    except SkillExecutionError as error:
+        if error.code != 'MARKETING_RESULT_UNKNOWN':
+            raise
+        return None
+
+
+async def _confirm(verify, activity_id, written=None):
+    # A processing acknowledgement is not proof of refusal. Only an explicit
+    # block without a pending write can be treated as deterministic.
+    if isinstance(written, dict) and written.get('is_processing') is not True:
+        shark = written.get('shark_result')
+        if isinstance(shark, dict) and shark.get('shark_type') == 'block':
+            _fail('PREFLIGHT_REJECTED', '平台拒绝更新：shark_type=block')
+    for delay in (0, *_RETRY_DELAYS):
+        if delay:
+            await asyncio.sleep(delay)
+        try:
+            return await verify()
+        except SkillExecutionError as error:
+            # Transport retries have their own bounded budget in _request.
+            if error.code not in {'ACTIVITY_MISMATCH', 'ACTIVITY_NOT_FOUND', 'MARKETING_RESULT_UNKNOWN'}:
+                break
+        except (KeyError, TypeError, ValueError):
+            break
+    _fail('MARKETING_RESULT_UNKNOWN', f'活动 {activity_id} 的提交结果待核实，不重复提交')
 
 
 async def _activity(host, local_session, activity_id):
@@ -315,19 +348,21 @@ async def _add(host, session, params):
         _fail('ACTIVITY_CHANGED', '活动已变化，请重新读取')
     # The platform provides a whole-activity update, not an atomic append. Never
     # retry after dispatch: a timeout can mean the write already succeeded.
-    await _request(host, session, 'update', {'full_discount_activity': candidate})
-    try:
+    await _update_once(host, session, 'update', {'full_discount_activity': candidate})
+
+    async def verify():
         final = await _activity(host, session, params.activity_id)
         final_rows = _rows(final)
         if (not _same_rules(original, final) or len(final_rows) != before_count + len(missing)
                 or not set(existing).issubset(final_rows) or not set(missing).issubset(final_rows)
                 or any(existing[key].get('activity_skus') != final_rows[key].get('activity_skus') for key in existing)):
             _fail('MARKETING_RESULT_UNKNOWN', '活动更新后需要人工核对')
-    except SkillExecutionError:
-        _fail('MARKETING_RESULT_UNKNOWN', '活动更新后需要人工核对')
+        return len(final_rows)
+
+    after_count = await _confirm(verify, params.activity_id)
     return {'activity_id': params.activity_id, 'requested_product_ids': params.product_ids,
             'added_product_ids': missing, 'already_product_ids': already, 'before_count': before_count,
-            'after_count': len(final_rows), 'preserved_originals': True}
+            'after_count': after_count, 'preserved_originals': True}
 
 
 async def _gift_record(host, session, activity_id):
@@ -476,9 +511,10 @@ async def _gift_add(host, session, params):
     _, current = await _gift_detail(host, session, params.activity_id)
     if current != original:
         _fail('ACTIVITY_CHANGED', '活动已变化，请重新读取')
-    await _request(host, session, 'gift_update', {**common, 'apply_id': params.activity_id,
-                   'full_shop_black_products': exclusions})
-    try:
+    await _update_once(host, session, 'gift_update', {
+        **common, 'apply_id': params.activity_id, 'full_shop_black_products': exclusions})
+
+    async def verify():
         _, final = await _gift_detail(host, session, params.activity_id)
         final_rows = {_id(row['product_id']): row for row in final['apply_products']}
         if (final['basic_rule'] != rule or final['participate_type'] != original['participate_type']
@@ -490,12 +526,13 @@ async def _gift_add(host, session, params):
                 or any(final_rows[key]['allowance_info'] != row['allowance_info']
                        for key, row in existing.items() if key not in desired)):
             _fail('MARKETING_RESULT_UNKNOWN', '新人礼金更新后需要人工核对')
-    except (SkillExecutionError, KeyError, TypeError, ValueError):
-        _fail('MARKETING_RESULT_UNKNOWN', '新人礼金更新后需要人工核对')
+        return len(final_rows)
+
+    after_count = await _confirm(verify, params.activity_id)
     return {'activity_id': params.activity_id, 'requested_product_ids': list(desired),
             'product_amounts': [item.model_dump() for item in params.gift_products],
             'added_product_ids': added, 'updated_product_ids': changed, 'already_product_ids': already,
-            'before_count': len(existing), 'after_count': len(final_rows), 'preserved_originals': True}
+            'before_count': len(existing), 'after_count': after_count, 'preserved_originals': True}
 
 
 async def _gift_template_id(host, session):
@@ -602,7 +639,8 @@ async def _gift_create(host, session, params):
         apply_id = _id(created.get('apply_id') if isinstance(created, dict) else None)
     except ValueError:
         _fail('MARKETING_RESULT_UNKNOWN', '新人礼金创建后需要人工核对')
-    try:
+
+    async def verify():
         record, detail = await _gift_detail(host, session, apply_id)
         rule = detail['basic_rule']
         final = {_id(row['product_id']): _number(row['allowance_info']['coupon_value'])
@@ -616,11 +654,12 @@ async def _gift_create(host, session, params):
                 or rule.get('renew_switch_on') is not params.renew_switch_on
                 or final != desired):
             _fail('MARKETING_RESULT_UNKNOWN', '新人礼金创建后需要人工核对')
-    except SkillExecutionError:
-        _fail('MARKETING_RESULT_UNKNOWN', '新人礼金创建后需要人工核对')
+        return len(final)
+
+    after_count = await _confirm(verify, apply_id)
     return {'activity_id': apply_id, 'name': params.title, 'requested_product_ids': wanted,
             'product_amounts': [item.model_dump() for item in params.gift_products],
-            'after_count': len(final), 'start_time': begin, 'end_time': end,
+            'after_count': after_count, 'start_time': begin, 'end_time': end,
             'renew_switch_on': params.renew_switch_on}
 
 
@@ -1075,22 +1114,21 @@ async def _sd_create(host, session, params):
     await _sd_validate(host, session, products, 'amount_off', begin, end)
     await _sd_check(host, session, payload)
     created = await _request(host, session, 'sd_create', payload)
-    blocked, block_reason = _sd_write_outcome(created)
     try:
         activity_id = _id(created.get('campagin_id') if isinstance(created, dict) else None)
     except ValueError:
         _fail('MARKETING_RESULT_UNKNOWN', '活动创建后需要人工核对')
-    try:
+
+    async def verify():
         final = await _sd_detail(host, session, activity_id)
         if final['mode'] != 'amount_off' or set(final['products']) != set(wanted) \
                 or not _sd_verify_final(final, params.discount_products) \
                 or any(final['products'][item.product_id]['skus'][sku.sku_id]['cut'] != 100
                        for item in params.discount_products for sku in item.skus):
             _fail('MARKETING_RESULT_UNKNOWN', '活动创建后需要人工核对')
-    except SkillExecutionError:
-        if blocked:
-            _fail('PREFLIGHT_REJECTED', f'平台拦截创建：{block_reason}')
-        _fail('MARKETING_RESULT_UNKNOWN', '活动创建后需要人工核对')
+        return final
+
+    final = await _confirm(verify, activity_id)
     return {'activity_id': activity_id, 'campaign_id': final['campaign_id'],
             'requested_product_ids': wanted, 'sku_prices': _sd_prices(params.discount_products, finals),
             'after_count': len(final['products'])}
@@ -1164,20 +1202,18 @@ async def _sd_add(host, session, params):
                     campaign_id=original['campaign_id'])
     if await _sd_detail(host, session, params.activity_id) != original:
         _fail('ACTIVITY_CHANGED', '活动已变化，请重新读取')
-    written = await _request(host, session, 'sd_update',
-                   {**payload, 'activity_id': params.activity_id, 'campaign_id': original['campaign_id']})
-    blocked, block_reason = _sd_write_outcome(written)
-    try:
+    written = await _update_once(host, session, 'sd_update', {
+        **payload, 'activity_id': params.activity_id, 'campaign_id': original['campaign_id']})
+
+    async def verify():
         final = await _sd_detail(host, session, params.activity_id)
         if (final['campaign_id'] != original['campaign_id'] or final['mode'] != original['mode']
                 or len(final['products']) != len(existing) + len(added)
                 or not _sd_verify_final(final, params.discount_products)
                 or not _sd_preserved(existing, final['products'], touched, original['mode'])):
             _fail('MARKETING_RESULT_UNKNOWN', '活动更新后需要人工核对')
-    except SkillExecutionError:
-        if blocked:
-            _fail('PREFLIGHT_REJECTED', f'平台拦截更新：{block_reason}')
-        _fail('MARKETING_RESULT_UNKNOWN', '活动更新后需要人工核对')
+
+    await _confirm(verify, params.activity_id, written)
     return receipt
 
 
@@ -1201,18 +1237,17 @@ async def _sd_remove(host, session, params):
                     campaign_id=original['campaign_id'])
     if await _sd_detail(host, session, params.activity_id) != original:
         _fail('ACTIVITY_CHANGED', '活动已变化，请重新读取')
-    written = await _request(host, session, 'sd_update',
-                   {**payload, 'activity_id': params.activity_id, 'campaign_id': original['campaign_id']})
-    blocked, block_reason = _sd_write_outcome(written)
-    try:
+    written = await _update_once(host, session, 'sd_update', {
+        **payload, 'activity_id': params.activity_id, 'campaign_id': original['campaign_id']})
+
+    async def verify():
         final = await _sd_detail(host, session, params.activity_id)
-        if (set(final['products']) != set(candidate)
+        if (final['campaign_id'] != original['campaign_id'] or final['mode'] != original['mode']
+                or set(final['products']) != set(candidate)
                 or not _sd_preserved(candidate, final['products'], set(), original['mode'])):
             _fail('MARKETING_RESULT_UNKNOWN', '活动更新后需要人工核对')
-    except SkillExecutionError:
-        if blocked:
-            _fail('PREFLIGHT_REJECTED', f'平台拦截更新：{block_reason}')
-        _fail('MARKETING_RESULT_UNKNOWN', '活动更新后需要人工核对')
+
+    await _confirm(verify, params.activity_id, written)
     return receipt
 
 
