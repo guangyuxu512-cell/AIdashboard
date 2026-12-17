@@ -445,3 +445,43 @@ def test_full_discount_create_and_gift_remove_stay_rejected():
     assert execute(host, task('remove', activity_id='456',
                               product_ids=['1001'])).error_code == 'MARKETING_VALIDATION_FAILED'
     assert not host.calls
+
+
+def test_gift_create_transient_preflight_and_delayed_visibility(monkeypatch):
+    host = CreateHost()
+    original = host.marketing_request
+    delays = []
+
+    async def wait(seconds):
+        delays.append(seconds)
+
+    async def request(session, operation, data):
+        status, payload = await original(session, operation, data)
+        if operation == 'gift_check' and host.ops().count(operation) == 1:
+            return 503, None
+        if operation == 'gift_record' and host.ops().count(operation) <= 2:
+            payload['data']['records'] = []
+        return status, payload
+
+    monkeypatch.setattr(capability.asyncio, 'sleep', wait)
+    host.marketing_request = request
+    result = execute(host, create_task())
+    assert result.status == ExecutionStatus.SUCCESS
+    assert delays == [1, 1, 3] and result.result['data']['activity_id'] == '9001'
+    assert host.ops().count('gift_create') == 1 and host.ops().count('gift_record') == 3
+
+
+def test_gift_update_lost_reply_rechecks_existing_products_only(monkeypatch):
+    host = Host()
+    original = host.marketing_request
+    monkeypatch.setattr(capability, '_RETRY_DELAYS', (0, 0))
+
+    async def request(session, operation, data):
+        response = await original(session, operation, data)
+        if operation == 'gift_update':
+            raise TimeoutError()
+        return response
+
+    host.marketing_request = request
+    assert execute(host).status == ExecutionStatus.SUCCESS
+    assert [op for op, _ in host.calls].count('gift_update') == 1
