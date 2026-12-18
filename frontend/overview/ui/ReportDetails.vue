@@ -5,14 +5,18 @@ import { computed } from 'vue'
 
 import AppButton from '@/shared/ui/AppButton.vue'
 import { getErrorMessage } from '@/shared/api'
+import type { TaskLedgerDto } from '@/entities/device/api/contracts'
 import { readEventDetails, type DetailFilter } from '../model/api'
 import type { ReportingEvent } from '../model/contracts'
-import { displayTime, reportTitle } from '../model/display'
+import { displayCount, displayTime, reportTitle } from '../model/display'
+import { ledgerBreakdown } from '../model/sourcing-progress'
 
 const show = defineModel<boolean>('show', { required: true })
 const props = defineProps<{
   title: string
   note?: string
+  ledgerGroupId?: string
+  ledger?: TaskLedgerDto
   event?: ReportingEvent
   filter?: DetailFilter
   link?: { label: string; href: string }
@@ -45,6 +49,27 @@ const traceFields = (row: ReportingEvent) =>
   <NDrawer v-model:show="show" width="min(100vw, 480px)" placement="right">
     <NDrawerContent :title="title" closable>
       <p v-if="note">{{ note }}</p>
+      <section v-if="ledgerGroupId" class="overview-event-detail">
+        <strong>{{ ledger ? ledger.window + ' 号 · ' : '' }}找货源任务账本</strong>
+        <template v-if="ledger?.available">
+          <small>{{ ledger.lastProgressAt
+            ? '最近进展 ' + displayTime(new Date(ledger.lastProgressAt * 1000).toISOString())
+            : '接入后暂无新进展' }}</small>
+          <dl>
+            <dt>今日入组</dt><dd>{{ displayCount(ledger.enteredToday) }}</dd>
+            <dt>今日完成</dt><dd>{{ displayCount(ledger.completed) }}（含淘汰 {{ displayCount(ledger.rejected) }}）</dd>
+            <dt>当前状态</dt><dd>待办 {{ displayCount(ledger.pending) }} · 执行中 {{ displayCount(ledger.running) }}</dd>
+            <dt>需要关注</dt><dd>待重试 {{ displayCount(ledger.retry) }} · 待核查 {{ displayCount(ledger.review) }}</dd>
+            <dt v-if="ledger.retried">发生过重试</dt><dd v-if="ledger.retried">{{ displayCount(ledger.retried) }}</dd>
+            <dt>所在步骤</dt><dd>{{ ledgerBreakdown(ledger.steps) || '暂无未完成任务' }}</dd>
+            <template v-if="Object.keys(ledger.reasons).length">
+              <dt>原因</dt><dd>{{ ledgerBreakdown(ledger.reasons) }}</dd>
+            </template>
+          </dl>
+          <small>按北京时间统计，每次入组记一笔。接入前的商品不计入今日入组。下方是原始业务记录。</small>
+        </template>
+        <small v-else>暂时无法确认任务进展</small>
+      </section>
       <p v-if="link">
         <a :href="link.href" target="_blank" rel="noopener noreferrer">{{
           link.label

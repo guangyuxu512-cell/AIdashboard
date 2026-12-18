@@ -14,7 +14,7 @@ const emit = defineEmits<{ detail: [card: TrackCard] }>()
 <template>
   <div
     class="overview-track-card"
-    :class="{ 'overview-track-card--pinned': pinned }"
+    :class="{ 'overview-track-card--pinned': pinned, 'overview-track-card--ledger': card.ledger }"
     :data-active="!!card.activity?.active"
     :data-tone="card.activity ? statusAccent[card.activity.tone] : 'neutral'"
   >
@@ -42,7 +42,19 @@ const emit = defineEmits<{ detail: [card: TrackCard] }>()
           >
             {{ card.activity.label }}
           </NTag>
+          <span v-else-if="card.ledger" class="overview-muted">{{ card.ledger.window }}号</span>
         </span>
+        <template v-if="card.ledger?.available">
+          <span class="overview-card-copy__metrics">
+            <span>待办 <b>{{ displayCount(card.ledger.pending) }}</b></span>
+            <span>执行中 <b>{{ displayCount(card.ledger.running) }}</b></span>
+          </span>
+          <span class="overview-card-copy__metrics">
+            <span :class="{ 'overview-ledger-attention': card.ledger.retry }">待重试 {{ displayCount(card.ledger.retry) }}</span>
+            <span :class="{ 'overview-ledger-attention': card.ledger.review }">待核查 {{ displayCount(card.ledger.review) }}</span>
+          </span>
+        </template>
+        <span v-else-if="card.ledger" class="overview-card-copy__metrics">账本暂未更新</span>
         <span v-if="card.sourcing" class="overview-card-copy__metrics overview-card-copy__today">
           {{ card.sourcing.line }}
         </span>
@@ -51,7 +63,11 @@ const emit = defineEmits<{ detail: [card: TrackCard] }>()
           <span v-if="card.progress">当前 <b>{{ displayProgress(card.progress) }}</b></span>
         </span>
         <span class="overview-card-copy__metrics">
-          <template v-if="card.productCount !== undefined">
+          <template v-if="card.ledger?.available && card.productCount !== undefined">
+            <span>商品 <b>{{ displayCount(card.productCount) }}</b></span>
+            <span>今日完成 <b>{{ displayCount(card.ledger.completed) }}</b></span>
+          </template>
+          <template v-else-if="card.productCount !== undefined">
             当前商品 <b>{{ displayCount(card.productCount) }}</b>
           </template>
           <template v-else-if="card.metrics">

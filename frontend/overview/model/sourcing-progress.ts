@@ -1,6 +1,21 @@
 import type { SourcingProgressDto, SourcingStepDto } from '@/entities/device/api/contracts'
 import type { TrackCard } from './contracts'
 
+const stepsAndReasons: Record<string, string> = {
+  intake: '等待开始', search: '游客图搜', guest_detail: '游客详情', judgment: '等货源判断', price: '登录补价',
+  moved: '已移出', no_decision: '移出时无明确结论', expired: '登录已失效',
+  verify: '账号需验证', account: '暂无可用账号', collection_failed: '采集未成功',
+  duplicate: '同一货源存在重复任务', changed: '采集版本变化',
+  stalled: '执行中超过 30 分钟无新进展', unconfirmed: '进度中断，结果未确认',
+}
+
+export function ledgerBreakdown(values: Record<string, number>): string {
+  return Object.entries(values)
+    .filter(([, count]) => count > 0)
+    .map(([code, count]) => (stepsAndReasons[code] ?? '待核查') + ' ' + count.toLocaleString('zh-CN'))
+    .join(' · ')
+}
+
 const waiting = {
   quota: '等额度',
   cooldown: '等间隔',
@@ -18,6 +33,14 @@ export function withSourcingProgress(
   if (!snapshot || time < snapshot.observedAt || time - snapshot.observedAt >= 90) return card
   const group = snapshot.groups?.[card.id]
   if (!group) return card
+  if (group.ledger) {
+    const ledger = group.ledger
+    const fresh = ledger.available && time >= ledger.checkedAt && time - ledger.checkedAt < 45
+    card = {
+      ...card,
+      ledger: fresh ? ledger : { window: ledger.window, available: false },
+    }
+  }
 
   const stages: { label: string; short: string; value: SourcingStepDto }[] = []
   const guest = (label: string, short: string, value?: SourcingStepDto) => {

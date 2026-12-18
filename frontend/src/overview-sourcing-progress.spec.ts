@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { SourcingProgressDto } from '@/entities/device/api/contracts'
-import { withSourcingProgress } from '../overview/model/sourcing-progress'
+import { ledgerBreakdown, withSourcingProgress } from '../overview/model/sourcing-progress'
 
 const now = 1800000000
 const card = { id:'group', label:'找货源', detail:'当前商品 9', productCount:9 }
@@ -12,6 +12,21 @@ function snapshot(group: SourcingProgressDto['groups'][string]): SourcingProgres
 }
 
 describe('source stages on existing cards', () => {
+  it('keeps the ledger scoped, expires it independently and never manufactures activity', () => {
+    const ledger = { window: 13, available: true as const, checkedAt: now, lastProgressAt: null,
+      pending: 3, running: 2, completed: 3, review: 1, retry: 1, baseline: 9, enteredToday: 1,
+      retried: 1, rejected: 1, reasons: { expired: 1, collection_failed: 1 }, steps: { judgment: 2 } }
+    const snap = snapshot({ ledger })
+    expect(withSourcingProgress(card, snap, now*1000)).toEqual({ ...card, ledger })
+    expect(withSourcingProgress(card, snap, (now+45)*1000).ledger?.available).toBe(false)
+    expect(withSourcingProgress(card, snap, (now+90)*1000)).toBe(card)
+    expect(withSourcingProgress({ ...card, id: 'other' }, snap, now*1000).ledger).toBeUndefined()
+    expect(ledgerBreakdown(ledger.reasons)).toBe('登录已失效 1 · 采集未成功 1')
+    expect(ledgerBreakdown({ arbitrary: 3 })).toBe('待核查 3')
+    const active = withSourcingProgress(card, snapshot({ ledger, guestSearch: guest }), now*1000)
+    expect(active.activity?.active).toBe(true)
+    expect(active.ledger).toEqual(ledger)
+  })
   it('shows independent denominators and preserves product count and current AI work', () => {
     const snap = snapshot({ guestSearch:guest, loginDetail:login })
     const result = withSourcingProgress(card, snap, now*1000)
