@@ -1,7 +1,7 @@
-from datetime import datetime
+from datetime import date, datetime
 from uuid import UUID
 
-from sqlalchemy import JSON, BigInteger, DateTime, ForeignKeyConstraint, Index, String, Uuid, func, text
+from sqlalchemy import JSON, BigInteger, Date, DateTime, Integer, ForeignKeyConstraint, Index, String, Uuid, func, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.modules.reporting.database import ReportingBase
@@ -112,3 +112,20 @@ class ReportingGroupActorCurrent(ReportingBase):
         ForeignKeyConstraint(["source", "event_id"], ["reporting_events.source", "reporting_events.event_id"], ondelete="RESTRICT"),
         Index("ix_reporting_group_actor_current_date", "source", "group_id", "occurred_at"),
     )
+
+
+class LedgerDaily(ReportingBase):
+    """One immutable delta for a disjoint set of completed tasks, no per-item IDs."""
+    __tablename__ = "reporting_ledger_daily"
+    __table_args__ = (Index("ix_reporting_ledger_day", "source", "day", "kind"),)
+    event_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
+    source: Mapped[str] = mapped_column(String(80))
+    day: Mapped[date] = mapped_column(Date)
+    kind: Mapped[str] = mapped_column(String(40))
+    state: Mapped[str] = mapped_column(String(16))
+    result_type: Mapped[str] = mapped_column(String(16))
+    reason: Mapped[str | None] = mapped_column(String(32))
+    outcome: Mapped[str] = mapped_column(String(32))
+    count: Mapped[int] = mapped_column(Integer)
+    digest: Mapped[str] = mapped_column(String(64))
+    accepted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

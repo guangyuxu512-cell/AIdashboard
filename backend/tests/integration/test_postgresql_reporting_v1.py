@@ -25,7 +25,7 @@ def store():
     engine = create_engine(url, pool_size=20, max_overflow=5)
     with engine.connect() as connection:
         assert connection.scalar(text("select current_database()")) == "control_center_feat_ai_reporting_ci"
-        assert connection.scalar(text("select version_num from reporting_alembic_version")) == "reporting_0007"
+        assert connection.scalar(text("select version_num from reporting_alembic_version")) == "reporting_0008"
     source, token = "ci-" + uuid4().hex, uuid4()
     factory = sessionmaker(bind=engine, expire_on_commit=False)
     with factory() as session:
@@ -272,3 +272,37 @@ def test_listing_shops_keep_five_outcomes_at_reporting_volume(store):
         statement, = statements
         assert "FROM reporting_work_current JOIN reporting_events" in statement
         assert "row_number()" not in statement
+
+
+def test_ledger_deltas_concurrent_retries_and_day_index(store):
+    from app.modules.reporting.schemas import LedgerDayDelta
+    factory, _, token = store
+    kind = "test-" + uuid4().hex
+    delta = LedgerDayDelta.model_validate(dict(schemaVersion="1.0", eventId=str(uuid4()), source="operations-center",
+        action="ledger.daily", date="2026-12-18", kind=kind, state="completed", resultType="executed",
+        reason=None, outcome="warehouse_saved", count=9))
+    with factory() as session:
+        session.add(ReportingSourceToken(source=delta.source, token_id=token))
+        session.commit()
+
+    def deliver(_):
+        with factory() as session:
+            return ReportingService(session).ingest_ledger_day(delta, token).duplicate
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        assert list(pool.map(deliver, range(24))).count(False) == 1
+    with factory() as session:
+        service = ReportingService(session)
+        assert [row.count for row in service.ledger_day(delta.day, kind)] == [9]
+        with pytest.raises(ReportingConflict):
+            service.ingest_ledger_day(delta.model_copy(update={"count": 8}), token)
+        # Private fixture rows stay in this transaction and are rolled back.
+        session.execute(text("""INSERT INTO reporting_ledger_daily
+            SELECT gen_random_uuid(), 'other', DATE '2025-01-01' + (i % 365), 'collection',
+                   'completed','executed',NULL,'saved',1,repeat('a',64),now() FROM generate_series(1,6000) i"""))
+        session.execute(text("ANALYZE reporting_ledger_daily"))
+        explain = session.execute(text("""EXPLAIN (ANALYZE, BUFFERS) SELECT kind,state,result_type,reason,outcome,sum(count)
+            FROM reporting_ledger_daily WHERE source='operations-center' AND day=:day AND kind=:kind
+            GROUP BY kind,state,result_type,reason,outcome"""), {"day": delta.day, "kind": kind})
+        assert "ix_reporting_ledger_day" in " ".join(explain.scalars())
+        session.rollback()

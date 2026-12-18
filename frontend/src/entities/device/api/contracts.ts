@@ -141,9 +141,9 @@ export type SourcingStepDto = {
 }
 
 export type TaskLedgerDto =
-  | { window: number; available: false }
+  | { window: number | null; available: false }
   | {
-      window: number
+      window: number | null
       available: true
       checkedAt: number
       lastProgressAt: number | null

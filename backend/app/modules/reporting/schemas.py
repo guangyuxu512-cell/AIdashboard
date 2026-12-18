@@ -1,6 +1,7 @@
 import json
 import re
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
+from uuid import UUID
 from typing import Annotated, Any, Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, TypeAdapter, field_validator, model_validator
@@ -301,3 +302,28 @@ class SnapshotStatus(Contract):
     received_parts: list[ReceivedSnapshotPart]
     completed: bool
     group_count: int
+
+
+class LedgerDayItem(Contract):
+    kind: str = Field(pattern=r"^[a-z][a-z0-9_-]{0,39}$")
+    state: Literal["completed", "failed"]
+    result_type: Literal["executed", "reused", "business"]
+    reason: Literal["expired", "verify", "network", "missing_data", "rule", "rejected",
+                    "unconfirmed", "conflict", "system"] | None
+    outcome: str = Field(pattern=r"^[a-z][a-z_]{0,31}$")
+    count: int = Field(strict=True, ge=1)
+
+
+class LedgerDayDelta(LedgerDayItem):
+    schema_version: Literal["1.0"]
+    event_id: UUID
+    source: Literal["operations-center"]
+    action: Literal["ledger.daily"]
+    day: date = Field(alias="date")
+    count: int = Field(strict=True, ge=1, le=500)
+
+    @model_validator(mode="after")
+    def check_reason(self):
+        if (self.state == "failed") != bool(self.reason):
+            raise ValueError("failed tasks need a reason")
+        return self

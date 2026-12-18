@@ -381,3 +381,36 @@ def test_overview_uses_human_reporting_auth_and_returns_no_store(store):
         card, = live.json()["shops"]
         assert set(card) == {"id", "name", "progress"}
         assert (card["id"], card["name"], card["progress"]["status"]) == ("jst:10", "水物语", "working")
+
+
+def test_ledger_day_ack_aggregates_without_item_or_heartbeat_side_effect(store):
+    factory, token = store
+    app = create_app()
+    app.dependency_overrides[get_reporting_session] = lambda: factory()
+    path = "/api/v1/reporting/ledger-days"
+    data = dict(source="operations-center", schemaVersion="1.0", action="ledger.daily", eventId=str(uuid4()),
+                date="2026-12-18", kind="sourcing", state="completed", resultType="business", reason=None,
+                outcome="rejected", count=15)
+    with TestClient(app) as client:
+        assert client.post(path, json=data).status_code == 401
+        app.dependency_overrides[get_reporting_principal] = lambda: HumanPrincipal(
+            user_id=uuid4(), display_name="test", api_token_id=uuid4())
+        assert client.post(path, json=data).status_code == 403
+        app.dependency_overrides[get_reporting_principal] = lambda: HumanPrincipal(
+            user_id=uuid4(), display_name="test", api_token_id=token)
+        first = client.post(path, json=data)
+        assert first.status_code == 201 and first.json()["eventId"] == data["eventId"]
+        again = client.post(path, json=data)
+        assert again.status_code == 200 and again.json()["duplicate"]
+        assert client.post(path, json={**data, "count": 8}).status_code == 409
+        assert client.post(path, json={**data, "state": "failed"}).status_code == 422
+        assert client.post(path, json={**data, "eventId": str(uuid4()), "count": 7}).status_code == 201
+        assert client.get(path, params={"date": data["date"]}).status_code == 403
+        app.dependency_overrides[get_reporting_principal] = lambda: HumanPrincipal(
+            user_id=uuid4(), display_name="test")
+        assert client.post(path, json=data).status_code == 403
+        rows = client.get(path, params={"date": data["date"]})
+        assert rows.status_code == 200 and rows.json() == [
+            dict(kind="sourcing", state="completed", resultType="business", reason=None, outcome="rejected", count=22)]
+        assert client.get(path, params={"date": data["date"], "kind": "listing"}).json() == []
+        assert client.get("/api/v1/reporting/events").json()["total"] == 0
