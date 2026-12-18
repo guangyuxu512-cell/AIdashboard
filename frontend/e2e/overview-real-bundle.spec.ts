@@ -1161,6 +1161,43 @@ test('same sourcing card displays both stages without adding a visitor card', as
   await source.screenshot({ path:testInfo.outputPath('sourcing.png') })
 })
 
+test('sourcing ledger stays in the same group with live counts, reasons and an independent clock', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1755, height: 906 })
+  await page.clock.install({ time: new Date(stamp) })
+  await stubBuiltSite(page)
+  const now = Date.parse(stamp) / 1000
+  await page.route('**/api/v1/devices/sourcing-account-overview', route => route.fulfill({
+    json: { items: [], progress: { observedAt: now, guestState: 'running', groups: {
+      2: {
+        guestSearch: { total: 100, done: 60, failed: 0, until: now + 45 },
+        ledger: { available: true, window: 13, checkedAt: now, lastProgressAt: now - 80,
+          pending: 4, running: 2, retry: 1, review: 2, completed: 38, rejected: 2,
+          baseline: 9, enteredToday: 38, retried: 1, steps: { search: 6, judgment: 3 },
+          reasons: { verify: 1, collection_failed: 2 } },
+      },
+    } } },
+  }))
+  await page.goto('/')
+  const cards = page.locator('[data-board=operations] .overview-track-card')
+  await expect(cards).toHaveCount(operationsGroups.length)
+  const source = cards.filter({ hasText: '待重试' })
+  await expect(source).toHaveCount(1)
+  for (const label of ['待办 4', '执行中 2', '待核查 2', '今日完成 38', '游客图搜 60/100', '商品 9'])
+    await expect(source).toContainText(label)
+  await expect(source).toHaveAttribute('data-active', 'true')
+  await source.screenshot({ path: testInfo.outputPath('ledger.png') })
+  expect(await source.evaluate(el => {
+    const rect = el.getBoundingClientRect()
+    return [...el.querySelectorAll('.overview-card-copy__metrics')].every(line =>
+      line.scrollWidth <= line.clientWidth && line.getBoundingClientRect().bottom <= rect.bottom)
+  })).toBe(true)
+  await source.getByRole('button').click()
+  await expect(page.getByText('13 号 · 找货源任务账本')).toBeVisible()
+  await expect(page.getByText(/最近进展/)).toBeVisible()
+  await expect(page.getByText(/账号需验证 1 · 采集未成功 2/)).toBeVisible()
+  await page.locator('.n-drawer-content').screenshot({ animations: 'disabled', path: testInfo.outputPath('ledger-detail.png') })
+})
+
 test('device details preserve the reference modal proportions and read real status contracts', async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1755, height: 906 })
   await page.clock.setFixedTime(new Date(stamp))

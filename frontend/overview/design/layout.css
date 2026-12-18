@@ -615,6 +615,33 @@
   margin-inline-start: 0;
 }
 
+.overview-shell .overview-track-card--ledger .overview-track-card__body {
+  padding: 3px 10px;
+}
+
+.overview-track-card--ledger .overview-card-copy {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding-block: 1px;
+}
+
+.overview-track-card--ledger .overview-card-copy__heading {
+  width: 100%;
+}
+
+.overview-track-card--ledger .overview-card-copy__metrics {
+  width: 100%;
+  justify-content: space-between;
+  padding-top: 0;
+  border: none;
+  line-height: 1.15;
+}
+
+.overview-ledger-attention {
+  color: var(--overview-amber);
+}
+
 .overview-track-card--empty {
   display: flex;
   align-items: center;

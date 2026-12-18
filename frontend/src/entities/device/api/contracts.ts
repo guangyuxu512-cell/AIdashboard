@@ -140,12 +140,33 @@ export type SourcingStepDto = {
   until: number | null
 }
 
+export type TaskLedgerDto =
+  | { window: number; available: false }
+  | {
+      window: number
+      available: true
+      checkedAt: number
+      lastProgressAt: number | null
+      pending: number
+      running: number
+      retry: number
+      review: number
+      completed: number
+      rejected: number
+      baseline: number
+      enteredToday: number
+      retried: number
+      reasons: Record<string, number>
+      steps: Record<string, number>
+    }
+
 export type SourcingProgressDto = {
   observedAt: number
   guestState: 'running' | 'idle' | 'blocked' | 'stopped' | 'unknown' | null
   groups: Record<string, {
     guestSearch?: SourcingStepDto
     guestDetail?: SourcingStepDto
+    ledger?: TaskLedgerDto
     loginDetail?: SourcingStepDto & {
       running: number
       reason: 'quota' | 'cooldown' | 'queued' | 'account' | 'unconfirmed' | null
