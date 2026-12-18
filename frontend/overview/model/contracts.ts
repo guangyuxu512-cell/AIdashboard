@@ -1,3 +1,5 @@
+import type { TaskLedgerDto } from '@/entities/device/api/contracts'
+
 export type OverviewPeriod = 'today' | 'week' | 'month'
 export type BoardId = 'operations' | 'library' | 'afterSales' | 'listing'
 export type MetricTone = 'neutral' | 'info' | 'success' | 'warning' | 'error'
@@ -137,6 +139,7 @@ export interface TrackCard {
   detail: string
   snapshotGroup?: boolean
   sourcing?: { line: string; title: string }
+  ledger?: TaskLedgerDto
   productCount?: number
   metrics?: ListingCounts
   progress?: ListingProgress

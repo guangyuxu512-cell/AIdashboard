@@ -116,6 +116,7 @@ function showAi(roleId?: string) {
 const detail = ref<{
   title: string
   note?: string
+  ledgerGroupId?: string
   event?: ReportingEvent
   filter?: DetailFilter
   link?: { label: string; href: string }
@@ -221,6 +222,10 @@ const boards = computed(() =>
   })),
 )
 const upper = computed(() => boards.value.slice(0, 2))
+const selectedLedger = computed(() => detail.value.ledgerGroupId
+  ? boards.value.find(board => board.id === 'operations')?.trackCards
+    .find(card => card.id === detail.value.ledgerGroupId)?.ledger
+  : undefined)
 const lower = computed(() => boards.value.slice(2))
 const actors = computed(() =>
   createActorCards(
@@ -330,6 +335,7 @@ function cardDetails(board: Board, card: TrackCard) {
   showDetails({
     title,
     note,
+    ledgerGroupId: card.ledger ? card.id : undefined,
     filter: filter({
       source: sources[board.id],
       ...(card.snapshotGroup ? { groupId: card.id } : { shopId: card.id }),
@@ -537,7 +543,7 @@ async function fullscreen() {
       @update="update"
       @retry="synchronizePreferences"
     />
-    <ReportDetails v-model:show="detailOpen" v-bind="detail" />
+    <ReportDetails v-model:show="detailOpen" v-bind="detail" :ledger="selectedLedger" />
     <ControlDetails
       v-model:show="controlOpen"
       :health="health"
