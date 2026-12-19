@@ -8,9 +8,9 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.modules.reporting.exceptions import ReportingConflict, ReportingForbidden
-from app.modules.reporting.models import ReportingEvent
+from app.modules.reporting.models import LedgerDaily, ReportingEvent
 from app.modules.reporting.repository import ReportingRepository
-from app.modules.reporting.schemas import EventCreate
+from app.modules.reporting.schemas import EventCreate, LedgerDayDelta, LedgerDayItem, Receipt
 from app.modules.reporting.snapshots import accept_snapshot_part
 
 
@@ -70,6 +70,31 @@ class ReportingService:
             if previous.digest != digest:
                 raise ReportingConflict() from None
             return previous, True
+
+    def ingest_ledger_day(self, data: LedgerDayDelta, token_id: UUID | None) -> Receipt:
+        if token_id is None or not self.repository.authorized(data.source, token_id):
+            raise ReportingForbidden()
+        raw = json.dumps(data.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
+        digest = hashlib.sha256(raw.encode()).hexdigest()
+        duplicate = self.repository.ledger_delta(data.event_id) is not None
+        if not duplicate:
+            try:
+                self.repository.save_ledger_delta(LedgerDaily(
+                    **data.model_dump(exclude={"schema_version", "action"}),
+                    digest=digest, accepted_at=datetime.now(UTC)))
+                self.session.commit()
+            except IntegrityError:
+                self.session.rollback()
+                duplicate = True
+        row = self.repository.ledger_delta(data.event_id)
+        if row is None or row.digest != digest:
+            raise ReportingConflict()
+        return Receipt(event_id=str(row.event_id), duplicate=duplicate,
+                       accepted_at=row.accepted_at.replace(tzinfo=UTC) if not row.accepted_at.tzinfo else row.accepted_at)
+
+    def ledger_day(self, day: date, kind: str | None) -> list[LedgerDayItem]:
+        return [LedgerDayItem(kind=k, state=s, result_type=r, reason=e, outcome=o, count=n)
+                for k, s, r, e, o, n in self.repository.ledger_day(day, kind)]
 
     def daily_summary(self, day: date, source: str | None, page: int = 1, page_size: int = 100):
         zone = ZoneInfo("Asia/Shanghai")

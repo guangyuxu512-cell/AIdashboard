@@ -50,7 +50,7 @@ const traceFields = (row: ReportingEvent) =>
     <NDrawerContent :title="title" closable>
       <p v-if="note">{{ note }}</p>
       <section v-if="ledgerGroupId" class="overview-event-detail">
-        <strong>{{ ledger ? ledger.window + ' 号 · ' : '' }}找货源任务账本</strong>
+        <strong>{{ ledger?.window ? ledger.window + ' 号 · ' : '' }}找货源任务账本</strong>
         <template v-if="ledger?.available">
           <small>{{ ledger.lastProgressAt
             ? '最近进展 ' + displayTime(new Date(ledger.lastProgressAt * 1000).toISOString())

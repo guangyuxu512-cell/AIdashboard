@@ -24,6 +24,7 @@ from app.modules.reporting.overview import (
 )
 from app.modules.reporting.system_activity import SystemActivityRead, read_system_activity
 from app.modules.reporting.pagination import decode_cursor, encode_cursor
+from app.modules.reporting.schemas import LedgerDayDelta, LedgerDayItem
 from app.modules.reporting.schemas import (DailySummary, EventCreate, EventPage, EventRead, GroupCollectionPage,
     GroupCollectionRead, GroupSnapshotPage, GroupSnapshotRead, Receipt, ReceivedSnapshotPart, SnapshotStatus, SnapshotWatermark,
     SourceAuditRead, SourceTokenRead, SummaryItem, WorkEventRead, WorkPage)
@@ -63,6 +64,26 @@ def ingest_event(data: EventCreate, response: Response,
     response.status_code = status.HTTP_200_OK if duplicate else status.HTTP_201_CREATED
     response.headers["Cache-Control"] = "no-store"
     return Receipt(event_id=row.event_id, accepted_at=row.accepted_at, duplicate=duplicate)
+
+
+@router.post("/ledger-days", tags=["reporting"], response_model=Receipt, status_code=201)
+def record_ledger_day(data: LedgerDayDelta, response: Response,
+                      principal: Annotated[HumanPrincipal, Depends(get_reporting_principal)],
+                      service: Annotated[ReportingService, Depends(get_service)]) -> Receipt:
+    receipt = service.ingest_ledger_day(data, principal.api_token_id)
+    response.status_code = 200 if receipt.duplicate else 201
+    response.headers["Cache-Control"] = "no-store"
+    return receipt
+
+
+@router.get("/ledger-days", tags=["reporting"], response_model=list[LedgerDayItem])
+def get_ledger_day(response: Response, principal: Annotated[HumanPrincipal, Depends(get_reporting_principal)],
+                   service: Annotated[ReportingService, Depends(get_service)], day: date = Query(alias="date"),
+                   kind: str | None = Query(None, max_length=40)) -> list[LedgerDayItem]:
+    response.headers["Cache-Control"] = "no-store"
+    if principal.api_token_id is not None:
+        raise ReportingForbidden()
+    return service.ledger_day(day, kind)
 
 
 @router.get("/events", tags=["reporting"], response_model=EventPage)

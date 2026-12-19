@@ -6,7 +6,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
-from app.modules.reporting.models import ReportingActorCurrent, ReportingEvent, ReportingGroupActorCurrent, ReportingSourceToken, ReportingWorkCurrent
+from app.modules.reporting.models import LedgerDaily, ReportingActorCurrent, ReportingEvent, ReportingGroupActorCurrent, ReportingSourceToken, ReportingWorkCurrent
 from app.modules.reporting.exceptions import ReportingConflict
 from app.modules.reporting.schemas import LISTING_PROGRESS
 from app.modules.reporting.snapshot_models import GroupSnapshot, GroupSnapshotCurrent, GroupSnapshotEntry, GroupSnapshotPart
@@ -18,6 +18,21 @@ class ReportingRepository:
 
     def authorized(self, source: str, token_id: UUID) -> bool:
         return self.session.get(ReportingSourceToken, (source, token_id)) is not None
+
+    def ledger_delta(self, event_id: UUID):
+        return self.session.get(LedgerDaily, event_id, populate_existing=True)
+
+    def save_ledger_delta(self, item: LedgerDaily):
+        self.session.add(item)
+        self.session.flush()
+
+    def ledger_day(self, day, kind):
+        dims = (LedgerDaily.kind, LedgerDaily.state, LedgerDaily.result_type, LedgerDaily.reason, LedgerDaily.outcome)
+        query = select(*dims, func.sum(LedgerDaily.count)).where(
+            LedgerDaily.source == "operations-center", LedgerDaily.day == day)
+        if kind is not None:
+            query = query.where(LedgerDaily.kind == kind)
+        return self.session.execute(query.group_by(*dims).order_by(*dims)).all()
 
     def get_event(self, source: str, event_id: str) -> ReportingEvent | None:
         return self.session.get(ReportingEvent, (source, event_id))

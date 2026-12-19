@@ -42,7 +42,7 @@ const emit = defineEmits<{ detail: [card: TrackCard] }>()
           >
             {{ card.activity.label }}
           </NTag>
-          <span v-else-if="card.ledger" class="overview-muted">{{ card.ledger.window }}号</span>
+          <span v-else-if="card.ledger?.window" class="overview-muted">{{ card.ledger.window }}号</span>
         </span>
         <template v-if="card.ledger?.available">
           <span class="overview-card-copy__metrics">
