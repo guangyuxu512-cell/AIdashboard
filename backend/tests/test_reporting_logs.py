@@ -233,3 +233,18 @@ def test_warning_aggregation_and_recovered_queue(tmp_path, monkeypatch):
     assert [(r.source, r.event_type, r.count) for r in sent] == [
         ("control-center", "queue.full", 4), ("reporting", "error", 3)]
     assert "never-store-me" not in str(sent)
+
+
+def test_overview_vhost_allows_only_the_log_reader():
+    import re
+    from pathlib import Path
+
+    host = Path(__file__).resolve().parents[2] / "deploy/production/host-nginx-mirgeagent.conf"
+    config = host.read_text(encoding="utf-8")
+    pattern, location = next((pattern, block) for pattern, block in
+                            re.findall(r"location ~ (\S+) \{([^}]+)\}", config) if "reporting/" in pattern)
+    assert re.fullmatch(pattern, LOG_PATH)
+    assert "limit_except GET { deny all;" in location
+    assert re.fullmatch(pattern, "/api/v1/reporting/overview")
+    for suffix in ("/summary", "/other", "s", "/"):
+        assert not re.fullmatch(pattern, LOG_PATH + suffix)

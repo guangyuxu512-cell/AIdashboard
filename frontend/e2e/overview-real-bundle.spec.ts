@@ -1376,11 +1376,16 @@ test('old completed reports do not remain on AI cards and actual self-reported w
   await expect(rail.locator('.overview-role')).toHaveAttribute('data-active', 'true')
   status = 'completed'
   await page.reload()
+  await expect(rail).toContainText('运营中心选品')
+  await expect(rail.locator('.overview-role')).toHaveCount(1)
   await expect(rail.locator('.overview-role')).toHaveAttribute('data-active', 'false')
   await expect(rail).toContainText('已完成')
   status = 'working'
   connected = false
   await page.reload()
+  // The four empty placeholders render before the actor response on a cold reload.
+  await expect(rail).toContainText('上报名')
+  await expect(rail.locator('.overview-role')).toHaveCount(1)
   await expect(rail.locator('.overview-role')).toHaveAttribute('data-active', 'true')
   await expect(rail).not.toContainText('旧选品 AI')
 })

@@ -52,4 +52,17 @@ def test_backfill_existing_history_and_refuse_destructive_downgrade():
     with engine.connect() as connection:
         assert connection.scalar(text("select count(*) from reporting_events")) == 10000
         assert connection.scalar(text("select count(*) from reporting_work_current")) == 2500
+    from uuid import uuid4
+    from sqlalchemy.orm import Session
+    from app.siyu_log_agent import LogRecord
+    from app.modules.reporting.log_service import LogService
+
+    with Session(engine) as db:
+        LogService(db).local(LogRecord(schema_version="1.0", event_id=uuid4(), occurred_at=base,
+                            source="reporting", category="runtime", level="info", event_type="started"))
+    with pytest.raises(RuntimeError, match="Retain logs"):
+        command.downgrade(cfg, "reporting_0008")
+    with engine.connect() as connection:
+        assert connection.scalar(text("select version_num from reporting_alembic_version")) == "reporting_0009"
+        assert connection.scalar(text("select count(*) from reporting_logs")) == 1
     engine.dispose()
