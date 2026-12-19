@@ -70,6 +70,7 @@ import ControlStatusBar from './ui/ControlStatusBar.vue'
 import DisplaySettings from './ui/DisplaySettings.vue'
 import OverviewIcon from './ui/OverviewIcon.vue'
 import ReportDetails from './ui/ReportDetails.vue'
+import ServerLogs from './ui/ServerLogs.vue'
 
 const auth = useAuthStore()
 const theme = useOverviewTheme()
@@ -92,6 +93,7 @@ const period = computed<OverviewPeriod>({
 })
 const now = useTimestamp({ interval: 5000 })
 const liveClock = computed(() => displayClock(now.value))
+const logsOpen = ref(false)
 const settingsOpen = ref(false)
 const { preferences, update, ready: preferencesReady, saving: preferencesSaving,
   syncing: preferencesSyncing, syncFailed: preferencesSyncFailed, synchronize: synchronizePreferences } =
@@ -102,7 +104,7 @@ const aiOpen = ref(false)
 const activeDevice = ref<string>()
 const activeAiRole = ref<string>()
 useOverviewUpdate(() => auth.isAuthenticated && !settingsOpen.value && !detailOpen.value &&
-  !controlOpen.value && !aiOpen.value)
+  !controlOpen.value && !aiOpen.value && !logsOpen.value)
 const anomaliesOnly = ref(false)
 function showControl(deviceId?: string, onlyAbnormal = false) {
   anomaliesOnly.value = onlyAbnormal
@@ -433,6 +435,9 @@ async function fullscreen() {
           />
           异常排查
         </NButton>
+        <AppButton v-if="overview.data.value?.logsEnabled" size="small" @click="logsOpen = true">
+          系统日志
+        </AppButton>
         <AppButton size="small" @click="settingsOpen = true">
           <NIcon :component="Settings2" aria-hidden="true" /> 卡片设置
         </AppButton>
@@ -533,6 +538,7 @@ async function fullscreen() {
         @manage="showAi"
       />
     </div>
+    <ServerLogs v-if="logsOpen && overview.data.value?.logsEnabled" v-model:show="logsOpen" />
     <DisplaySettings
       v-model:show="settingsOpen"
       :boards="boards"

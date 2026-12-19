@@ -129,3 +129,26 @@ class LedgerDaily(ReportingBase):
     count: Mapped[int] = mapped_column(Integer)
     digest: Mapped[str] = mapped_column(String(64))
     accepted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class ReportingLog(ReportingBase):
+    __tablename__ = "reporting_logs"
+    source: Mapped[str] = mapped_column(String(80), primary_key=True)
+    event_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    accepted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    category: Mapped[str] = mapped_column(String(16), nullable=False)
+    level: Mapped[str] = mapped_column(String(12), nullable=False)
+    ledger_task_id: Mapped[UUID | None] = mapped_column(Uuid())
+    request_id: Mapped[UUID | None] = mapped_column(Uuid())
+    digest: Mapped[str] = mapped_column(String(64), nullable=False)
+    producer_token_id: Mapped[UUID | None] = mapped_column(Uuid())
+    payload: Mapped[dict] = mapped_column(JSON, nullable=False)
+    __table_args__ = (
+        Index("ix_log_time", "occurred_at", "source", "event_id"),
+        Index("ix_log_source_time", "source", "occurred_at", "event_id"),
+        Index("ix_log_expiry", "expires_at"),
+        Index("ix_log_ledger", "ledger_task_id", "occurred_at"),
+        Index("ix_log_request", "request_id"),
+    )

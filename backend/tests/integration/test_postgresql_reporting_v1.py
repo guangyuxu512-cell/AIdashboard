@@ -25,7 +25,7 @@ def store():
     engine = create_engine(url, pool_size=20, max_overflow=5)
     with engine.connect() as connection:
         assert connection.scalar(text("select current_database()")) == "control_center_feat_ai_reporting_ci"
-        assert connection.scalar(text("select version_num from reporting_alembic_version")) == "reporting_0008"
+        assert connection.scalar(text("select version_num from reporting_alembic_version")) == "reporting_0009"
     source, token = "ci-" + uuid4().hex, uuid4()
     factory = sessionmaker(bind=engine, expire_on_commit=False)
     with factory() as session:
@@ -306,3 +306,34 @@ def test_ledger_deltas_concurrent_retries_and_day_index(store):
             GROUP BY kind,state,result_type,reason,outcome"""), {"day": delta.day, "kind": kind})
         assert "ix_reporting_ledger_day" in " ".join(explain.scalars())
         session.rollback()
+
+
+def test_log_replay_is_atomic_without_activity_side_effects(store):
+    from app.modules.reporting.log_service import LogService
+    from app.modules.reporting.models import ReportingLog
+    from app.siyu_log_agent import LogRecord
+
+    factory, _, token = store
+    event = LogRecord(schema_version="1.0", event_id=uuid4(), occurred_at=datetime.now(UTC),
+                      source="product-library", category="operation", level="info",
+                      ledger_task_id=uuid4(), event_type="product.move")
+    with factory.begin() as db:
+        db.add(ReportingSourceToken(source=event.source, token_id=token))
+
+    def deliver(_):
+        with factory() as db:
+            return LogService(db).submit(event, token).duplicate
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        assert sum(pool.map(deliver, range(12))) == 11
+    with factory() as db:
+        page = LogService(db).read(ledger_id=event.ledger_task_id)
+        assert len(page.items) == 1 and page.items[0].event == event
+        assert page.storage_bytes > 0
+        assert db.get(ReportingEvent, (event.source, str(event.event_id))) is None
+        assert db.get(ReportingLog, (event.source, str(event.event_id))) is not None
+        row = db.get(ReportingLog, (event.source, str(event.event_id)))
+        row.expires_at = datetime.now(UTC) - timedelta(seconds=10)
+        db.commit()
+        assert LogService(db).cleanup()[0] >= 1
+        assert not LogService(db).read(ledger_id=event.ledger_task_id).items

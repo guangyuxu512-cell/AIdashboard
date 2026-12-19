@@ -4,10 +4,10 @@ import json
 from datetime import UTC, datetime
 
 from app.modules.reporting.exceptions import ReportingCursorInvalid
-from app.modules.reporting.models import ReportingEvent
+from app.modules.reporting.models import ReportingEvent, ReportingLog
 
 
-def encode_cursor(event: ReportingEvent) -> str:
+def encode_cursor(event: ReportingEvent | ReportingLog) -> str:
     when = event.occurred_at
     if when.tzinfo is None:  # SQLite test engines store normalized UTC without an offset.
         when = when.replace(tzinfo=UTC)

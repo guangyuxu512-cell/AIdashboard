@@ -21,6 +21,8 @@ from app.modules.human_auth.api import router as human_auth_router
 from app.modules.notifications.api import router as notifications_router
 from app.modules.overview_preferences.api import router as overview_preferences_router
 from app.modules.reporting.api import router as reporting_router
+from app.modules.reporting.log_runtime import prune_forever, submit_local
+from app.siyu_log_agent import install as install_logs
 from app.modules.ai_management.api import router as ai_management_router
 from app.modules.operating_dashboard.api import router as operating_dashboard_router
 from app.modules.schedules.api import router as schedules_router
@@ -48,6 +50,7 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
     reconcile_task = asyncio.create_task(reconcile_lost_tasks_forever())
     offline_reconcile_task = asyncio.create_task(reconcile_offline_devices_forever())
     retention_task = asyncio.create_task(purge_expired_task_events_forever())
+    log_cleanup = asyncio.create_task(prune_forever()) if settings.reporting_logs_enabled else None
     schedule_task = (
         asyncio.create_task(trigger_due_schedules_forever())
         if settings.worker_schedule_execution_enabled and not settings.central_schedules_retired
@@ -59,6 +62,10 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
         reconcile_task.cancel()
         offline_reconcile_task.cancel()
         retention_task.cancel()
+        if log_cleanup is not None:
+            log_cleanup.cancel()
+            with suppress(asyncio.CancelledError):
+                await log_cleanup
         if schedule_task is not None:
             schedule_task.cancel()
         with suppress(asyncio.CancelledError):
@@ -95,6 +102,8 @@ def create_app() -> FastAPI:
             expose_headers=["X-Request-ID", "X-Reporting-Sort"],
         )
     application.add_middleware(RequestLoggingMiddleware)
+    if settings.reporting_logs_enabled:
+        install_logs(application, "control-center", submit_local)
     install_exception_handlers(application)
     application.include_router(health_router)
     application.include_router(human_auth_router)
