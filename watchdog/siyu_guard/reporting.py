@@ -136,7 +136,15 @@ def report_once(root: Path, execution_root: Path, unprotect, *, client_factory=h
                 legacy_items = [{key: value for key, value in item.items() if key != "process_state"}
                                 for item in items]
                 response = client.put(url, headers=headers, json={**payload, "items": legacy_items})
-        return response.status_code == 204
+        if response.status_code != 204:
+            return False
+        try:
+            from siyu_guard.execution_logs import after_heartbeat
+            after_heartbeat(root, origin, headers, response.headers.get("X-Execution-Logs") == "1")
+        except Exception:
+            # Logging cannot change a successful heartbeat or stop recovery.
+            pass
+        return True
     except (KeyError, TypeError, ValueError, OSError, httpx.HTTPError):
         return False
     except Exception:
