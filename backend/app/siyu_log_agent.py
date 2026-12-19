@@ -64,6 +64,8 @@ class LogRecord(BaseModel):
     software_version: str | None = Field(default=None, pattern=r"^(?:[a-f0-9]{7,40}|[0-9]{1,4}(?:\.[0-9]{1,5}){1,3})$")
     device_id: UUID | None = None
     window_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
+    batch_id: UUID | None = None
+    attempt: int | None = Field(default=None, ge=1, le=999999999, strict=True)
     step: str | None = Field(default=None, max_length=24)
     actor_id: UUID | Literal["master", "legacy-admin", "legacy-rpa"] | None = None
     request_id: UUID | None = None
@@ -88,6 +90,8 @@ class LogRecord(BaseModel):
     def safe_codes(self):
         if self.event_type not in KINDS[self.category]:
             raise ValueError("invalid log event")
+        if self.batch_id is not None and self.source != "guest-1688":
+            raise ValueError("invalid batch source")
         if self.source in EXECUTION_STEPS:
             if self.category != "runtime" or self.actor_id is not None or self.operation is not None:
                 raise ValueError("invalid execution log")

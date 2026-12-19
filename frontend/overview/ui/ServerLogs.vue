@@ -76,7 +76,11 @@ function clearSearch() {
   invalid.value = false
 }
 function apply() {
-  const id = input.value.trim()
+  const value = input.value.trim()
+  const id =
+    searchBy.value === 'taskId' && /^[a-f0-9]{32}$/i.test(value)
+      ? value.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5')
+      : value
   invalid.value =
     !!id && !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)
   if (!invalid.value) {
@@ -84,9 +88,16 @@ function apply() {
     refreshKey.value += 1
   }
 }
+function eventTitle(row: ServerLog) {
+  const prefix = row.step ? steps[row.step] + ' · ' : ''
+  if (row.eventType === 'execution.ack' && row.source !== 'guest-1688') {
+    return prefix + (row.step === 'submit' ? '平台已受理' : '回执已接收')
+  }
+  return prefix + eventLabel(row.eventType)
+}
+
 function fields(row: ServerLog) {
   return [
-    ['步骤', row.step && steps[row.step]],
     ['设备', row.deviceId],
     ['窗口', row.windowId],
     ['模块', row.area && areas[row.area]],
@@ -98,7 +109,9 @@ function fields(row: ServerLog) {
     ['店铺', row.shopId],
     ['账本任务', row.ledgerTaskId],
     ['原任务', row.taskId],
+    ['游客批次', row.batchId],
     ['本次执行', row.attemptId],
+    ['执行次数', row.attempt?.toString()],
     ['请求编号', row.requestId],
     ['版本', row.softwareVersion],
   ].filter(([, value]) => !!value)
@@ -189,9 +202,7 @@ function fields(row: ServerLog) {
         class="overview-event-detail"
       >
         <strong
-          >{{ sources[row.source] }} ·
-          {{ row.step ? steps[row.step] + ' · ' : ''
-          }}{{ eventLabel(row.eventType) }}</strong
+          >{{ sources[row.source] }} · {{ eventTitle(row) }}</strong
         >
         <span v-if="row.operation"> · {{ eventLabel(row.operation) }}</span>
         <small
