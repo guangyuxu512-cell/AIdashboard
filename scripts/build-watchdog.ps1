@@ -25,7 +25,7 @@ if ((Test-Path -LiteralPath $build) -or (Test-Path -LiteralPath $out)) {
 New-Item -ItemType Directory -Path $build -Force | Out-Null
 & $Python -m PyInstaller --noconfirm --onedir --noconsole --name siyu-watchdog `
     --distpath $build --workpath (Join-Path $build 'work') --specpath $build `
-    --paths (Join-Path $root 'watchdog') --paths (Join-Path $root 'worker') `
+    --paths (Join-Path $root 'backend/app') --paths (Join-Path $root 'watchdog') --paths (Join-Path $root 'worker') `
     (Join-Path $root 'watchdog\entry.py')
 if ($LASTEXITCODE -ne 0) { throw 'Watchdog packaging failed.' }
 Move-Item -LiteralPath (Join-Path $build 'siyu-watchdog') -Destination $out

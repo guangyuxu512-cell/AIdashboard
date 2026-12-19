@@ -13,9 +13,10 @@ if sys.argv[1:] == ["--self-check"]:
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
     from app.local_config import WindowsDpapiTokenProtector
     from siyu_guard.guard import Guard
+    from siyu_guard.execution_logs import drain
     from siyu_guard.reporting import report_once
     from siyu_guard.ui import ReportConnection
-    assert httpx and psutil and tkinter and Ed25519PublicKey and WindowsDpapiTokenProtector and Guard and report_once and ReportConnection
+    assert httpx and psutil and tkinter and Ed25519PublicKey and WindowsDpapiTokenProtector and Guard and report_once and drain and ReportConnection
     raise SystemExit(0)
 
 if sys.argv[1:] == ["--daemon"]:

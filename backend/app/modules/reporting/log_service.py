@@ -4,6 +4,7 @@ import json
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
+from app.core.config import get_settings
 from app.siyu_log_agent import DEVICE_SOURCES, EXTERNAL, Category, Level, LogRecord, Source
 
 from .exceptions import ReportingConflict, ReportingCursorInvalid, ReportingForbidden, ReportingUnavailable
@@ -51,7 +52,16 @@ class LogService:
     def submit(self, data: LogRecord, token: UUID | None) -> Receipt:
         if token is None or data.source not in EXTERNAL or not ReportingRepository(self.session).authorized(data.source, token):
             raise ReportingForbidden()
+        if data.source == "guest-1688" and not get_settings().reporting_execution_logs_enabled:
+            raise ReportingUnavailable()
         return self._save(data, token)
+
+    def device(self, data: LogRecord, device_id: UUID) -> Receipt:
+        if not get_settings().reporting_execution_logs_enabled:
+            raise ReportingUnavailable()
+        if data.source not in DEVICE_SOURCES or data.device_id is not None:
+            raise ReportingForbidden()
+        return self._save(data.model_copy(update={"device_id": device_id}), None)
 
     def local(self, data: LogRecord) -> Receipt:
         if data.source in EXTERNAL or data.source in DEVICE_SOURCES:

@@ -46,7 +46,8 @@ KINDS = {
 }
 PRODUCT_ID = re.compile(r"(?:[a-zA-Z][a-zA-Z0-9_-]{1,63}:)?[0-9]{8,128}")
 LOG_PATH = "/api/v1/reporting/logs"
-EXTERNAL = ("operations-center", "product-library")
+DEVICE_PATH = "/api/v1/worker/execution-logs"
+EXTERNAL = ("operations-center", "product-library", "guest-1688")
 logger = logging.getLogger("siyu.logs")
 
 
@@ -185,6 +186,8 @@ class LogBuffer:
                 return True
             try:
                 event = LogRecord.model_validate_json(payload)
+                if str(event.event_id) != key:
+                    raise ValueError("mismatched spool identity")
             except ValueError:
                 status, ack = 422, None
             else:
@@ -221,24 +224,27 @@ class RemoteDelivery:
             token = f.read(2049).strip()
         if not token or len(token) > 2048 or any(c.isspace() or not c.isprintable() for c in token):
             raise ValueError("invalid credential")
-        with self.client.stream("POST", self.url, json=record.wire(),
-                                headers={"Authorization": "Bearer " + token}) as response:
-            if response.status_code not in (200, 201):
-                return response.status_code, None
-            raw = bytearray()
-            for chunk in response.iter_bytes():
-                raw.extend(chunk)
-                if len(raw) > 2048:
-                    return 502, None
-            body = json.loads(raw)
-            if body.get("duplicate") is not (response.status_code == 200):
+        return send_record(self.client, self.url, {"Authorization": "Bearer " + token}, record)
+
+
+def send_record(client, url, headers, record):
+    with client.stream("POST", url, json=record.wire(), headers=headers) as response:
+        if response.status_code not in (200, 201):
+            return response.status_code, None
+        raw = bytearray()
+        for chunk in response.iter_bytes():
+            raw.extend(chunk)
+            if len(raw) > 2048:
                 return 502, None
-            try:
-                if datetime.fromisoformat(body.get("acceptedAt")).tzinfo is None:
-                    return 502, None
-            except (TypeError, ValueError):
+        body = json.loads(raw)
+        if body.get("duplicate") is not (response.status_code == 200):
+            return 502, None
+        try:
+            if datetime.fromisoformat(body.get("acceptedAt")).tzinfo is None:
                 return 502, None
-            return response.status_code, body.get("eventId")
+        except (TypeError, ValueError):
+            return 502, None
+        return response.status_code, body.get("eventId")
 
 
 def _action(path, method):
@@ -425,7 +431,7 @@ class LogAgent(logging.Handler):
         if source == "control-center" and path.startswith("/api/v1/reporting/"):
             source = "reporting"
         action = _action(path, method)
-        if path in (LOG_PATH, LOG_PATH + "/summary") and status not in (401, 403):
+        if path in (LOG_PATH, LOG_PATH + "/summary", DEVICE_PATH) and status not in (401, 403):
             return  # never log log shipments, their retries or reads
         target = action
         if status in (401, 403):
