@@ -1,0 +1,13 @@
+# Optional override. Enable only after the reporting migration and the local directory preflight.
+services:
+  backend:
+    environment:
+      BACKEND_REPORTING_LOGS_ENABLED: "${BACKEND_REPORTING_LOGS_ENABLED:-0}"
+      SIYU_LOG_VERSION: "${SIYU_LOG_VERSION:?release version required}"
+      SIYU_LOG_BUFFER_DIR: /var/lib/siyu-logs
+    volumes:
+      - type: bind
+        source: "${SIYU_LOG_HOST_DIR:?local persistent directory required}"
+        target: /var/lib/siyu-logs
+        bind:
+          create_host_path: false

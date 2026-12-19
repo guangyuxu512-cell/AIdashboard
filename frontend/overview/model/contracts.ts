@@ -81,6 +81,7 @@ export interface ReportingEvent {
 }
 
 export interface OverviewReport {
+  logsEnabled?: boolean
   startDate: string
   endDate: string
   generatedAt: string

@@ -1770,3 +1770,41 @@ test('the listing refreshes progress in the background faster than the business 
   await page.clock.runFor(5_000)
   await expect.poll(() => progressReads).toBe(6)
 })
+
+test('server log drawer is opt-in, filters by ledger ID and keeps cursor bounds', async ({ page }) => {
+  await stubBuiltSite(page, { overview: (report) => ({ ...report, logsEnabled: true }) })
+  const requests: URL[] = []
+  const id = '29b37be3-156a-479c-9104-92b271cf1274'
+  const day = '2026-12-03T00:00:00Z'
+  await page.route((url) => url.pathname === '/api/v1/reporting/logs', async (route) => {
+    const url = new URL(route.request().url())
+    requests.push(url)
+    const second = Boolean(url.searchParams.get('cursor'))
+    const source = second ? 'product-library' : 'operations-center'
+    await route.fulfill({ json: {
+      items: [{ event: { eventId: id, occurredAt: stamp, source, ledgerTaskId: id,
+        category: 'operation', level: 'info', eventType: second ? 'ledger.mirror' : 'candidate.move',
+        count: 1 }, acceptedAt: stamp }],
+      summary: [{ source, category: 'operation', level: 'info', records: 2, occurrences: 2 }],
+      nextCursor: second ? null : 'next-page', start: day, end: stamp, storageBytes: 1024, budgetBytes: 3000000000,
+    } })
+  })
+  await page.goto('/')
+  await page.getByRole('button', { name: '系统日志' }).click()
+  await expect(page.getByText('运营中心 · 候选移组')).toBeVisible()
+  await page.getByRole('button', { name: '加载更多' }).click()
+  await expect(page.getByText('商品库 · 上架回执对账')).toBeVisible()
+  expect(requests[1].searchParams.get('start')).toBe(day)
+  expect(requests[1].searchParams.get('end')).toBe(stamp)
+  const input = page.getByPlaceholder('可输入完整编号，按回车查询')
+  await input.fill('invalid')
+  await input.press('Enter')
+  await expect(page.getByText('请输入完整的 UUID 编号')).toBeVisible()
+  expect(requests).toHaveLength(2)
+  await input.fill(id)
+  await input.press('Enter')
+  await expect.poll(() => requests.at(-1)?.searchParams.get('ledgerTaskId')).toBe(id)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect(page.getByText('运营中心 · 候选移组')).toBeVisible()
+  if (process.env.SERVER_LOG_PREVIEW) await page.screenshot({ path: process.env.SERVER_LOG_PREVIEW })
+})

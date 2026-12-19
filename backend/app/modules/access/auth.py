@@ -32,5 +32,6 @@ def get_human_principal(
             raise ApiTokenPermissionDeniedError()
     else:
         principal = service.resolve_principal(raw_session_token)
+    request.state.log_actor = principal.api_token_id or principal.user_id
     set_request_user_id(request, principal.user_id)
     return principal

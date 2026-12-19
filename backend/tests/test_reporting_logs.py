@@ -1,0 +1,235 @@
+import sqlite3
+from datetime import UTC, datetime, timedelta
+from uuid import uuid4
+
+import httpx
+import pytest
+from fastapi import FastAPI, Request
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, func, select
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from app.core.config import get_settings
+from app.main import create_app
+from app.modules.access.contracts import HumanPrincipal
+from app.modules.reporting.api import get_reporting_principal
+from app.modules.reporting.database import ReportingBase, get_reporting_session
+from app.modules.reporting.exceptions import ReportingForbidden
+from app.modules.reporting.log_service import LogService
+from app.modules.reporting.models import LedgerDaily, ReportingEvent, ReportingLog, ReportingSourceToken, ReportingWorkCurrent
+from app.siyu_log_agent import LOG_PATH, LogAgent, LogBuffer, LogMiddleware, LogRecord, RemoteDelivery
+
+
+def event(**changes):
+    return dict(dict(schemaVersion="1.0", eventId=str(uuid4()), occurredAt=datetime.now(UTC).isoformat(),
+                     source="operations-center", category="operation", eventType="candidate.move", level="info"), **changes)
+
+
+@pytest.fixture
+def store():
+    engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
+    ReportingBase.metadata.create_all(engine)
+    factory = sessionmaker(engine, expire_on_commit=False)
+    token = uuid4()
+    with factory.begin() as db:
+        db.add(ReportingSourceToken(source="operations-center", token_id=token))
+    yield factory, token
+    engine.dispose()
+
+
+def test_http_isolation_replay_and_whitelist(store, monkeypatch):
+    factory, token = store
+    app = create_app()
+
+    def session():
+        with factory() as db:
+            yield db
+
+    def identity(key):
+        app.dependency_overrides[get_reporting_principal] = lambda: HumanPrincipal(
+            user_id=uuid4(), display_name="test", api_token_id=key)
+
+    app.dependency_overrides[get_reporting_session] = session
+    client = TestClient(app)
+    body = event(ledgerTaskId=str(uuid4()), requestId=str(uuid4()))
+    assert client.post(LOG_PATH, json=body).status_code == 401
+    identity(token)
+    monkeypatch.setattr(get_settings(), "reporting_logs_enabled", False)
+    assert client.post(LOG_PATH, json=body).status_code == 503
+    monkeypatch.setattr(get_settings(), "reporting_logs_enabled", True)
+    for source in ("product-library", "control-center", "reporting"):
+        assert client.post(LOG_PATH, json={**body, "source": source}).status_code == 403
+    for name in ("detail", "eventType", "actorId", "objectId"):
+        bad = client.post(LOG_PATH, json={**body, name: "private-test-value"})
+        assert bad.status_code == 422 and "private-test-value" not in bad.text
+    first = client.post(LOG_PATH, json=body)
+    assert first.status_code == 201 and first.json()["eventId"] == body["eventId"]
+    again = client.post(LOG_PATH, json=body)
+    assert again.status_code == 200 and again.json()["duplicate"]
+    assert first.json()["acceptedAt"] == again.json()["acceptedAt"]
+    assert client.post(LOG_PATH, json={**body, "count": 2}).status_code == 409
+    assert client.get(LOG_PATH).status_code == 403
+    stats = LOG_PATH + "/summary"
+    assert client.get(stats, params={"source": "product-library"}).status_code == 403
+    assert client.get(stats, params={"source": body["source"]}).json() == []
+    technical = event(category="interface", eventType="http.error", level="error", httpStatus=500, count=3)
+    assert client.post(LOG_PATH, json=technical).status_code == 201
+    assert client.get(stats, params={"source": body["source"]}).json() == [
+        dict(source=body["source"], category="interface", level="error", records=1, occurrences=3)]
+    identity(None)
+    assert client.post(LOG_PATH, json=body).status_code == 403
+    answer = client.get(LOG_PATH, params={"ledgerTaskId": body["ledgerTaskId"]})
+    assert answer.status_code == 200 and answer.headers["cache-control"] == "no-store"
+    assert answer.json()["items"][0]["event"]["requestId"] == body["requestId"]
+    assert client.get(LOG_PATH, params={"requestId": str(uuid4())}).json()["items"] == []
+    assert client.get(LOG_PATH, params={"cursor": "wrong"}).status_code == 422
+    with factory() as db:
+        for table in (ReportingEvent, ReportingWorkCurrent, LedgerDaily):
+            assert db.scalar(select(func.count()).select_from(table)) == 0
+
+
+def test_cursor_retention_and_equal_ids(store):
+    factory, token = store
+    now = datetime.now(UTC)
+    with factory() as db:
+        service = LogService(db)
+        for category, action in (("operation", "candidate.move"), ("security", "auth.denied"),
+                                 ("runtime", "started"), ("interface", "http.slow")):
+            data = LogRecord.model_validate(event(category=category, eventType=action,
+                                                  occurredAt=now, count=2, httpStatus=200))
+            service.submit(data, token)
+            with pytest.raises(ReportingForbidden):
+                service.local(data)
+            service.local(data.model_copy(update={"source": "reporting"}))
+        first = service.read(limit=3)
+        second = service.read(cursor=first.next_cursor, limit=5, end=first.end)
+        assert second.next_cursor is None
+        assert len({(x.event.event_id, x.event.source) for x in first.items + second.items}) == 8
+        assert sum(row.occurrences for row in first.summary) == 16
+        assert len(service.read(source="reporting", category="security").items) == 1
+        assert service.cleanup(now + timedelta(days=30))[0] == 0
+        for days, number in ((31, 4), (181, 2), (366, 2)):
+            assert service.cleanup(now + timedelta(days=days))[0] == number
+        assert not service.read().items
+
+
+def test_restart_after_lost_ack_and_invalid_ack(store, tmp_path):
+    factory, token = store
+    path = tmp_path / "pending"
+    spool = LogBuffer(path)
+    spool.put(LogRecord.model_validate(event()))
+
+    def lose_ack(data):
+        with factory() as db:
+            LogService(db).submit(data, token)
+        raise TimeoutError
+
+    assert not spool.deliver_one(lose_ack, 100)
+    reopened = LogBuffer(path)
+    assert not reopened.deliver_one(lose_ack, 101)
+    assert not reopened.deliver_one(lambda record: (200, "wrong-id"), 103)
+    with factory() as db:
+        def confirm(data):
+            ack = LogService(db).submit(data, token)
+            assert ack.duplicate
+            return 200, ack.event_id
+        assert reopened.deliver_one(confirm, 110)
+        assert not reopened.deliver_one(confirm, 120)
+        assert db.scalar(select(func.count()).select_from(ReportingLog)) == 1
+
+
+def test_spool_capacity_quarantine_and_unknown_version(tmp_path):
+    spool = LogBuffer(tmp_path / "buffer", capacity=2)
+    spool.put(LogRecord.model_validate(event(category="runtime", eventType="error")))
+    spool.put(LogRecord.model_validate(event()))
+    spool.put(LogRecord.model_validate(event(category="security", eventType="auth.denied")))
+    with pytest.raises(OverflowError):
+        spool.put(LogRecord.model_validate(event()))
+    assert spool.deliver_one(lambda _: (409, None), 100)
+    assert spool.deliver_one(lambda row: (201, str(row.event_id)), 101)
+    assert not spool.deliver_one(lambda _: pytest.fail(), 999)
+    with sqlite3.connect(spool.path) as db:
+        assert db.execute("select count(*) from pending where blocked=1").fetchone() == (1,)
+        db.execute("pragma user_version=7")
+    db.close()
+    with pytest.raises(ValueError):
+        LogBuffer(spool.path).connect()
+
+
+def test_private_input_excluded_and_disk_full_does_not_break_response(tmp_path, monkeypatch):
+    sent = []
+    agent = LogAgent("control-center", tmp_path, None)
+    monkeypatch.setattr(agent.buffer, "put", sent.append)
+    app = FastAPI()
+    app.add_middleware(LogMiddleware, agent=agent)
+
+    @app.post("/api/v1/auth/login")
+    def login(request: Request):
+        request.state.request_log_user_id = str(uuid4())
+        return {"ok": True}
+
+    @app.put("/api/v1/reporting/sources/{source}/tokens/{token_id}")
+    def bind():
+        return {}
+
+    @app.get("/broken")
+    def broken():
+        raise RuntimeError("private-test-value")
+
+    client = TestClient(app, raise_server_exceptions=False)
+    assert client.post("/api/v1/auth/login?q=private-test-value", json={"value": "private-test-value"}).status_code == 200
+    assert client.put("/api/v1/reporting/sources/other/tokens/" + str(uuid4())).status_code == 200
+    assert client.get("/broken").status_code == 500
+    assert [(x.source, x.event_type) for x in sent] == [
+        ("control-center", "auth.login"), ("reporting", "source.change"), ("control-center", "http.error")]
+    assert all("private-test-value" not in x.model_dump_json() for x in sent)
+    assert sent[0].actor_id and sent[1].object_type == "token"
+    def full(row):
+        raise OSError
+    monkeypatch.setattr(agent.buffer, "put", full)
+    assert client.post("/api/v1/auth/login").status_code == 200
+    assert agent.dropped == 1
+
+
+def test_https_only_and_ack(tmp_path):
+    file = tmp_path / "test-value"
+    file.write_text(uuid4().hex, encoding="ascii")
+    for base in ("http://local", "https://user@test", "https://test?foo=1", "https://test/other"):
+        with pytest.raises(ValueError):
+            RemoteDelivery(base, file)
+    transport = RemoteDelivery("https://example.invalid", file)
+    transport.client.close()
+    data = LogRecord.model_validate(event())
+    def post(req):
+        assert req.url.path == LOG_PATH and "authorization" in req.headers
+        assert req.read() and req.method == "POST"
+        return httpx.Response(201, json={"eventId": str(data.event_id), "duplicate": False,
+                                         "acceptedAt": datetime.now(UTC).isoformat()})
+    with httpx.Client(transport=httpx.MockTransport(post)) as client:
+        transport.client = client
+        assert transport(data) == (201, str(data.event_id))
+
+    for ack in ({"duplicate": False, "acceptedAt": "invalid"}, {"duplicate": True, "acceptedAt": data.occurred_at.isoformat()}):
+        with httpx.Client(transport=httpx.MockTransport(
+                lambda _: httpx.Response(201, json=dict(eventId=str(data.event_id), **ack)))) as client:
+            transport.client = client
+            assert transport(data) == (502, None)
+
+
+def test_warning_aggregation_and_recovered_queue(tmp_path, monkeypatch):
+    import logging
+    agent = LogAgent("control-center", tmp_path, None)
+    sent = []
+    agent.dropped = 4
+    monkeypatch.setattr(agent.buffer, "put", lambda _: (_ for _ in ()).throw(OSError()))
+    agent.flush_counts()
+    assert agent.dropped == 4
+    for _ in range(3):
+        agent.handle(logging.LogRecord("app.modules.reporting.verify", logging.ERROR, "", 1, "never-store-me", (), None))
+    monkeypatch.setattr(agent.buffer, "put", sent.append)
+    agent.flush_counts()
+    assert agent.dropped == 0
+    assert [(r.source, r.event_type, r.count) for r in sent] == [
+        ("control-center", "queue.full", 4), ("reporting", "error", 3)]
+    assert "never-store-me" not in str(sent)

@@ -43,7 +43,7 @@ def test_backfill_existing_history_and_refuse_destructive_downgrade():
         connection.execute(insert(ReportingEvent), rows)
     command.upgrade(cfg, "head")
     with engine.connect() as connection:
-        assert connection.scalar(text("select version_num from reporting_alembic_version")) == "reporting_0008"
+        assert connection.scalar(text("select version_num from reporting_alembic_version")) == "reporting_0009"
         assert connection.scalar(text("select count(*) from reporting_events")) == 10000
         assert connection.scalar(text("select count(*) from reporting_work_current")) == 2500
         assert connection.scalar(text("select count(*) from reporting_work_current where state_sequence != 4")) == 0

@@ -9,7 +9,11 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core.config import get_settings
 from app.core.database import get_database_session
+from app.siyu_log_agent import EXTERNAL, LOG_PATH, Category, Level, LogRecord, Source
+from app.modules.reporting.log_service import LogCount, LogPage, LogService
+from app.modules.reporting.exceptions import ReportingUnavailable
 from app.modules.access.auth import get_human_principal
 from app.modules.access.contracts import ActorContext, HumanPrincipal
 from app.modules.access.dependencies import get_super_account
@@ -52,6 +56,48 @@ def get_reporting_principal(
     if principal.api_token_id is not None and principal.api_team_ids is not None:
         raise ReportingForbidden()
     return principal
+
+
+def get_logs(session: Annotated[Session, Depends(get_reporting_session)]) -> LogService:
+    if not get_settings().reporting_logs_enabled:
+        raise ReportingUnavailable()
+    return LogService(session)
+
+
+@router.post("/logs", tags=["reporting"], summary="上报系统日志", response_model=Receipt, status_code=201)
+def record_log(data: LogRecord, response: Response,
+               principal: Annotated[HumanPrincipal, Depends(get_reporting_principal)],
+               service: Annotated[LogService, Depends(get_logs)]) -> Receipt:
+    receipt = service.submit(data, principal.api_token_id)
+    response.status_code = 200 if receipt.duplicate else 201
+    response.headers["Cache-Control"] = "no-store"
+    return receipt
+
+
+@router.get("/logs/summary", tags=["reporting"], summary="查看授权系统的异常统计", response_model=list[LogCount])
+def summarize_logs(response: Response, source: Source,
+                   principal: Annotated[HumanPrincipal, Depends(get_reporting_principal)],
+                   service: Annotated[LogService, Depends(get_logs)]) -> list[LogCount]:
+    response.headers["Cache-Control"] = "no-store"
+    return service.exceptions(source, principal.api_token_id)
+
+
+@router.get("/logs", tags=["reporting-admin"], response_model=LogPage)
+def list_logs(response: Response,
+              principal: Annotated[HumanPrincipal, Depends(get_reporting_principal)],
+              service: Annotated[LogService, Depends(get_logs)],
+              source: Source | None = None, category: Category | None = None, level: Level | None = None,
+              ledger_id: UUID | None = Query(None, alias="ledgerTaskId"),
+              request_id: UUID | None = Query(None, alias="requestId"),
+              start: AwareDatetime | None = None, end: AwareDatetime | None = None,
+              cursor: str | None = Query(None, max_length=2048),
+              limit: int = Query(30, ge=1, le=100)) -> LogPage:
+    if principal.api_token_id is not None:
+        raise ReportingForbidden()
+    response.headers["Cache-Control"] = "no-store"
+    _consistent_snapshot_read(service.session)
+    return service.read(source=source, category=category, level=level, ledger_id=ledger_id,
+                        request_id=request_id, start=start, end=end, cursor=cursor, limit=limit)
 
 
 @router.post("/events", tags=["reporting"], response_model=Receipt, status_code=status.HTTP_201_CREATED)
@@ -234,7 +280,9 @@ def get_overview(response: Response,
     if view == "system-activity":
         return read_system_activity(service.session)
     _consistent_snapshot_read(service.session)
-    return read_overview(service.session, period)
+    overview = read_overview(service.session, period)
+    overview.logs_enabled = get_settings().reporting_logs_enabled
+    return overview
 
 
 @router.get('/overview/system-activity', tags=['reporting'], response_model=SystemActivityRead)
@@ -325,7 +373,10 @@ def authorize_source(source: str, token_id: UUID, response: Response,
         raise ReportingTokenInvalid()
     token = central.get(ApiToken, token_id)
     if (token is None or not token.enabled or token.revoked_at is not None or token.team_ids is not None
-            or not isinstance(token.permissions, list) or WRITE_PERMISSION not in token.permissions):
+            or not isinstance(token.permissions, list) or
+            (WRITE_PERMISSION not in token.permissions
+             and not (source in EXTERNAL and f"POST {LOG_PATH}" in token.permissions)
+             and f"GET {LOG_PATH}/summary" not in token.permissions)):
         raise ReportingTokenInvalid()
     if token.expires_at is not None:
         expires = token.expires_at if token.expires_at.tzinfo else token.expires_at.replace(tzinfo=UTC)
