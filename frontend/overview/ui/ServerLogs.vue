@@ -15,6 +15,7 @@ import {
   readLogs,
   reasonLabel,
   sources,
+  steps,
   type LogFilters,
   type ServerLog,
 } from '../model/server-logs'
@@ -24,7 +25,7 @@ const source = ref<string | null>(null)
 const category = ref<string | null>(null)
 const level = ref<string | null>(null)
 const days = ref(1)
-const searchBy = ref<'ledgerTaskId' | 'requestId'>('ledgerTaskId')
+const searchBy = ref<'ledgerTaskId' | 'requestId' | 'taskId'>('ledgerTaskId')
 const input = ref('')
 const applied = ref<LogFilters>({})
 const invalid = ref(false)
@@ -85,6 +86,9 @@ function apply() {
 }
 function fields(row: ServerLog) {
   return [
+    ['步骤', row.step && steps[row.step]],
+    ['设备', row.deviceId],
+    ['窗口', row.windowId],
     ['模块', row.area && areas[row.area]],
     ['操作人或授权编号', row.actorId],
     ['对象编号', row.objectId],
@@ -139,6 +143,7 @@ function fields(row: ServerLog) {
             v-model:value="searchBy"
             :options="[
               { label: '账本任务编号', value: 'ledgerTaskId' },
+              { label: '原任务编号', value: 'taskId' },
               { label: '请求编号', value: 'requestId' },
             ]"
             @update:value="clearSearch"
@@ -184,7 +189,9 @@ function fields(row: ServerLog) {
         class="overview-event-detail"
       >
         <strong
-          >{{ sources[row.source] }} · {{ eventLabel(row.eventType) }}</strong
+          >{{ sources[row.source] }} ·
+          {{ row.step ? steps[row.step] + ' · ' : ''
+          }}{{ eventLabel(row.eventType) }}</strong
         >
         <span v-if="row.operation"> · {{ eventLabel(row.operation) }}</span>
         <small

@@ -4,7 +4,7 @@ import json
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
-from app.siyu_log_agent import EXTERNAL, Category, Level, LogRecord, Source
+from app.siyu_log_agent import DEVICE_SOURCES, EXTERNAL, Category, Level, LogRecord, Source
 
 from .exceptions import ReportingConflict, ReportingCursorInvalid, ReportingForbidden, ReportingUnavailable
 from .log_repository import LogRepository
@@ -54,7 +54,7 @@ class LogService:
         return self._save(data, token)
 
     def local(self, data: LogRecord) -> Receipt:
-        if data.source in EXTERNAL:
+        if data.source in EXTERNAL or data.source in DEVICE_SOURCES:
             raise ReportingForbidden()
         return self._save(data, None)
 
@@ -86,13 +86,13 @@ class LogService:
         return self._summary(self.repo.exceptions(source, now - timedelta(days=1), now))
 
     def read(self, *, source=None, category=None, level=None, start=None, end=None,
-             ledger_id=None, request_id=None, cursor=None, limit=30):
+             ledger_id=None, request_id=None, cursor=None, limit=30, task_id=None, executors=False):
         end = _utc(end or datetime.now(UTC))
         start = _utc(start) if start else end - timedelta(days=1)
         if start >= end or end - start > timedelta(days=92):
             raise ReportingCursorInvalid()
         rows, counts = self.repo.search(source=source, category=category, level=level, start=start, end=end,
-            ledger_id=ledger_id, request_id=request_id, cursor=decode_cursor(cursor) if cursor else None, limit=limit)
+            ledger_id=ledger_id, request_id=request_id, task_id=task_id, executors=executors, cursor=decode_cursor(cursor) if cursor else None, limit=limit)
         return LogPage(
             items=[LogItem(event=LogRecord.model_validate(r.payload), accepted_at=_utc(r.accepted_at)) for r in rows[:limit]],
             summary=self._summary(counts),

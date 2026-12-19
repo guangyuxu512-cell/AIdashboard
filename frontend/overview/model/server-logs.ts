@@ -6,6 +6,10 @@ export const sources = {
   'product-library': '商品库',
   'control-center': '中控台',
   reporting: '经营汇总',
+  'sourcing-1688': '1688 采集',
+  'guest-1688': '游客图搜',
+  'listing-tool': '聚水潭上架',
+  workstation: '工作站',
 }
 export const categories = {
   interface: '接口',
@@ -29,7 +33,32 @@ export const areas: Record<string, string> = {
   groups: '分组',
   other: '其他接口',
 }
+export const steps: Record<string, string> = {
+  batch: '游客批次',
+  search: '图搜',
+  detail: '商品详情',
+  shipping: '运费',
+  session: '登录状态',
+  receipt: '回执',
+  cleanup: '到期清理',
+  image: '转存图片',
+  submit: '提交上架',
+  listing: '商品上架',
+  selection: '罗盘选品',
+  marketing: '优惠',
+  precheck: '商品预检',
+  products: '商品管理',
+  skill: '技能执行',
+}
 const events: Record<string, string> = {
+  'execution.start': '开始执行',
+  'execution.ok': '执行成功',
+  'execution.failed': '执行失败',
+  'execution.pending': '结果待核实',
+  'execution.retry': '等待重试',
+  'execution.ack': '确认收齐',
+  'execution.expired': '会话失效',
+  'execution.verify': '需要验证',
   started: '服务启动',
   stopping: '服务停止中',
   warning: '程序警告',
@@ -84,6 +113,10 @@ const source = z.enum([
   'product-library',
   'control-center',
   'reporting',
+  'sourcing-1688',
+  'guest-1688',
+  'listing-tool',
+  'workstation',
 ])
 const category = z.enum(['runtime', 'operation', 'interface', 'security'])
 const level = z.enum(['info', 'warning', 'error'])
@@ -114,6 +147,9 @@ const record = z.object({
   taskId: optional,
   attemptId: optional,
   shopId: optional,
+  step: optional,
+  windowId: optional,
+  deviceId: optional,
 })
 const page = z.object({
   items: z.array(z.object({ event: record, acceptedAt: z.string() })),
@@ -142,6 +178,7 @@ export interface LogFilters {
   source?: string | null
   category?: string | null
   level?: string | null
+  taskId?: string
   ledgerTaskId?: string
   requestId?: string
   start?: string
@@ -150,7 +187,7 @@ export interface LogFilters {
 }
 export async function readLogs(params: LogFilters, signal?: AbortSignal) {
   const { data } = await httpClient.get<unknown>('/api/v1/reporting/logs', {
-    params,
+    params: { ...params, executors: true },
     signal,
   })
   return page.parse(data)

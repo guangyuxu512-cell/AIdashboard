@@ -20,13 +20,23 @@ import httpx
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 from pydantic.alias_generators import to_camel
 
-Source = Literal["operations-center", "product-library", "control-center", "reporting"]
+DEVICE_SOURCES = ("sourcing-1688", "workstation", "listing-tool")
+EXECUTION_STEPS = {
+    "sourcing-1688": {"search", "detail", "shipping", "session", "receipt"},
+    "guest-1688": {"batch", "search", "detail", "receipt", "cleanup"},
+    "listing-tool": {"image", "submit", "listing", "session", "receipt"},
+    "workstation": {"selection", "marketing", "precheck", "products", "skill", "session", "receipt"},
+}
+EXECUTION_EVENTS = {"execution.start", "execution.ok", "execution.failed", "execution.pending",
+                    "execution.retry", "execution.ack", "execution.expired", "execution.verify"}
+Source = Literal["operations-center", "product-library", "control-center", "reporting",
+                 "sourcing-1688", "guest-1688", "listing-tool", "workstation"]
 Category = Literal["runtime", "interface", "operation", "security"]
 Level = Literal["info", "warning", "error"]
 Reason = Literal["expired", "verify", "network", "missing_data", "rule", "rejected", "unconfirmed",
                  "conflict", "system", "unauthorized", "forbidden", "throttled", "slow", "invalid", "capacity"]
 KINDS = {
-    "runtime": {"started", "stopping", "warning", "error", "queue.full", "delivery.blocked"},
+    "runtime": {"started", "stopping", "warning", "error", "queue.full", "delivery.blocked"} | EXECUTION_EVENTS,
     "interface": {"http.error", "http.slow"},
     "operation": {"candidate.move", "capture.correct", "price.change", "group.change", "rule.change",
                   "product.move", "product.update", "product.delete", "transfer.request", "task.change",
@@ -52,6 +62,9 @@ class LogRecord(BaseModel):
     level: Level
     reason: Reason | None = None
     software_version: str | None = Field(default=None, pattern=r"^(?:[a-f0-9]{7,40}|[0-9]{1,4}(?:\.[0-9]{1,5}){1,3})$")
+    device_id: UUID | None = None
+    window_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
+    step: str | None = Field(default=None, max_length=24)
     actor_id: UUID | Literal["master", "legacy-admin", "legacy-rpa"] | None = None
     request_id: UUID | None = None
     ledger_task_id: UUID | None = None
@@ -75,6 +88,18 @@ class LogRecord(BaseModel):
     def safe_codes(self):
         if self.event_type not in KINDS[self.category]:
             raise ValueError("invalid log event")
+        if self.source in EXECUTION_STEPS:
+            if self.category != "runtime" or self.actor_id is not None or self.operation is not None:
+                raise ValueError("invalid execution log")
+            if self.event_type in EXECUTION_EVENTS:
+                if self.step not in EXECUTION_STEPS[self.source]:
+                    raise ValueError("invalid execution step")
+            elif self.step is not None or self.source in DEVICE_SOURCES:
+                raise ValueError("invalid execution event")
+        elif self.step or self.event_type in EXECUTION_EVENTS:
+            raise ValueError("invalid producer")
+        if (self.device_id is not None or self.window_id is not None) and self.source not in DEVICE_SOURCES:
+            raise ValueError("invalid device source")
         if (self.object_id is None) != (self.object_type is None):
             raise ValueError("incomplete object")
         if self.object_id is not None:
