@@ -102,6 +102,7 @@ class OverviewListingResults(Contract):
 
 
 class OverviewRead(Contract):
+    logs_enabled: bool = False
     start_date: date
     end_date: date
     generated_at: datetime

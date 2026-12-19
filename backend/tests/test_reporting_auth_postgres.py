@@ -18,7 +18,7 @@ from app.modules.users.models import User
 pytestmark = pytest.mark.integration
 
 
-def test_real_admin_token_source_scope_and_revocation():
+def test_real_admin_token_source_scope_and_revocation(monkeypatch):
     if not os.environ.get("BACKEND_DATABASE_URL") or not os.environ.get("BACKEND_REPORTING_DATABASE_URL"):
         pytest.skip("dedicated central and reporting PostgreSQL URLs are required")
     central = make_url(os.environ["BACKEND_DATABASE_URL"])
@@ -97,4 +97,44 @@ def test_real_admin_token_source_scope_and_revocation():
         assert client.post("/api/v1/reporting/events", headers=auth, json=body).status_code == 403
         assert client.patch(f"/api/v1/api-tokens/{token_id}/enabled", json={"enabled": False}).status_code == 200
         assert client.post("/api/v1/reporting/events", headers=auth, json=body).status_code == 401
+        from app.core.config import get_settings
+        monkeypatch.setattr(get_settings(), "reporting_logs_enabled", True)
+        _check_log_permissions(client, body)
     engine.dispose()
+
+
+def _check_log_permissions(client, business_event):
+    logs = "/api/v1/reporting/logs"
+    stats = logs + "/summary"
+
+    def grant(permission, source):
+        created = client.post("/api/v1/api-tokens", json={
+            "name": "isolated log test " + uuid4().hex[:8], "permissions": [permission],
+            "team_ids": None, "enabled": True, "recoverable": False,
+        })
+        assert created.status_code == 201
+        token_id = created.json()["token"]["token_id"]
+        route = f"/api/v1/reporting/sources/{source}/tokens/{token_id}"
+        assert client.put(route).status_code == 200
+        return {"Authorization": "Bearer " + created.json()["value"]}, route
+
+    for source, other in (("operations-center", "product-library"), ("product-library", "operations-center")):
+        auth, route = grant("POST " + logs, source)
+        payload = dict(source=source, eventId=str(uuid4()), schemaVersion="1.0", occurredAt=datetime.now(UTC).isoformat(),
+                       level="warning", category="interface", eventType="http.slow", httpStatus=200)
+        assert client.post(logs, headers=auth, json=payload).status_code == 201
+        assert client.post(logs, headers=auth, json=payload).status_code == 200
+        assert client.post(logs, headers=auth, json=dict(payload, source=other)).status_code == 403
+        assert client.post("/api/v1/reporting/events", headers=auth,
+                           json=dict(business_event, source=source)).status_code == 403
+        assert client.get(logs, headers=auth).status_code == 403
+        assert client.get(stats, headers=auth, params=dict(source=source)).status_code == 403
+        reader, summary_route = grant("GET " + stats, source)
+        assert client.get(stats, headers=reader, params=dict(source=source)).status_code == 200
+        assert client.get(stats, headers=reader, params=dict(source=other)).status_code == 403
+        assert client.get(logs, headers=reader).status_code == 403
+        assert client.post(logs, headers=reader, json=payload).status_code == 403
+        assert client.delete(summary_route).status_code == 204
+        assert client.delete(route).status_code == 204
+        assert client.post(logs, headers=auth, json=payload).status_code == 403
+    assert client.get(logs).status_code == 200

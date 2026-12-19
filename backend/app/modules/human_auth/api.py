@@ -60,11 +60,13 @@ def _clear_session_cookie(response: Response, settings: Settings) -> None:
 @router.post("/login", response_model=CurrentHumanUserRead)
 def login(
     command: HumanLoginRequest,
+    request: Request,
     response: Response,
     service: Annotated[HumanAuthService, Depends(get_human_auth_service)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> CurrentHumanUserRead:
     result = service.login(command)
+    request.state.log_actor = result.principal.user_id
     _set_session_cookie(
         response,
         raw_token=result.raw_session_token,
