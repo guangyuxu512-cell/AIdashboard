@@ -2,6 +2,7 @@
 services:
   backend:
     environment:
+      BACKEND_REPORTING_EXECUTION_LOGS_ENABLED: "${BACKEND_REPORTING_EXECUTION_LOGS_ENABLED:-0}"
       BACKEND_REPORTING_LOGS_ENABLED: "${BACKEND_REPORTING_LOGS_ENABLED:-0}"
       SIYU_LOG_VERSION: "${SIYU_LOG_VERSION:?release version required}"
       SIYU_LOG_BUFFER_DIR: /var/lib/siyu-logs

@@ -1813,3 +1813,38 @@ test('server log drawer is opt-in, filters by ledger ID and keeps cursor bounds'
   await expect(page.getByText('运营中心 · 候选移组')).toBeVisible()
   if (process.env.SERVER_LOG_PREVIEW) await page.screenshot({ path: process.env.SERVER_LOG_PREVIEW })
 })
+
+test('execution logs show separate steps and accept the original 32-character listing task', async ({ page }) => {
+  await stubBuiltSite(page, { overview: (report) => ({ ...report, logsEnabled: true }) })
+  const taskId = 'b8087854-1670-4b3f-8957-0bf09982032c'
+  const when = new Date().toISOString()
+  const events = [
+    ['listing-tool', 'image', 'failed'], ['workstation', 'marketing', 'pending'],
+    ['sourcing-1688', 'shipping', 'ok'], ['guest-1688', 'receipt', 'ack'],
+  ].map(([source, step, outcome], i) => ({
+    source, step, eventType: 'execution.' + outcome, category: 'runtime', level: i < 2 ? 'warning' : 'info',
+    eventId: 'aeaf9348-8aba-49f0-8a79-49b21d73b01' + i, occurredAt: when, count: 1, taskId: i ? null : taskId,
+  }))
+  await page.route('**/api/v1/reporting/logs?*', async (route) => {
+    const query = new URL(route.request().url()).searchParams
+    const rows = events.filter(x => !query.get('taskId') || query.get('taskId') === x.taskId)
+    if (query.get('executors') !== 'true') return route.abort()
+    return route.fulfill({ json: {
+      start: when, end: when, storageBytes: null, budgetBytes: 3000000000, nextCursor: null,
+      items: rows.map(event => ({ event, acceptedAt: when })),
+      summary: rows.map(({ source, category, level }) => ({ source, category, level, records: 1, occurrences: 1 })),
+    } })
+  })
+  await page.goto('/')
+  await page.getByRole('button', { name: '系统日志' }).click()
+  for (const text of ['聚水潭上架 · 转存图片', '工作站 · 优惠', '1688 采集 · 运费', '游客图搜 · 回执']) {
+    await expect(page.getByText(text)).toBeVisible()
+  }
+  await page.getByText('账本任务编号', { exact: true }).first().click()
+  await page.getByText('原任务编号', { exact: true }).last().click()
+  const input = page.getByPlaceholder('可输入完整编号，按回车查询')
+  await input.fill(taskId.replaceAll('-', ''))
+  await input.press('Enter')
+  await expect(page.getByText('工作站 · 优惠')).toHaveCount(0)
+  await expect(page.getByText('聚水潭上架 · 转存图片')).toBeVisible()
+})

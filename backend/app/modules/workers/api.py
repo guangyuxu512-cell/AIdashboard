@@ -3,10 +3,15 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Response
 from sqlalchemy.orm import Session
 
+from app.core.config import get_settings
 from app.core.database import get_database_session
 from app.core.exceptions import COMMON_ERROR_RESPONSES, ErrorResponse
 from app.core.security import SecretCipher, get_secret_cipher
 from app.modules.notifications.service import NotificationService
+from app.modules.reporting.api import get_logs
+from app.modules.reporting.log_service import LogService
+from app.modules.reporting.schemas import Receipt
+from app.siyu_log_agent import LogRecord
 from app.modules.workers.auth import (
     get_worker_principal,
     get_worker_provisioning_principal,
@@ -72,7 +77,24 @@ def put_watchdog_status(
     session: Annotated[Session, Depends(get_database_session)],
 ) -> Response:
     saved = save_watchdog_report(session, principal.device_id, data)
-    return Response(status_code=409 if saved is False else 204, headers={"Cache-Control": "no-store"})
+    headers = {"Cache-Control": "no-store"}
+    settings = get_settings()
+    if saved is not False and settings.reporting_logs_enabled and settings.reporting_execution_logs_enabled:
+        headers["X-Execution-Logs"] = "1"
+    return Response(status_code=409 if saved is False else 204, headers=headers)
+
+
+@router.post("/execution-logs", status_code=201, response_model=Receipt)
+def record_execution_log(
+    data: LogRecord,
+    response: Response,
+    principal: Annotated[WorkerPrincipal, Depends(get_worker_principal)],
+    service: Annotated[LogService, Depends(get_logs)],
+) -> Receipt:
+    result = service.device(data, principal.device_id)
+    response.status_code = 200 if result.duplicate else 201
+    response.headers["Cache-Control"] = "no-store"
+    return result
 
 
 @router.post(

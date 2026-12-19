@@ -248,3 +248,74 @@ def test_overview_vhost_allows_only_the_log_reader():
     assert re.fullmatch(pattern, "/api/v1/reporting/overview")
     for suffix in ("/summary", "/other", "s", "/"):
         assert not re.fullmatch(pattern, LOG_PATH + suffix)
+
+
+def test_executors_are_device_or_guest_scoped_not_business_events(store, monkeypatch):
+    from app.core.database import get_database_session
+    from app.modules.workers.auth import get_worker_principal
+    from app.modules.workers.service import WorkerPrincipal
+    from app.siyu_log_agent import DEVICE_PATH
+
+    factory, token = store
+    app = create_app()
+
+    def session():
+        with factory() as db:
+            yield db
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, "reporting_logs_enabled", True)
+    monkeypatch.setattr(settings, "reporting_execution_logs_enabled", False)
+    app.dependency_overrides[get_reporting_session] = session
+    client = TestClient(app)
+    app.dependency_overrides[get_database_session] = session
+    device, task, guest = uuid4(), str(uuid4()), uuid4()
+    first = event(source="workstation", category="runtime", eventType="execution.start",
+                  step="selection", taskId=task, attempt=2, shopId="41")
+    assert client.post(DEVICE_PATH, json=first).status_code == 401
+    app.dependency_overrides[get_worker_principal] = lambda: WorkerPrincipal(device_id=device)
+    assert client.post(DEVICE_PATH, json=first).status_code == 503
+    monkeypatch.setattr(settings, "reporting_execution_logs_enabled", True)
+    assert client.post(DEVICE_PATH, json={**first, "deviceId": str(device)}).status_code == 403
+    for foreign in [event(), event(source="guest-1688", category="runtime", eventType="execution.ok", step="batch")]:
+        assert client.post(DEVICE_PATH, json=foreign).status_code == 403
+    for key in ["detail", "windowId", "step", "taskId", "reason", "actorId"]:
+        bad = client.post(DEVICE_PATH, json={**first, key: "sensitive-value"})
+        assert bad.status_code == 422 and "sensitive-value" not in bad.text
+    assert client.post(DEVICE_PATH, json=first).status_code == 201
+    again = client.post(DEVICE_PATH, json=first)
+    assert again.status_code == 200 and again.json()["duplicate"]
+    assert client.post(DEVICE_PATH, json={**first, "level": "error"}).status_code == 409
+    app.dependency_overrides[get_worker_principal] = lambda: WorkerPrincipal(device_id=uuid4())
+    assert client.post(DEVICE_PATH, json=first).status_code == 409
+    for source, step in [("listing-tool", "submit"), ("sourcing-1688", "shipping")]:
+        item = event(source=source, category="runtime", eventType="execution.pending",
+                     step=step, reason="unconfirmed", windowId="b" * 32)
+        assert client.post(DEVICE_PATH, json=item).status_code == 201
+
+    def identity(key):
+        app.dependency_overrides[get_reporting_principal] = lambda: HumanPrincipal(
+            user_id=uuid4(), display_name="test", api_token_id=key)
+
+    identity(token)
+    batch = event(source="guest-1688", category="runtime", eventType="execution.ack",
+                  step="receipt", batchId=str(uuid4()))
+    assert client.post(LOG_PATH, json=batch).status_code == 403
+    assert client.post(LOG_PATH, json=event()).status_code == 201
+    with factory.begin() as db:
+        db.add(ReportingSourceToken(source="guest-1688", token_id=guest))
+    identity(guest)
+    assert client.post(LOG_PATH, json=first).status_code == 403
+    assert client.post(LOG_PATH, json=batch).status_code == 201
+    assert client.get(LOG_PATH, params={"executors": True}).status_code == 403
+    identity(None)
+    old = client.get(LOG_PATH).json()
+    assert len(old["items"]) == 1 and len(old["summary"]) == 1
+    assert old["items"][0]["event"]["source"] == "operations-center"
+    page = client.get(LOG_PATH, params={"executors": True}).json()
+    assert len(page["items"]) == len(page["summary"]) == 5
+    result = client.get(LOG_PATH, params={"executors": True, "taskId": task}).json()
+    assert len(result["items"]) == 1 and result["items"][0]["event"]["deviceId"] == str(device)
+    with factory() as db:
+        for table in (ReportingEvent, ReportingWorkCurrent, LedgerDaily):
+            assert db.scalar(select(func.count()).select_from(table)) == 0
