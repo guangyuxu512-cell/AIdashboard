@@ -3,7 +3,7 @@ import type { TrackCard } from './contracts'
 
 const stepsAndReasons: Record<string, string> = {
   intake: '等待开始', search: '游客图搜', guest_detail: '游客详情', judgment: '等货源判断', price: '登录补价',
-  moved: '已移出', no_decision: '移出时无明确结论', expired: '登录已失效',
+  manual: '待人工', moved: '已移出', no_decision: '移出时无明确结论', expired: '登录已失效',
   verify: '账号需验证', account: '暂无可用账号', collection_failed: '采集未成功',
   duplicate: '同一货源存在重复任务', changed: '采集版本变化',
   stalled: '执行中超过 30 分钟无新进展', unconfirmed: '进度中断，结果未确认',

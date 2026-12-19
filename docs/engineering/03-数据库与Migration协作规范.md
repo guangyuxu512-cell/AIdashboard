@@ -1,5 +1,11 @@
 # 数据库与 Migration 协作规范
 
+## 2026-12-18 汇总库 reporting_0008（独立候选）
+
+`codex/shared-task-ledger-20261218` 从 Green dev 1bdd6426（CI 50234834041）出发，仅在独立汇总库接续 reporting_0007。
+按来源、日期及类型查已确认的日统计增量。唯一事件号防重，旧应用忽略该表。测试限定本机独立 PG16 的
+`control_center_feat_ai_reporting_ci`，应用回滚保留统计。无中控任务库迁移，不改原派单、设备或上架业务。
+
 ## 2026-12-07 上架看门狗双状态回滚兼容（0065 active）
 
 - Integration 核对 Green dev `fab35023ce76ec5ed01dcb1eacf40b3344e42e26` 和正式版本均包含 `20261206_0064`，其发布完成，0064 槽释放。为 `feat/listing-watchdog-dual-status-v1` 分配唯一新槽 `20261207_0065`，down 为 `20261206_0064`。
