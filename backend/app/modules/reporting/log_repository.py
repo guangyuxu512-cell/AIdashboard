@@ -5,6 +5,8 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
+from app.siyu_log_agent import EXECUTION_STEPS
+
 from .models import ReportingLog as Log
 
 
@@ -30,12 +32,17 @@ class LogRepository:
                              Log.category.in_(("interface", "runtime")),
                              Log.occurred_at >= start, Log.occurred_at < end])
 
-    def search(self, *, source, category, level, start, end, ledger_id, request_id, cursor, limit):
+    def search(self, *, source, category, level, start, end, ledger_id, request_id, cursor, limit, task_id=None, executors=False):
         where = [Log.occurred_at >= start, Log.occurred_at < end]
         for col, value in [(Log.source, source), (Log.category, category), (Log.level, level),
                            (Log.ledger_task_id, ledger_id), (Log.request_id, request_id)]:
             if value is not None:
                 where.append(col == value)
+        # Old dashboards validate an exact four-source enum, including the summary.
+        if not executors and source is None:
+            where.append(Log.source.not_in(tuple(EXECUTION_STEPS)))
+        if task_id is not None:
+            where.append(Log.payload["taskId"].as_string() == str(task_id))
         counts = self._counts(where)
         key = (Log.occurred_at, Log.source, Log.event_id)
         if cursor:

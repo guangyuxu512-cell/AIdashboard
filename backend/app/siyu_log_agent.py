@@ -20,13 +20,23 @@ import httpx
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 from pydantic.alias_generators import to_camel
 
-Source = Literal["operations-center", "product-library", "control-center", "reporting"]
+DEVICE_SOURCES = ("sourcing-1688", "workstation", "listing-tool")
+EXECUTION_STEPS = {
+    "sourcing-1688": {"search", "detail", "shipping", "session", "receipt"},
+    "guest-1688": {"batch", "search", "detail", "receipt", "cleanup"},
+    "listing-tool": {"image", "submit", "listing", "session", "receipt"},
+    "workstation": {"selection", "marketing", "precheck", "products", "skill", "session", "receipt"},
+}
+EXECUTION_EVENTS = {"execution.start", "execution.ok", "execution.failed", "execution.pending",
+                    "execution.retry", "execution.ack", "execution.expired", "execution.verify"}
+Source = Literal["operations-center", "product-library", "control-center", "reporting",
+                 "sourcing-1688", "guest-1688", "listing-tool", "workstation"]
 Category = Literal["runtime", "interface", "operation", "security"]
 Level = Literal["info", "warning", "error"]
 Reason = Literal["expired", "verify", "network", "missing_data", "rule", "rejected", "unconfirmed",
                  "conflict", "system", "unauthorized", "forbidden", "throttled", "slow", "invalid", "capacity"]
 KINDS = {
-    "runtime": {"started", "stopping", "warning", "error", "queue.full", "delivery.blocked"},
+    "runtime": {"started", "stopping", "warning", "error", "queue.full", "delivery.blocked"} | EXECUTION_EVENTS,
     "interface": {"http.error", "http.slow"},
     "operation": {"candidate.move", "capture.correct", "price.change", "group.change", "rule.change",
                   "product.move", "product.update", "product.delete", "transfer.request", "task.change",
@@ -36,7 +46,8 @@ KINDS = {
 }
 PRODUCT_ID = re.compile(r"(?:[a-zA-Z][a-zA-Z0-9_-]{1,63}:)?[0-9]{8,128}")
 LOG_PATH = "/api/v1/reporting/logs"
-EXTERNAL = ("operations-center", "product-library")
+DEVICE_PATH = "/api/v1/worker/execution-logs"
+EXTERNAL = ("operations-center", "product-library", "guest-1688")
 logger = logging.getLogger("siyu.logs")
 
 
@@ -52,6 +63,11 @@ class LogRecord(BaseModel):
     level: Level
     reason: Reason | None = None
     software_version: str | None = Field(default=None, pattern=r"^(?:[a-f0-9]{7,40}|[0-9]{1,4}(?:\.[0-9]{1,5}){1,3})$")
+    device_id: UUID | None = None
+    window_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
+    batch_id: UUID | None = None
+    attempt: int | None = Field(default=None, ge=1, le=999999999, strict=True)
+    step: str | None = Field(default=None, max_length=24)
     actor_id: UUID | Literal["master", "legacy-admin", "legacy-rpa"] | None = None
     request_id: UUID | None = None
     ledger_task_id: UUID | None = None
@@ -75,6 +91,20 @@ class LogRecord(BaseModel):
     def safe_codes(self):
         if self.event_type not in KINDS[self.category]:
             raise ValueError("invalid log event")
+        if self.batch_id is not None and self.source != "guest-1688":
+            raise ValueError("invalid batch source")
+        if self.source in EXECUTION_STEPS:
+            if self.category != "runtime" or self.actor_id is not None or self.operation is not None:
+                raise ValueError("invalid execution log")
+            if self.event_type in EXECUTION_EVENTS:
+                if self.step not in EXECUTION_STEPS[self.source]:
+                    raise ValueError("invalid execution step")
+            elif self.step is not None or self.source in DEVICE_SOURCES:
+                raise ValueError("invalid execution event")
+        elif self.step or self.event_type in EXECUTION_EVENTS:
+            raise ValueError("invalid producer")
+        if (self.device_id is not None or self.window_id is not None) and self.source not in DEVICE_SOURCES:
+            raise ValueError("invalid device source")
         if (self.object_id is None) != (self.object_type is None):
             raise ValueError("incomplete object")
         if self.object_id is not None:
@@ -156,6 +186,8 @@ class LogBuffer:
                 return True
             try:
                 event = LogRecord.model_validate_json(payload)
+                if str(event.event_id) != key:
+                    raise ValueError("mismatched spool identity")
             except ValueError:
                 status, ack = 422, None
             else:
@@ -192,24 +224,27 @@ class RemoteDelivery:
             token = f.read(2049).strip()
         if not token or len(token) > 2048 or any(c.isspace() or not c.isprintable() for c in token):
             raise ValueError("invalid credential")
-        with self.client.stream("POST", self.url, json=record.wire(),
-                                headers={"Authorization": "Bearer " + token}) as response:
-            if response.status_code not in (200, 201):
-                return response.status_code, None
-            raw = bytearray()
-            for chunk in response.iter_bytes():
-                raw.extend(chunk)
-                if len(raw) > 2048:
-                    return 502, None
-            body = json.loads(raw)
-            if body.get("duplicate") is not (response.status_code == 200):
+        return send_record(self.client, self.url, {"Authorization": "Bearer " + token}, record)
+
+
+def send_record(client, url, headers, record):
+    with client.stream("POST", url, json=record.wire(), headers=headers) as response:
+        if response.status_code not in (200, 201):
+            return response.status_code, None
+        raw = bytearray()
+        for chunk in response.iter_bytes():
+            raw.extend(chunk)
+            if len(raw) > 2048:
                 return 502, None
-            try:
-                if datetime.fromisoformat(body.get("acceptedAt")).tzinfo is None:
-                    return 502, None
-            except (TypeError, ValueError):
+        body = json.loads(raw)
+        if body.get("duplicate") is not (response.status_code == 200):
+            return 502, None
+        try:
+            if datetime.fromisoformat(body.get("acceptedAt")).tzinfo is None:
                 return 502, None
-            return response.status_code, body.get("eventId")
+        except (TypeError, ValueError):
+            return 502, None
+        return response.status_code, body.get("eventId")
 
 
 def _action(path, method):
@@ -396,7 +431,7 @@ class LogAgent(logging.Handler):
         if source == "control-center" and path.startswith("/api/v1/reporting/"):
             source = "reporting"
         action = _action(path, method)
-        if path in (LOG_PATH, LOG_PATH + "/summary") and status not in (401, 403):
+        if path in (LOG_PATH, LOG_PATH + "/summary", DEVICE_PATH) and status not in (401, 403):
             return  # never log log shipments, their retries or reads
         target = action
         if status in (401, 403):
