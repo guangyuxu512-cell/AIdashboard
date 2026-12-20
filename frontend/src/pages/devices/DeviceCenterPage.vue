@@ -16,10 +16,12 @@ import AppDialog from '@/shared/ui/AppDialog.vue'
 import AppInput from '@/shared/ui/AppInput.vue'
 import AppSelect from '@/shared/ui/AppSelect.vue'
 import { useAuthStore } from '@/stores/auth'
+import SoftwareManagement from '@/features/device-management/ui/SoftwareManagement.vue'
 import DeviceManagementOverlays from './DeviceManagementOverlays.vue'
 import { buildOverviewTree, expandableOverviewKeys, filterOverviewTree, type OverviewRow } from '@/entities/device/model/device-overview-tree'
 import { overviewStatuses, sourcingSession } from '@/entities/device/model/device-overview-state'
 
+const software = ref<{ id: string; name: string } | null>(null)
 const auth = useAuthStore()
 const message = useMessage()
 const management = useDeviceManagement()
@@ -100,8 +102,13 @@ const columns: DataTableColumns<OverviewRow> = [
     ? `${formatTime(row.shop.status_observed_at)} / ${formatTime(row.shop.compass_status_observed_at)}`
     : row.account ? formatTime(row.account.sessionCheckedAt) : row.agent ? formatTime(row.agent.lastSeenAt) : formatTime(row.guard?.last_seen_at) },
   { title:'版本', key:'version', width:120, render:(row) => row.kind === 'guard' ? row.guard?.version || '—' : row.agent?.appVersion || '—' },
-  { title:'操作', key:'action', width:120, render:(row) => row.kind === 'device' && row.device
-    ? h(AppButton, { tone:'link', size:'small', onClick:() => management.openDetailById(row.device!.device_id) }, { default:() => '管理' })
+  { title:'操作', key:'action', width:170, render:(row) => row.kind === 'device' && row.device
+    ? h(NSpace, {}, { default: () => [
+      h(AppButton, { tone:'link', size:'small', onClick:() => management.openDetailById(row.device!.device_id) }, { default:() => '管理' }),
+      auth.isSuperAccount && h(AppButton, { tone:'link', size:'small', onClick:() => {
+        software.value = { id: row.device!.device_id, name: row.name }
+      } }, { default:() => '管理软件' }),
+    ] })
     : row.agent && auth.isSuperAccount && ((row.kind === 'unlinked' && !row.ambiguous) || row.kind === 'sourcing')
       ? h(AppButton, { tone:'link', size:'small', onClick:() => openLink(row.agent!) },
           { default:() => row.kind === 'unlinked' ? '关联设备' : '更改设备' }) : '—' },
@@ -131,6 +138,7 @@ async function refresh() {
         show-header-when-empty empty-description="暂无设备" viewport="fill" @update:expanded-row-keys="updateExpanded" @retry="refresh" />
       <PaginationBar v-model:page="page" v-model:page-size="pageSize" :item-count="filtered.length" />
     </ManagementListSection>
+    <SoftwareManagement v-if="auth.isSuperAccount" v-model="software" />
     <DeviceManagementOverlays :management="management" />
     <AppDialog :show="!!linkAgent" title="关联设备" size="sm" :loading="saving" :positive-disabled="!selectedDevice"
       @update:show="(value) => { if (!value) linkAgent = null }" @confirm="saveLink">

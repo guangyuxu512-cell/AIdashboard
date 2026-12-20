@@ -8,8 +8,9 @@ $root = Split-Path -Parent $PSScriptRoot
 if (-not $OutputRoot) { $OutputRoot = Join-Path $root 'dist' }
 $OutputRoot = [System.IO.Path]::GetFullPath($OutputRoot)
 $distBoundary = [System.IO.Path]::GetFullPath((Join-Path $root 'dist')).TrimEnd('\')
-if ($OutputRoot -ne $distBoundary -and -not $OutputRoot.StartsWith($distBoundary + '\', [StringComparison]::OrdinalIgnoreCase)) {
-    throw 'Watchdog build output must be inside this worktree dist directory.'
+$devTestBoundary = 'D:\DevTest\AIdashboard\'
+if (-not $OutputRoot.StartsWith($devTestBoundary, [StringComparison]::OrdinalIgnoreCase) -and $OutputRoot -ne $distBoundary -and -not $OutputRoot.StartsWith($distBoundary + '\', [StringComparison]::OrdinalIgnoreCase)) {
+    throw 'Watchdog build output must be in this worktree dist or the designated AIdashboard test directory.'
 }
 if (-not $Python) { $Python = Join-Path $root '.venv\Scripts\python.exe' }
 if (-not (Test-Path -LiteralPath $Python -PathType Leaf)) { throw 'Watchdog build Python is missing.' }

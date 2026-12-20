@@ -144,6 +144,12 @@ def report_once(root: Path, execution_root: Path, unprotect, *, client_factory=h
         except Exception:
             # Logging cannot change a successful heartbeat or stop recovery.
             pass
+        if response.headers.get("X-Device-Software") == "1":
+            try:
+                from siyu_guard.software_manager import schedule
+                schedule(root, origin, headers, sequence)
+            except Exception:
+                pass  # Updates are independent of process supervision and telemetry.
         return True
     except (KeyError, TypeError, ValueError, OSError, httpx.HTTPError):
         return False

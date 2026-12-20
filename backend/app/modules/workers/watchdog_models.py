@@ -47,3 +47,20 @@ class DeviceWatchdogProcessDetails(Base):
     snapshot_received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     report_sequence: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     process_states: Mapped[dict[str, str]] = mapped_column(JSONB, nullable=False)
+
+
+class DeviceSoftware(Base):
+    """Per-device desired policy and last acknowledgement, separate from legacy heartbeats."""
+
+    __tablename__ = "device_software"
+
+    device_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("devices.device_id", ondelete="CASCADE"), primary_key=True,
+    )
+    revision: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    policy: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    changed_by: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True))
+    changed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    report_sequence: Mapped[int | None] = mapped_column(BigInteger)
+    observed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    observed: Mapped[dict[str, Any] | None] = mapped_column(JSONB)

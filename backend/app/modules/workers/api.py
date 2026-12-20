@@ -79,6 +79,8 @@ def put_watchdog_status(
     saved = save_watchdog_report(session, principal.device_id, data)
     headers = {"Cache-Control": "no-store"}
     settings = get_settings()
+    if saved is not False:
+        headers["X-Device-Software"] = "1"
     if saved is not False and settings.reporting_logs_enabled and settings.reporting_execution_logs_enabled:
         headers["X-Execution-Logs"] = "1"
     return Response(status_code=409 if saved is False else 204, headers=headers)

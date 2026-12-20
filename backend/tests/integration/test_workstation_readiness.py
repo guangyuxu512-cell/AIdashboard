@@ -506,7 +506,7 @@ def test_downgrade_refuses_to_delete_existing_workstation_data(devices):
     result = subprocess.run([sys.executable, "-m", "alembic", "-c", "alembic.ini", "downgrade", "20261129_0061"],
         cwd=Path(__file__).resolve().parents[2], env=env, capture_output=True, text=True, timeout=30)
     expected = ("Workstation reports exist" if engine.url.database == "control_center_feat_rpa_native_readiness"
-                else "Watchdog sequencing is retained outside its isolated Feature database")
+                else "Software policies must be retained outside the isolated Feature database")
     assert result.returncode != 0 and expected in result.stderr
     config = Config(str(Path(__file__).resolve().parents[2] / "alembic.ini"))
     config.set_main_option("script_location", str(Path(__file__).resolve().parents[2] / "migrations"))

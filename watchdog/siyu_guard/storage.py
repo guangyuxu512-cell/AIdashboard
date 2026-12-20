@@ -78,3 +78,44 @@ class InstanceLock:
                 import fcntl
                 fcntl.flock(self.file.fileno(), fcntl.LOCK_UN)
             self.file.close()
+
+
+def matches_binding(root: Path, device: str) -> bool:
+    # Reconnecting the same PC to a different central device must not reuse the old assignment.
+    own = root / "report-config.json"
+    fallback = Path(os.environ.get("ECOMMERCE_WORKER_DATA_ROOT") or
+                    Path(os.environ.get("LOCALAPPDATA", ".")) / "EcommerceAIWorker") / "config.json"
+    identity = read_json(own if own.exists() else fallback, {})
+    return isinstance(identity, dict) and str(identity.get("device_id", "")).lower() == device
+
+
+def guard_config(root: Path) -> dict:
+    """Overlay the central selection without modifying local items, paths or secrets."""
+    config = load_config(root)
+    choice = read_json(root / "managed-listing.json", {})
+    if not isinstance(choice, dict) or choice.get("version") != 1:
+        return config
+    items = config["items"]
+    others = [row for row in items if not isinstance(row, dict) or row.get("kind") != "listing"]
+    if choice.get("mode") in ("off", "managed") and not matches_binding(root, choice.get("device")):
+        return {**config, "items": others}
+    if choice.get("mode") == "off":
+        return {**config, "items": others}
+    if choice.get("mode") == "managed":
+        existing = [item for item in items if isinstance(item, dict) and item.get("kind") == "listing"]
+        if len(existing) > 1:
+            return {**config, "items": others}
+        if existing and (existing[0].get("id"), existing[0].get("path")) != (choice.get("id"), choice.get("path")):
+            return {**config, "items": others}
+        if not existing and not choice.get("installed"):
+            return config
+        if not isinstance(choice.get("id"), str) or not isinstance(choice.get("path"), str):
+            return config
+        program = Path(choice["path"])
+        if not existing and not program.is_file():
+            return config
+        item = {**(existing[0] if existing else {}), "id": choice["id"], "path": str(program),
+                "kind": "listing", "name": existing[0].get("name", "聚水潭抖音上架") if existing else "聚水潭抖音上架",
+                "enabled": True, "restart": choice.get("restart") is True}
+        return {**config, "items": others + [item]}
+    return config
