@@ -6,8 +6,8 @@ set -euo pipefail
 candidate="${1:?candidate vhost path required}"
 expected="${2:?candidate SHA-256 required}"
 root=/opt/ecommerce-control-center/production
-target=/www/server/panel/vhost/nginx/zz-mirgeagent.conf
-old_sha=4b498e0db93d1822ffbfa602682df433029d68aaab27da75f879914a754e1ee1
+target=/etc/nginx/conf.d/siyu-zz-mirgeagent.conf
+old_sha=a967172c65c774215a367a0ebab6c8a08a0be6f98762289dd18992091b6f3e8d
 
 [[ "$expected" =~ ^[0-9a-f]{64}$ ]] || { echo 'Invalid candidate SHA-256' >&2; exit 2; }
 [[ -f "$candidate" && ! -L "$candidate" && -f "$target" && ! -L "$target" ]] || {
@@ -30,7 +30,7 @@ if [[ "$current" == "$expected" ]]; then
     exit 0
 fi
 [[ "$current" == "$old_sha" ]] || { echo 'Existing vhost changed; refusing replacement' >&2; exit 2; }
-backup="$root/backups/mirageagent-vhost-before-preferences-$expected.conf"
+backup="$root/backups/mirageagent-vhost-before-software-$expected.conf"
 if [[ -e "$backup" ]]; then
     [[ -f "$backup" && ! -L "$backup" && "$(sha256sum "$backup" | cut -d' ' -f1)" == "$old_sha" ]] || {
         echo 'Existing backup does not match; refusing replacement' >&2; exit 2;
