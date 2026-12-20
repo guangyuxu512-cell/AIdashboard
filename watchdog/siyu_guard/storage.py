@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+import time
 from pathlib import Path
 from typing import Any
 
@@ -29,7 +30,15 @@ def write_json(path: Path, value: Any) -> None:
             json.dump(value, output, ensure_ascii=False, indent=2)
             output.flush()
             os.fsync(output.fileno())
-        os.replace(name, path)
+        # Windows may hold the previous file open while the client reads its permit.
+        for attempt in range(4):
+            try:
+                os.replace(name, path)
+                break
+            except PermissionError:
+                if attempt == 3 or os.name != "nt":
+                    raise
+                time.sleep(0.02 * (attempt + 1))
     finally:
         try:
             os.unlink(name)

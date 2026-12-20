@@ -44,7 +44,16 @@ export class ManagedUpdate {
       await writeFile(temp, JSON.stringify({ version: 1, product: this.product, appVersion: this.appVersion,
         processId: process.pid, processStartedAt: this.started, executablePath: this.exe,
         idle, observedAt: Date.now(), request }), { flag: 'wx', mode: 0o600 })
-      await rename(temp, target)
+      // A concurrent Windows reader can briefly deny replacement. Retry the
+      // same complete file, never the update request or the application exit.
+      for (let attempt = 0; ; attempt++) {
+        try { await rename(temp, target); break }
+        catch (error) {
+          const code = (error as NodeJS.ErrnoException).code
+          if (attempt >= 3 || !['EPERM', 'EBUSY', 'EACCES'].includes(code ?? '')) throw error
+          await delay(20 * (attempt + 1))
+        }
+      }
     } catch (error) {
       await unlink(temp).catch(() => undefined)
       throw error

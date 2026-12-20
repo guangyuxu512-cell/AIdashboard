@@ -194,3 +194,26 @@ def test_download_error_cannot_replace_cache(setup, monkeypatch, code):
         with pytest.raises((httpx.HTTPStatusError, ValueError)):
             n._fetch(setup.root, "sourcing", app.meta, "https://test.invalid", client)
     assert cached.read_bytes() == before
+
+
+@pytest.mark.skipif(n.os.name != "nt", reason="Windows sharing modes")
+def test_busy_selection_retries_only_the_same_rename(tmp_path, monkeypatch):
+    target = tmp_path/"managed-sourcing.json"
+    write_json(target, {"mode": "managed"})
+    replace = n.os.replace
+    attempts = []
+
+    def denied(src, dst):
+        attempts.append((src, dst))
+        if len(attempts) != 3:
+            raise PermissionError("in use")
+        replace(src, dst)
+
+    monkeypatch.setattr(n.os, "replace", denied)
+    write_json(target, {"mode": "off"})
+    assert len(attempts) == 3 and len(set(attempts)) == 1
+    assert read_json(target, {}) == {"mode": "off"}
+    with pytest.raises(PermissionError):
+        write_json(target, {"mode": "managed"})
+    assert len(attempts) == 7 and len(set(attempts[3:])) == 1
+    assert read_json(target, {}) == {"mode": "off"} and list(tmp_path.iterdir()) == [target]
