@@ -5,7 +5,7 @@ import { expect, test } from '@playwright/test'
 test('the Real bundle keeps execution navigation and removes retired pages', async ({
   page,
 }) => {
-  const dist = resolve('dist')
+  const dist = resolve(process.env.EXECUTION_TEST_DIST ?? 'dist')
   let holdBindings = false
   let bindingsRequested = false
   let releaseBindings: () => void = () => {}
@@ -57,6 +57,13 @@ test('the Real bundle keeps execution navigation and removes retired pages', asy
         },
         '/api/v1/devices/00000000-0000-4000-8000-000000000091/worker-credential': {
           device_id:'00000000-0000-4000-8000-000000000091', status:'issued', issued_at:null,
+        },
+        '/api/v1/devices/00000000-0000-4000-8000-000000000091/software': {
+          policy: { revision: 1, listing: 'managed', auto_update: true, restart: false, guard_update: false },
+          latest: { 'listing-tool': '0.3.63', 'siyu-watchdog': '0.1.8' },
+          observed_at: new Date().toISOString(),
+          observed: { revision: 1, guard: '0.1.8', guard_state: 'current', listing: '0.3.62',
+            listing_running: true, listing_state: 'busy' },
         },
         '/api/v1/devices/00000000-0000-4000-8000-000000000091/local-shops': {
           device_id:'00000000-0000-4000-8000-000000000091', available:true, last_discovered_at:null, shops:[],
@@ -162,7 +169,14 @@ test('the Real bundle keeps execution navigation and removes retired pages', asy
   await expect(firstRow).toHaveCount(0)
   await device.locator('.n-data-table-expand-trigger').click()
   await expect(firstRow).toBeVisible()
-  await device.getByRole('button', { name:'管理' }).click()
+  await device.getByRole('button', { name:'管理软件', exact:true }).click()
+  const softwareDrawer = page.getByRole('dialog').filter({ hasText:'管理软件 · 设备一' })
+  await expect(softwareDrawer.getByText('运行版本 0.3.62 · 发布版本 0.3.63')).toBeVisible()
+  await expect(softwareDrawer.getByText('等待任务结束')).toBeVisible()
+  await expect(softwareDrawer.getByRole('switch')).toHaveCount(3)
+  await page.keyboard.press('Escape')
+  await expect(softwareDrawer).toBeHidden()
+  await device.getByRole('button', { name:'管理', exact:true }).click()
   const deviceDrawer = page.getByRole('dialog').filter({ hasText:'设备一' })
   await expect(deviceDrawer.getByText('本机店铺与会话')).toBeVisible()
   await expect(deviceDrawer.getByRole('button', { name:'编辑' })).toBeVisible()

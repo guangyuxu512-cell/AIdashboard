@@ -11,6 +11,7 @@ export default defineConfig({
   use: {
     baseURL: 'https://execution-navigation.test',
     viewport: { width: 1440, height: 1000 },
+    launchOptions: { executablePath: process.env.EXECUTION_TEST_CHROME },
     trace: 'retain-on-failure',
   },
 })

@@ -14,7 +14,8 @@ import psutil
 from siyu_guard.listing import _read_snapshot, listing_presence, listing_windows
 from siyu_guard.listing_diagnostic import DIAGNOSTIC_ARGUMENT, diagnostic_presence, diagnostic_target
 from siyu_guard.probes import bit_api, bit_window_presence, collector_recovery_status, collector_status, open_bit_window, process_presence, rpa_presence, rpa_restart_readiness, sourcing_presence, worker_presence, worker_snapshot
-from siyu_guard.storage import InstanceLock, load_config, read_json, write_json
+from siyu_guard.self_update import yielding
+from siyu_guard.storage import InstanceLock, guard_config as load_config, read_json, write_json
 
 
 def worker_root(item: dict | None = None) -> Path:
@@ -100,7 +101,12 @@ class Guard:
                                 and bit_profiles.count(item["bit_browser_id"]) > 1)):
                         row["state"] = "重复配置"
                     else:
-                        row["state"] = self.check(item)
+                        if item.get("kind") == "listing":
+                            with InstanceLock(self.root, "listing-switch.lock") as allowed:
+                                row["state"] = self.check(item) if allowed and not (
+                                    self.root / "listing-switch.json").exists() else "等待更新"
+                        else:
+                            row["state"] = self.check(item)
                 except Exception:
                     # Do not leak paths, tokens, exception text, or response bodies.
                     row["state"] = "检查异常"
@@ -294,6 +300,11 @@ class Guard:
                     return "状态未确认"
                 self.launcher(str(item.get("path", "")), rpa=True)
             elif kind == "listing":
+                # A central change or cancellation may have arrived during the idle grace period.
+                if (self.root / "managed-listing.json").exists():
+                    fresh = [entry for entry in load_config(self.root)["items"] if entry.get("id") == item["id"]]
+                    if fresh != [item]:
+                        return "状态未确认"
                 # Recheck immediately before launch to avoid racing another app instance.
                 if listing_idle:
                     current, _, safe = listing_presence(executable, listing_root)
@@ -354,8 +365,10 @@ def daemon(root: Path) -> int:
         from app.local_config import WindowsDpapiTokenProtector
         guard = Guard(root, unprotect=WindowsDpapiTokenProtector().unprotect)
         from siyu_guard.reporting import report_loop
+        from siyu_guard.listing_update import recover_switch
+        recover_switch(root)
         threading.Thread(target=report_loop, args=(root, worker_root()), daemon=True).start()
-        while not (root / "stopped").exists():
+        while not (root / "stopped").exists() and not yielding(root):
             try:
                 ensure_peer(root, "sentinel")
             except (OSError, subprocess.SubprocessError):
@@ -371,7 +384,7 @@ def sentinel(root: Path) -> int:
     with InstanceLock(root, "sentinel.lock") as acquired:
         if not acquired:
             return 0
-        while not (root / "stopped").exists():
+        while not (root / "stopped").exists() and not yielding(root):
             try:
                 write_json(root / "sentinel-status.json", {"pid": os.getpid(), "updated_at": time.time()})
                 ensure_peer(root, "daemon")

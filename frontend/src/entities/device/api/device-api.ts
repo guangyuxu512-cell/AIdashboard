@@ -2,6 +2,7 @@ import { httpClient, type PageDto, type PageParams } from '@/shared/api'
 
 import type {
   DeviceCreateDto,
+  DeviceSoftware, SoftwarePolicy,
   DeviceLocalShopInventoryDto,
   DeviceReadDto,
   DeviceShopOverviewDto,
@@ -16,6 +17,12 @@ import type {
 } from './contracts'
 
 export const deviceApi = {
+  async readSoftware(deviceId: string): Promise<DeviceSoftware> {
+    return (await httpClient.get<DeviceSoftware>('/api/v1/devices/' + deviceId + '/software')).data
+  },
+  async saveSoftware(deviceId: string, policy: SoftwarePolicy): Promise<SoftwarePolicy> {
+    return (await httpClient.put<SoftwarePolicy>('/api/v1/devices/' + deviceId + '/software', policy)).data
+  },
   async getWatchdogOverview(): Promise<WatchdogOverviewDto[]> {
     const response = await httpClient.get<WatchdogOverviewDto[]>('/api/v1/devices/watchdog-overview')
     return response.data
