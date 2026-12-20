@@ -382,7 +382,9 @@ def daemon(root: Path) -> int:
         guard = Guard(root, unprotect=WindowsDpapiTokenProtector().unprotect)
         from siyu_guard.reporting import report_loop
         from siyu_guard.listing_update import recover_switch
+        from siyu_guard.collector_update import recover_startup
         recover_switch(root)
+        recover_startup(root)
         threading.Thread(target=report_loop, args=(root, worker_root()), daemon=True).start()
         while not (root / "stopped").exists() and not yielding(root):
             try:

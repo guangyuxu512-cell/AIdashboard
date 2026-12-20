@@ -24,6 +24,25 @@ function open() {
   })
 }
 afterEach(() => vi.resetAllMocks())
+it('manages the extension separately, never offering to restart a shared browser', async () => {
+  const row = { ...snapshot,
+    policy: { ...snapshot.policy, clients: { 'douyin-collector': { mode: 'managed' as const, auto_update: true, restart: false } } },
+    latest: { ...snapshot.latest, 'douyin-collector': '0.4.7' },
+    observed: { ...snapshot.observed!, clients: {
+      'douyin-collector': { version: '0.4.6', running: true, state: 'pending_exit' },
+    } },
+    observed_at: new Date().toISOString() }
+  vi.mocked(deviceApi.readSoftware).mockResolvedValue(row)
+  const view = open()
+  try {
+    await flushPromises()
+    const section = view.findAll('section').find(item => item.text().includes('抖音采集插件'))!
+    expect(section.text()).toContain('运行版本 0.4.6 · 发布版本 0.4.7')
+    expect(section.text()).toContain('等待比特窗口正常重开')
+    expect(section.text()).not.toContain('异常退出后自动重启')
+    expect(section.findAllComponents(NSwitch)).toHaveLength(1)
+  } finally { view.unmount() }
+})
 it('shows live vs released versions and reads saved policy back without claiming installation', async () => {
   const policy = { ...snapshot.policy, revision: 2, listing: 'off' as const, restart: false, auto_update: false }
   vi.mocked(deviceApi.readSoftware).mockImplementationOnce(async () => {

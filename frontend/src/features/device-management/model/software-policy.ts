@@ -3,6 +3,7 @@ import type { DeviceSoftware, ManagedClient, SoftwarePolicy, SoftwareSelection }
 export const clients = [
   { id: 'sourcing', name: '1688 采集' },
   { id: 'workstation', name: '工作站' },
+  { id: 'douyin-collector', name: '抖音采集插件' },
 ] as const
 export function selection(form: SoftwarePolicy, id: ManagedClient): SoftwareSelection {
   return form.clients?.[id] ?? { mode: 'local', auto_update: false, restart: false }
@@ -28,6 +29,11 @@ const labels: Record<string, string> = {
   updating: '更新中', rolled_back: '已回退', failed: '更新失败', not_running: '未运行',
   unverified: '安装身份待核实', bootstrap: '需首次升级客户端',
 }
-export function softwareState(state?: string) {
+export function softwareState(state?: string, id?: ManagedClient) {
+  if (id === 'douyin-collector') {
+    if (state === 'bootstrap') return '需首次绑定本地插件'
+    if (state === 'pending_exit') return '等待比特窗口正常重开'
+    if (state === 'review') return '等待核对各窗口版本'
+  }
   return (state && labels[state]) || '等待设备回报'
 }

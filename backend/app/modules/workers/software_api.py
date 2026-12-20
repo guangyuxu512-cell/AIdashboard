@@ -27,13 +27,14 @@ from app.modules.workers.watchdog_models import DeviceSoftware, DeviceWatchdogSt
 SessionDep = Annotated[Session, Depends(get_database_session)]
 Admin = Annotated[ActorContext, Depends(require_human_administrator)]
 Worker = Annotated[WorkerPrincipal, Depends(get_worker_principal)]
-Native = Literal["sourcing", "workstation"]
-Product = Literal["listing-tool", "siyu-watchdog", "sourcing", "workstation"]
+Client = Literal["sourcing", "workstation", "douyin-collector"]
+Product = Literal["listing-tool", "siyu-watchdog", "sourcing", "workstation", "douyin-collector"]
 Version = Annotated[str, Field(pattern=r"^[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}$")]
 State = Literal["local", "off", "missing", "ready", "current", "waiting", "busy", "review",
                 "pending_exit", "updating", "rolled_back", "failed", "not_running", "unverified", "bootstrap"]
 _NATIVE = ("sourcing", "workstation")
-_PRODUCTS = ("listing-tool", "siyu-watchdog", *_NATIVE)
+_COLLECTOR = "douyin-collector"
+_PRODUCTS = ("listing-tool", "siyu-watchdog", *_NATIVE, _COLLECTOR)
 _SEMVER = r"[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}"
 _RPA_VERSION = _SEMVER + r"(?:-dev\.[0-9]{1,6})?"
 _NO_CACHE = {"Cache-Control": "no-store"}
@@ -59,12 +60,14 @@ class Policy(BaseModel):
     auto_update: bool = False
     restart: bool = False
     guard_update: bool = False
-    clients: dict[Native, Selection] = Field(default_factory=dict)
+    clients: dict[Client, Selection] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def respect_selection(self):
         if self.listing != "managed" and (self.auto_update or self.restart):
             raise ValueError("Select listing management first")
+        if _COLLECTOR in self.clients and self.clients[_COLLECTOR].restart:
+            raise ValueError("Browser recovery is configured per window")
         return self
 
 
@@ -84,13 +87,13 @@ class Observation(BaseModel):
     listing: Version | None
     listing_state: State
     listing_running: bool | None
-    clients: dict[Native, ClientStatus] = Field(default_factory=dict)
+    clients: dict[Client, ClientStatus] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def check_versions(self):
         for kind, item in self.clients.items():
             if item.version and (item.running is not True or
-                                 (kind == "sourcing" and not re.fullmatch(_SEMVER, item.version))):
+                                 (kind != "workstation" and not re.fullmatch(_SEMVER, item.version))):
                 raise ValueError("Invalid running version")
         return self
 
@@ -152,7 +155,7 @@ def _plan(root: Path | None, device: UUID, policy: Policy) -> dict:
             if not meta:
                 continue
             entry = {"version": meta["version"], "approved": False}
-            if product in _NATIVE:
+            if product in _NATIVE or product == _COLLECTOR:
                 entry["sha256"] = meta["sha256"]
             until = _released(root, device, policy, product, meta)
             if until:
@@ -162,7 +165,7 @@ def _plan(root: Path | None, device: UUID, policy: Policy) -> dict:
                     entry[name] = base64.b64encode(_read_artifact(root / product, name, 16384)).decode("ascii")
                 if json.loads(base64.b64decode(entry[names[0]])) != meta:
                     raise ValueError("Release changed")
-                if product in _NATIVE:
+                if product in _NATIVE or product == _COLLECTOR:
                     entry["until"] = until
                 entry["approved"] = True
             releases[product] = entry

@@ -104,7 +104,10 @@ def test_device_policy_is_opt_in_cas_and_separate_from_heartbeats(postgresql_eng
         assert api.get(admin).json()["observed"]["revision"] != api.get(admin).json()["policy"]["revision"]
         # Native channels share the same device, release grant and heartbeat fence.
         clients = {"sourcing": {"mode": "managed", "auto_update": True, "restart": False},
-                   "workstation": {"mode": "off"}}
+                   "workstation": {"mode": "off"},
+                   "douyin-collector": {"mode":"managed", "auto_update":True, "restart":False}}
+        assert api.put(admin, json={"revision": 2, "clients":{"douyin-collector":{
+            "mode":"managed", "restart":True}}}).status_code == 422
         assert api.put(admin, json={"revision": 2, "clients": {"wrong": {}}}).status_code == 422
         assert api.put(admin, json={"revision": 2, "clients": {"sourcing": {"mode": "off", "restart": True}}}).status_code == 422
         update = {"revision": 2, "clients": clients, "listing": "off"}
@@ -128,6 +131,19 @@ def test_device_policy_is_opt_in_cas_and_separate_from_heartbeats(postgresql_eng
         assert api.get(worker+"/sourcing/"+digest, headers=a).content == payload
         assert api.get(worker+"/sourcing/"+digest, headers=b).status_code == 404
         assert api.get(worker+"/workstation/"+digest, headers=a).status_code == 404
+        extension = tmp_path / "managed" / "douyin-collector"
+        (extension/"targets").mkdir(parents=True)
+        (extension/"packages").mkdir()
+        (extension/"release.json").write_text(json.dumps({"version":"0.4.6","product":"douyin-collector","sha256":digest}))
+        for name in ("release.sig", "publisher.pub.xml"):
+            (extension/name).write_bytes(b"test")
+        (extension/"packages"/(digest+".zip")).write_bytes(payload)
+        url = worker+"/douyin-collector/"+digest
+        assert api.get(url, headers=a).status_code == 404
+        (extension/"targets"/(str(first)+".json")).write_text(json.dumps(
+            {"device":str(first), "revision":3, "sha256":digest, "until":time.time()+180}))
+        assert api.get(url, headers=a).content == payload
+        assert api.get(url, headers=b).status_code == 404
         with Session(postgresql_engine) as session:
             # The deployed 0.1.8 reader uses extra=forbid on this JSON object.
             assert set(session.get(DeviceSoftware, first).policy) == {"listing","auto_update","restart","guard_update"}
@@ -135,11 +151,15 @@ def test_device_policy_is_opt_in_cas_and_separate_from_heartbeats(postgresql_eng
         status = {"version":"0.6.0-dev.123", "running":True, "state":"current"}
         fresh = {**report, "revision":3, "sequence":22, "guard":"0.1.9", "clients":{"workstation":status}}
         assert api.put(worker, headers=a, json={**fresh,"clients":{"sourcing":status}}).status_code == 422
+        assert api.put(worker, headers=a, json={**fresh,"clients":{"douyin-collector":status}}).status_code == 422
+        fresh["clients"]["douyin-collector"] = {**status, "version":"0.4.6"}
         assert api.put(worker, headers=a, json=fresh).status_code == 204
         assert api.get(admin).json()["observed"] == fresh
         assert api.put(worker, headers=a, json=fresh).status_code == 409
         # The legacy UI cannot silently clear either software assignment.
         assert api.put(admin, json={"revision":3, "listing":"off"}).json()["clients"]["sourcing"] == clients["sourcing"]
+        assert api.get(admin).json()["policy"]["clients"]["douyin-collector"] == clients["douyin-collector"]
+        assert api.get(url, headers=a).status_code == 404
         assert api.get(worker+"/sourcing/"+digest, headers=a).status_code == 404
         if postgresql_engine.url.database == "control_center_feat_watchdog_reporting":
             backend = Path(__file__).resolve().parents[2]

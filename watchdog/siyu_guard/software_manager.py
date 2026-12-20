@@ -9,9 +9,9 @@ from pathlib import Path
 import httpx
 
 from siyu_guard import __version__
-from siyu_guard import listing_update, native_update
+from siyu_guard import collector_update, listing_update, native_update
 from siyu_guard.listing import _link, _read_snapshot
-from siyu_guard.software_release import GUARD, LISTING, verified, verify_offer, version, download, unpack
+from siyu_guard.software_release import GUARD, LISTING, COLLECTOR, verified, verify_offer, version, download, unpack
 from siyu_guard.storage import InstanceLock, matches_binding, write_json
 
 _active = threading.Lock()
@@ -133,6 +133,9 @@ def synchronize(root, origin, headers, sequence, client):
         from siyu_guard.guard import start_program
         clients = native_update.synchronize_clients(root, plan, authorized,
             lambda product, meta: native_update.queue_download(root, product, meta, endpoint, headers), start_program)
+        if COLLECTOR in policy["clients"]:
+            clients[COLLECTOR] = collector_update.synchronize(
+                root, plan, authorized, lambda parent, meta: _stage(client, endpoint, parent, meta))
     guard = "local"
     if policy["guard_update"]:
         guard = "waiting"

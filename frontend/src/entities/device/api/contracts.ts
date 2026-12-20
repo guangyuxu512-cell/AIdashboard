@@ -180,7 +180,7 @@ export type SourcingOverviewDto = {
   progress?: SourcingProgressDto
 }
 
-export type ManagedClient = 'sourcing' | 'workstation'
+export type ManagedClient = 'sourcing' | 'workstation' | 'douyin-collector'
 export type SoftwareSelection = {
   mode: 'local' | 'off' | 'managed'
   auto_update: boolean
