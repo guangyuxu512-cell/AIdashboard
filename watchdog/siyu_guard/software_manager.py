@@ -9,9 +9,9 @@ from pathlib import Path
 import httpx
 
 from siyu_guard import __version__
-from siyu_guard import listing_update
+from siyu_guard import collector_update, listing_update, native_update
 from siyu_guard.listing import _link, _read_snapshot
-from siyu_guard.software_release import GUARD, LISTING, verified, verify_offer, version, download, unpack
+from siyu_guard.software_release import GUARD, LISTING, COLLECTOR, verified, verify_offer, version, download, unpack
 from siyu_guard.storage import InstanceLock, matches_binding, write_json
 
 _active = threading.Lock()
@@ -128,6 +128,14 @@ def synchronize(root, origin, headers, sequence, client):
         seen, running = None, None
     if policy["listing"] == "off":
         seen, running = None, None
+    clients = None
+    if "clients" in policy:
+        from siyu_guard.guard import start_program
+        clients = native_update.synchronize_clients(root, plan, authorized,
+            lambda product, meta: native_update.queue_download(root, product, meta, endpoint, headers), start_program)
+        if COLLECTOR in policy["clients"]:
+            clients[COLLECTOR] = collector_update.synchronize(
+                root, plan, authorized, lambda parent, meta: _stage(client, endpoint, parent, meta))
     guard = "local"
     if policy["guard_update"]:
         guard = "waiting"
@@ -138,7 +146,9 @@ def synchronize(root, origin, headers, sequence, client):
                 guard = "current" if (binding.get("path") == sys.executable
                     and binding.get("offer", {}).get("version") == __version__) else "unverified"
             elif (offer and offer.get("approved") and result not in ("failed", "busy", "review", "updating", "rolled_back")
-                  and getattr(sys, "frozen", False)):
+                  and not any(v["state"] in ("updating", "busy", "review", "failed")
+                              for v in (clients or {}).values())
+                  and not native_update.downloading() and getattr(sys, "frozen", False)):
                 from siyu_guard.self_update import begin
                 meta = verify_offer(GUARD, offer)
                 if version(meta["version"]) > version(__version__):
@@ -149,6 +159,8 @@ def synchronize(root, origin, headers, sequence, client):
             guard = "failed"
     receipt = {"sequence": sequence, "revision": policy["revision"], "guard": __version__,
                "guard_state": guard, "listing": seen, "listing_running": running, "listing_state": result}
+    if clients is not None:
+        receipt["clients"] = clients
     response = client.put(endpoint, json=receipt)
     response.raise_for_status()
     return receipt

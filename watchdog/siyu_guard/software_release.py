@@ -18,9 +18,12 @@ from siyu_guard.listing import _VERSION, _SHA256, application_tree_digest, verif
 
 LISTING = "listing-tool"
 GUARD = "siyu-watchdog"
+COLLECTOR = "douyin-collector"
+SIGNAL = "siyu-update.json"
 EXECUTABLES = {LISTING: "聚水潭抖音上架.exe", GUARD: "siyu-watchdog.exe"}
 # Hashes of the exact published public key bytes. A key supplied by the server alone is never trusted.
 PUBLISHERS = {
+    COLLECTOR: "bf0ca97e094c158a08b00d4d350afacc84bb546e7fbc6bc434cbb42d26fee508",
     LISTING: "89c7aa294c6951976f910a2a48be760d9848b82452cf405ddd9e5ec8df1c1976",
     GUARD: "f98309a44d86f6852f9343b4e846ee793d1d2498346e5f1f3a7dcf18bdf7c76c",
 }
@@ -50,7 +53,9 @@ def verify_offer(product: str, offer: dict) -> dict:
             or meta["keySha256"] != PUBLISHERS[product] or meta["algorithm"] != "RSA3072-SHA256"
             or not re.fullmatch("[0-9a-f]{40}", meta["commit"])
             or type(meta["bytes"]) is not int or not 0 < meta["bytes"] <= MAX_BYTES
-            or any(not _SHA256.fullmatch(meta[k]) for k in ("sha256", "exeSha256", "installTreeSha256"))
+            or any(not _SHA256.fullmatch(meta[k]) for k in ("sha256", "installTreeSha256"))
+            or (product == COLLECTOR and (not _SHA256.fullmatch(meta["manifestSha256"]) or meta["bytes"] > 8388608))
+            or (product != COLLECTOR and not _SHA256.fullmatch(meta["exeSha256"]))
             or (product == LISTING and not _SHA256.fullmatch(meta["appTreeSha256"]))):
         raise ValueError("Invalid signed release")
     return meta
@@ -58,6 +63,16 @@ def verify_offer(product: str, offer: dict) -> dict:
 
 def verified(folder: Path, meta: dict) -> bool:
     product = meta["product"]
+    if product == COLLECTOR:
+        manifest = folder / "manifest.json"
+        if (_link(folder) or _link(manifest) or not manifest.is_file() or manifest.stat().st_size > 65536
+                or application_tree_digest(folder, control_file=SIGNAL) != meta["installTreeSha256"]):
+            return False
+        raw = manifest.read_bytes()
+        spec = json.loads(raw)
+        return (hashlib.sha256(raw).hexdigest() == meta["manifestSha256"] and spec["version"] == meta["version"]
+                and spec["manifest_version"] == 3 and spec["name"] == "抖音商品 SKU 读取"
+                and spec["background"]["service_worker"] == "background.js" and not spec.get("update_url"))
     program = folder / EXECUTABLES[product]
     if _link(folder) or _link(program) or not program.is_file():
         return False
@@ -86,10 +101,17 @@ def download(client, url: str, archive: Path, meta: dict) -> None:
 
 def unpack(archive: Path, destination: Path, meta: dict) -> None:
     prefix = ("聚水潭抖音上架" if meta["product"] == LISTING else
-              "siyu-watchdog-" + meta["version"] + "-win-x64")
+              None if meta["product"] == COLLECTOR else "siyu-watchdog-" + meta["version"] + "-win-x64")
+    extract_archive(archive, destination, prefix, meta["bytes"], meta["sha256"])
+    if meta["product"] == COLLECTOR and (destination / SIGNAL).exists():
+        raise ValueError("Control file in extension package")
+    if not verified(destination, meta):
+        raise ValueError("Installed release mismatch")
+
+
+def extract_archive(archive: Path, destination: Path, prefix: str | None, size: int, digest: str) -> None:
     with archive.open("rb") as stream:
-        if (archive.stat().st_size != meta["bytes"] or
-                hashlib.file_digest(stream, "sha256").hexdigest() != meta["sha256"]):
+        if (archive.stat().st_size != size or hashlib.file_digest(stream, "sha256").hexdigest() != digest):
             raise ValueError("Archive changed")
         stream.seek(0)
         with zipfile.ZipFile(stream) as package:
@@ -101,8 +123,8 @@ def unpack(archive: Path, destination: Path, meta: dict) -> None:
                 raise OSError("Not enough space")
             destination.mkdir()
             for entry in entries:
-                name, *parts = entry.filename.split("/")
-                if (name != prefix or not parts or "\\" in entry.filename or ":" in entry.filename
+                parts = entry.filename.split("/")
+                if ((prefix is not None and parts.pop(0) != prefix) or not parts or "\\" in entry.filename or ":" in entry.filename
                         or any(not part or part.endswith((" ", ".")) for part in parts)
                         or stat.S_ISLNK(entry.external_attr >> 16)):
                     raise ValueError("Invalid release member")
@@ -111,5 +133,3 @@ def unpack(archive: Path, destination: Path, meta: dict) -> None:
                 path.resolve().relative_to(destination.resolve())
                 with package.open(entry) as source, path.open("xb") as target:
                     shutil.copyfileobj(source, target)
-    if not verified(destination, meta):
-        raise ValueError("Installed release mismatch")

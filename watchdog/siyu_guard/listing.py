@@ -27,7 +27,7 @@ def _link(path: Path) -> bool:
     return path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction())
 
 
-def application_tree_digest(root: Path) -> str | None:
+def application_tree_digest(root: Path, *, control_file: str | None = None) -> str | None:
     """Hash every installation file, with the same canonical form as the app."""
     try:
         if _link(root) or not root.is_dir():
@@ -45,6 +45,8 @@ def application_tree_digest(root: Path) -> str | None:
                 if (_link(path) or not path.is_file() or not relative
                         or any(ord(char) < 32 or ord(char) == 127 for char in relative)):
                     return None
+                if relative == control_file:
+                    continue
                 files.append((relative.encode("utf-8"), path))
                 if len(files) > _MAX_APP_FILES:
                     return None
