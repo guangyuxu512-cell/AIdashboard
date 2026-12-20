@@ -4,6 +4,8 @@ import { NAlert, NButton, NIcon, NInput, NSwitch } from 'naive-ui'
 import { computed, ref, watch } from 'vue'
 
 import { filterOverviewTree } from '@/entities/device/model/device-overview-tree'
+import { useAuthStore } from '@/stores/auth'
+import SoftwareManagement from '@/features/device-management/ui/SoftwareManagement.vue'
 import StatusTag from '@/shared/components/StatusTag.vue'
 import AppFadeScroll from '@/shared/ui/AppFadeScroll.vue'
 import type { ControlHealth } from '../model/use-control-health'
@@ -13,6 +15,8 @@ import { displayTime } from '../model/display'
 import ControlHealthList from './ControlHealthList.vue'
 import OverviewModal from './OverviewModal.vue'
 
+const auth = useAuthStore()
+const software = ref<{ id: string; name: string } | null>(null)
 const show = defineModel<boolean>('show', { required: true })
 const props = defineProps<{
   health: ControlHealth
@@ -34,7 +38,7 @@ const visible = computed(() =>
   ),
 )
 watch([show, () => props.activeDevice], ([open, deviceId]) => {
-  if (!open) return
+  if (!open) { software.value = null; return }
   onlyAbnormal.value = props.anomaliesOnly
   if (props.anomaliesOnly) collapsed.value = []
   keyword.value = deviceId
@@ -141,6 +145,8 @@ function toggle(key: string) {
               v-if="row.deviceId"
               :label="row.software.length + ' 项软件'"
             />
+            <NButton v-if="row.deviceId && auth.isSuperAccount" size="tiny" secondary
+              @click="software = { id: row.deviceId, name: row.name }">管理软件</NButton>
             <StatusTag :label="row.accounts.length + ' 个账号'" />
           </div>
           <time
@@ -176,4 +182,5 @@ function toggle(key: string) {
       </p>
     </AppFadeScroll>
   </OverviewModal>
+  <SoftwareManagement v-if="auth.isSuperAccount && show" v-model="software" />
 </template>

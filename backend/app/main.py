@@ -38,6 +38,7 @@ from app.modules.workers.base_update_api import build_base_update_router, build_
 from app.modules.workers.precheck_api import application_router as application_worker_precheck_router
 from app.modules.workers.precheck_api import worker_router as worker_precheck_router
 from app.modules.workers.selection_delivery_api import router as worker_selection_delivery_router
+from app.modules.workers.software_api import build_software_router
 from app.modules.workers.reconcile import reconcile_offline_devices_forever
 from app.modules.workstations.api import router as workstations_router
 from app.modules.workstations.api import application_router as application_workstations_router
@@ -131,6 +132,7 @@ def create_app() -> FastAPI:
     application.include_router(workstations_router)
     application.include_router(build_capability_package_router(get_settings().worker_capability_package_dir))
     application.include_router(build_base_update_router(get_settings().worker_capability_package_dir))
+    application.include_router(build_software_router(get_settings().worker_capability_package_dir))
     application.include_router(build_rpa_update_router(get_settings().worker_capability_package_dir))
     application.include_router(worker_precheck_router)
     application.include_router(worker_selection_delivery_router)

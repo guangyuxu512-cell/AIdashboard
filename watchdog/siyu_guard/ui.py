@@ -20,7 +20,7 @@ from app.local_config import WindowsDpapiTokenProtector
 from siyu_guard.autostart import enable_autostart
 from siyu_guard.guard import InstanceLock, no_window, peer_command
 from siyu_guard.probes import bit_windows, collector_windows, sourcing_bootstrap
-from siyu_guard.storage import data_root, load_config, read_json, write_json
+from siyu_guard.storage import data_root, guard_config, load_config, read_json, write_json
 
 
 KINDS = {"普通程序": "process", "店群执行端": "rpa", "任务型程序": "task_app", "Worker": "worker", "1688 采集": "sourcing", "聚水潭上架": "listing", "比特浏览器": "bit",
@@ -66,7 +66,7 @@ class Window:
         (self.directory / "stopped").touch()
 
     def refresh(self):
-        config = load_config(self.directory)
+        config = guard_config(self.directory)
         status = read_json(self.directory / "status.json", {})
         fresh = (not (self.directory / "stopped").exists() and isinstance(status, dict)
                  and isinstance(status.get("updated_at"), (int, float))
@@ -110,7 +110,13 @@ class Window:
 
     def _selected(self):
         selection = self.table.selection()
-        return selection[0] if selection else None
+        if selection:
+            choice = read_json(self.directory / "managed-listing.json", {})
+            if isinstance(choice, dict) and choice.get("mode") == "managed" and selection[0] == choice.get("id"):
+                messagebox.showinfo("管理软件", "请在中控的管理软件中修改此项。", parent=self.root)
+                return None
+            return selection[0]
+        return None
 
     def toggle(self):
         selected = self._selected()

@@ -10,7 +10,7 @@ import psutil
 from siyu_guard.listing import (_SHA256, _VERSION, _identity, _live, _read_snapshot,
                                 verified_listing_installation)
 from siyu_guard.probes import _norm, process_presence
-from siyu_guard.storage import InstanceLock, load_config, write_json
+from siyu_guard.storage import InstanceLock, guard_config as load_config, write_json
 
 DIAGNOSTIC_ARGUMENT = "--watchdog-diagnostic"
 DIAGNOSTIC_MODE = "diagnostic-v1"

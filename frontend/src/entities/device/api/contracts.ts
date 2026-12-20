@@ -179,3 +179,25 @@ export type SourcingOverviewDto = {
   items: SourcingAgentPresenceDto[]
   progress?: SourcingProgressDto
 }
+
+export interface SoftwarePolicy {
+  revision: number
+  listing: 'local' | 'off' | 'managed'
+  auto_update: boolean
+  restart: boolean
+  guard_update: boolean
+}
+
+export interface DeviceSoftware {
+  policy: SoftwarePolicy
+  latest: Record<'listing-tool' | 'siyu-watchdog', string | null>
+  observed_at: string | null
+  observed: {
+    revision: number
+    guard: string
+    guard_state: string
+    listing: string | null
+    listing_state: string
+    listing_running: boolean | null
+  } | null
+}
