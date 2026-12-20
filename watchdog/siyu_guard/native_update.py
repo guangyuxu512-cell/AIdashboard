@@ -231,6 +231,8 @@ def _prepare(root, product, entry, choice, report, policy, authorized, queue, la
                 return "unverified"
         program, seq, active, rejected = _program(product, exe, data)
         signed = active or seed
+        if seed:
+            seq = max(seq, seed["sequence"])
         if active and not _matches_release(program, active):
             return "unverified"
         choice["installed"] = True

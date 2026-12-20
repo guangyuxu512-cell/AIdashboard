@@ -58,7 +58,7 @@ def package(env, patch, product, *, cache=True, unsafe=False):
     if cache:
         with httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(200, content=blob))) as client:
             n._fetch(env.root, product, meta, "https://test.invalid", client)
-    return SimpleNamespace(exe=n.DEFAULT/name/exe, data=env.roaming/name, entry=entry, digest=digest, meta=meta,
+    return SimpleNamespace(exe=n.DEFAULT/name/exe, data=env.roaming/name, entry=entry, digest=digest, meta=meta, sign=key.sign,
                            selection=env.root/("managed-"+product+".json"))
 
 
@@ -99,6 +99,15 @@ def test_opt_in_verified_install_and_off_preserves_everything(setup, monkeypatch
         assert env.run()[product]["state"] == "current"
         app.entry["sha256"] = "0"*64
         assert env.run()[product]["state"] == "unverified"
+        # A first installation has a signed seed but no native update-state.json yet.
+        app.entry["sha256"] = app.digest
+        app.entry["version"] = "1.0.0"
+        newer = {**app.meta, "version": "1.0.0"}
+        raw = json.dumps(newer).encode()
+        app.entry["manifest.json"] = base64.b64encode(raw).decode()
+        app.entry["manifest.sig"] = base64.b64encode(app.sign(raw)).decode()
+        assert env.run()[product]["state"] == "unverified"
+        assert "offer" not in read_json(app.selection, {})
     (app.exe.parent/"resources/app.asar").write_bytes(b"changed")
     assert not guard_config(env.root)["items"]
     assert env.run()[product]["state"] == "unverified"
