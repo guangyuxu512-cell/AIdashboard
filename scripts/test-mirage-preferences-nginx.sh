@@ -15,9 +15,9 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=mirageagent.cn' \
     -keyout "$test_root/key.pem" -out "$test_root/cert.pem" >/dev/null 2>&1
 sed \
     -e 's/listen 80;/listen 8080;/' \
-    -e 's/listen 443 ssl;/listen 8443 ssl;/' \
-    -e 's|/opt/ecommerce-control-center/production/acme/etc/live/mirgeagent/fullchain.pem|/test/cert.pem|' \
-    -e 's|/opt/ecommerce-control-center/production/acme/etc/live/mirgeagent/privkey.pem|/test/key.pem|' \
+    -e 's/listen 443 ssl http2;/listen 8443 ssl http2;/' \
+    -e 's|/opt/ecommerce-control-center/production/acme/domains-etc/live/mirgeagent/fullchain.pem|/test/cert.pem|' \
+    -e 's|/opt/ecommerce-control-center/production/acme/domains-etc/live/mirgeagent/privkey.pem|/test/key.pem|' \
     "$root/deploy/production/host-nginx-mirgeagent.conf" > "$test_root/vhost.conf"
 cat > "$test_root/nginx.conf" <<'EOF'
 pid /tmp/nginx.pid;
@@ -41,6 +41,16 @@ for _ in $(seq 1 30); do
     if curl -ksS -H 'Host: mirageagent.cn' "$origin/api/v1/auth/me" >/dev/null 2>&1; then break; fi
     sleep 1
 done
+software='/api/v1/devices/8c5d29e7-7d64-4ea2-bc2a-caf2c175a88b/software'
+for method in GET PUT; do
+    test "$(curl -ksS -X "$method" -H 'Host: mirageagent.cn' "$origin$software")" = "$method|$software"
+done
+for method in POST DELETE PATCH; do
+    test "$(curl -ksS -X "$method" -H 'Host: mirageagent.cn' -o /dev/null -w '%{http_code}' "$origin$software")" = 403
+done
+for path in "$software/extra" "/api/v1/devices/not-an-id/software" "/api/v1/worker/software"; do
+    test "$(curl -ksS -H 'Host: mirageagent.cn' -o /dev/null -w '%{http_code}' "$origin$path")" = 404
+done
 pref='/api/v1/users/me/overview-preferences'
 test "$(curl -ksS -H 'Host: mirageagent.cn' "$origin$pref")" = "GET|$pref"
 test "$(curl -ksS -X PUT -H 'Host: mirageagent.cn' "$origin$pref")" = "PUT|$pref"
@@ -51,4 +61,4 @@ test "$(curl -ksS -H 'Host: mirageagent.cn' -o /dev/null -w '%{http_code}' "$ori
 test "$(curl -ksS -H 'Host: mirageagent.cn' "$origin/api/v1/reporting/overview")" = 'GET|/api/v1/reporting/overview'
 test "$(curl -ksS -H 'Host: mirageagent.cn' "$origin/api/v1/reporting/overview?view=system-activity")" = 'GET|/api/v1/reporting/overview?view=system-activity'
 test "$(curl -ksS -X PUT -H 'Host: mirageagent.cn' -o /dev/null -w '%{http_code}' "$origin/api/v1/reporting/overview")" = 403
-printf 'PASS: MirageAgent exact preference route, methods and existing reporting boundary\n'
+printf 'PASS: MirageAgent exact software and preference routes, methods and existing reporting boundary\n'
