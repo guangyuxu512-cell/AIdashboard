@@ -62,3 +62,48 @@ it('never renders the previous computer when its response arrives late', async (
     expect(deviceApi.saveSoftware).not.toHaveBeenCalled()
   } finally { view.unmount() }
 })
+
+it('keeps per-client choices independent, including on older guards, and checks nested read-back', async () => {
+  const prior = { ...snapshot.policy, clients: { sourcing: { mode: 'managed' as const, auto_update: true, restart: false } } }
+  const initial = { ...snapshot, policy: prior, observed_at: new Date().toISOString() }
+  const desired = { ...prior, clients: { ...prior.clients, workstation: { mode: 'managed' as const, auto_update: true, restart: false } } }
+  vi.mocked(deviceApi.readSoftware).mockResolvedValueOnce(initial)
+    .mockResolvedValueOnce({ ...initial, policy: { ...prior, revision: 2 } })
+  vi.mocked(deviceApi.saveSoftware).mockResolvedValueOnce({ ...desired, revision: 2 })
+  const view = open()
+  try {
+    await flushPromises()
+    expect(view.text()).toContain('需先更新看门狗')
+    expect(view.findAllComponents(NSelect)).toHaveLength(3)
+    view.findAllComponents(NSelect)[2]!.vm.$emit('update:value', 'managed')
+    await flushPromises()
+    view.findAllComponents(NSwitch)[4]!.vm.$emit('update:value', true)
+    await flushPromises()
+    await view.findAll('button').find(button => button.text() === '保存')!.trigger('click')
+    await flushPromises()
+    expect(deviceApi.saveSoftware).toHaveBeenCalledWith('one', desired)
+    expect(view.text()).toContain('保存结果未确认')
+    expect(prior.clients).not.toHaveProperty('workstation')
+  } finally { view.unmount() }
+})
+
+it('shows each live client independently of its neighbour and advertised package', async () => {
+  vi.mocked(deviceApi.readSoftware).mockResolvedValueOnce({
+    ...snapshot, observed_at: new Date().toISOString(),
+    policy: { ...snapshot.policy, clients: {} },
+    latest: { ...snapshot.latest, sourcing: '0.1.54', workstation: '0.6.0-dev.123' },
+    observed: { ...snapshot.observed!, guard: '0.1.9', clients: {
+      sourcing: { version: '0.1.53', running: true, state: 'busy' },
+      workstation: { version: '0.6.0-dev.123', running: true, state: 'current' },
+    } },
+  })
+  const view = open()
+  try {
+    await flushPromises()
+    const rows = view.findAll('section')
+    expect(rows[1]!.text()).toContain('运行版本 0.1.53 · 发布版本 0.1.54')
+    expect(rows[1]!.text()).toContain('等待任务结束')
+    expect(rows[2]!.text()).toContain('运行版本 0.6.0-dev.123 · 发布版本 0.6.0-dev.123')
+    expect(rows[2]!.text()).toContain('已是最新')
+  } finally { view.unmount() }
+})

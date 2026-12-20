@@ -87,9 +87,14 @@ def download(client, url: str, archive: Path, meta: dict) -> None:
 def unpack(archive: Path, destination: Path, meta: dict) -> None:
     prefix = ("聚水潭抖音上架" if meta["product"] == LISTING else
               "siyu-watchdog-" + meta["version"] + "-win-x64")
+    extract_archive(archive, destination, prefix, meta["bytes"], meta["sha256"])
+    if not verified(destination, meta):
+        raise ValueError("Installed release mismatch")
+
+
+def extract_archive(archive: Path, destination: Path, prefix: str | None, size: int, digest: str) -> None:
     with archive.open("rb") as stream:
-        if (archive.stat().st_size != meta["bytes"] or
-                hashlib.file_digest(stream, "sha256").hexdigest() != meta["sha256"]):
+        if (archive.stat().st_size != size or hashlib.file_digest(stream, "sha256").hexdigest() != digest):
             raise ValueError("Archive changed")
         stream.seek(0)
         with zipfile.ZipFile(stream) as package:
@@ -101,8 +106,8 @@ def unpack(archive: Path, destination: Path, meta: dict) -> None:
                 raise OSError("Not enough space")
             destination.mkdir()
             for entry in entries:
-                name, *parts = entry.filename.split("/")
-                if (name != prefix or not parts or "\\" in entry.filename or ":" in entry.filename
+                parts = entry.filename.split("/")
+                if ((prefix is not None and parts.pop(0) != prefix) or not parts or "\\" in entry.filename or ":" in entry.filename
                         or any(not part or part.endswith((" ", ".")) for part in parts)
                         or stat.S_ISLNK(entry.external_attr >> 16)):
                     raise ValueError("Invalid release member")
@@ -111,5 +116,3 @@ def unpack(archive: Path, destination: Path, meta: dict) -> None:
                 path.resolve().relative_to(destination.resolve())
                 with package.open(entry) as source, path.open("xb") as target:
                     shutil.copyfileobj(source, target)
-    if not verified(destination, meta):
-        raise ValueError("Installed release mismatch")

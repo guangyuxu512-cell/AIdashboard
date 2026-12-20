@@ -13,6 +13,7 @@ import psutil
 
 from siyu_guard.listing import _read_snapshot, listing_presence, listing_windows
 from siyu_guard.listing_diagnostic import DIAGNOSTIC_ARGUMENT, diagnostic_presence, diagnostic_target
+from siyu_guard.native_update import verified_seed
 from siyu_guard.probes import bit_api, bit_window_presence, collector_recovery_status, collector_status, open_bit_window, process_presence, rpa_presence, rpa_restart_readiness, sourcing_presence, worker_presence, worker_snapshot
 from siyu_guard.self_update import yielding
 from siyu_guard.storage import InstanceLock, guard_config as load_config, read_json, write_json
@@ -207,13 +208,16 @@ class Guard:
             self.failures[key] = count
             self.next_attempt[key] = now + min(30 * 2 ** (count - 1), 300)
             return "启动中" if opened == "started" else "启动失败" if opened == "failed" else "窗口启动待核查"
+        key = item["id"]
         if kind == "service":
             presence = service_presence(str(item.get("service", "")))
         elif kind == "worker":
             presence = worker_presence(str(item.get("path", "")), worker_root(item))
         elif kind == "sourcing":
             roaming = Path(os.environ.get("APPDATA", "."))
-            presence, detail, sourcing_idle = sourcing_presence(str(item.get("path", "")), roaming / "1688采集")
+            presence, detail, sourcing_idle = sourcing_presence(
+                str(item.get("path", "")), roaming / "1688采集",
+                key == "managed-sourcing" and verified_seed(self.root, "sourcing", Path(item["path"])))
         elif kind == "listing":
             roaming = Path(os.environ.get("APPDATA", "."))
             listing_root = roaming / "jushuitan-douyin-publisher"
@@ -250,7 +254,6 @@ class Guard:
             presence = process_presence(str(item.get("path", "")))
         else:
             return "配置错误"
-        key = item["id"]
         if presence == "running":
             self.missing_since.pop(key, None)
             self.failures.pop(key, None)
@@ -293,12 +296,25 @@ class Guard:
         try:
             if kind == "service":
                 self.service_launcher(str(item.get("service", "")))
-            elif is_rpa:
-                # Recheck immediately before launching: an update handoff or
-                # another user action may have started the app meanwhile.
-                if rpa_presence(str(item.get("path", "")), data) != "absent":
-                    return "状态未确认"
-                self.launcher(str(item.get("path", "")), rpa=True)
+            elif is_rpa or kind == "sourcing":
+                product = "workstation" if is_rpa else "sourcing"
+                if (self.root / ("managed-" + product + ".json")).exists():
+                    if [v for v in load_config(self.root)["items"] if v.get("id") == key] != [item]:
+                        return "状态未确认"
+                    choice = read_json(self.root / ("managed-" + product + ".json"), {})
+                    if choice.get("offer", {}).get("until", 0) > time.time():
+                        return "等待更新"
+                if kind == "sourcing":
+                    again, _, idle = sourcing_presence(
+                        str(item["path"]), roaming / "1688采集",
+                        key == "managed-sourcing" and verified_seed(self.root, "sourcing", Path(item["path"])))
+                    if again != "absent" or not idle:
+                        return "状态未确认"
+                    self.launcher(str(item["path"]), worker=False)
+                else:
+                    if rpa_presence(str(item.get("path", "")), data) != "absent":
+                        return "状态未确认"
+                    self.launcher(str(item.get("path", "")), rpa=True)
             elif kind == "listing":
                 # A central change or cancellation may have arrived during the idle grace period.
                 if (self.root / "managed-listing.json").exists():

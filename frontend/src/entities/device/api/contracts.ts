@@ -180,7 +180,15 @@ export type SourcingOverviewDto = {
   progress?: SourcingProgressDto
 }
 
+export type ManagedClient = 'sourcing' | 'workstation'
+export type SoftwareSelection = {
+  mode: 'local' | 'off' | 'managed'
+  auto_update: boolean
+  restart: boolean
+}
+
 export interface SoftwarePolicy {
+  clients?: Partial<Record<ManagedClient, SoftwareSelection>>
   revision: number
   listing: 'local' | 'off' | 'managed'
   auto_update: boolean
@@ -190,7 +198,7 @@ export interface SoftwarePolicy {
 
 export interface DeviceSoftware {
   policy: SoftwarePolicy
-  latest: Record<'listing-tool' | 'siyu-watchdog', string | null>
+  latest: Record<'listing-tool' | 'siyu-watchdog', string | null> & Partial<Record<ManagedClient, string | null>>
   observed_at: string | null
   observed: {
     revision: number
@@ -199,5 +207,6 @@ export interface DeviceSoftware {
     listing: string | null
     listing_state: string
     listing_running: boolean | null
+    clients?: Partial<Record<ManagedClient, { state: string; version: string | null; running: boolean | null }>>
   } | null
 }
