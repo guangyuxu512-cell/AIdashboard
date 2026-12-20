@@ -26,12 +26,14 @@ function open() {
 afterEach(() => vi.resetAllMocks())
 it('shows live vs released versions and reads saved policy back without claiming installation', async () => {
   const policy = { ...snapshot.policy, revision: 2, listing: 'off' as const, restart: false, auto_update: false }
-  vi.mocked(deviceApi.readSoftware).mockResolvedValueOnce(snapshot).mockResolvedValueOnce({ ...snapshot, policy })
+  vi.mocked(deviceApi.readSoftware).mockImplementationOnce(async () => {
+    await new Promise(resolve => setTimeout(resolve, 5))
+    return { ...snapshot, observed_at: new Date().toISOString() }
+  }).mockResolvedValueOnce({ ...snapshot, policy })
   vi.mocked(deviceApi.saveSoftware).mockResolvedValueOnce(policy)
   const view = open()
   try {
-    await flushPromises()
-    expect(view.text()).toContain('运行版本 0.3.62 · 发布版本 0.3.63')
+    await vi.waitFor(() => expect(view.text()).toContain('运行版本 0.3.62 · 发布版本 0.3.63'))
     expect(view.text()).toContain('等待任务结束')
     expect(view.findAllComponents(NSwitch)).toHaveLength(3)
     view.getComponent(NSelect).vm.$emit('update:value', 'off')

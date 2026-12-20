@@ -27,8 +27,10 @@ def downgrade():
     if op.get_context().as_sql:
         raise RuntimeError("Retain device software policies")
     con = op.get_bind()
-    if con.scalar(sa.text("SELECT current_database()")) != "control_center_feat_watchdog_reporting":
-        raise RuntimeError("Only the disposable Feature database can remove the policy table")
+    if con.scalar(sa.text("SELECT current_database()")) not in {
+        "control_center_feat_watchdog_reporting", "control_center_feat_rpa_native_readiness",
+    }:
+        raise RuntimeError("Software policies must be retained outside the isolated Feature database")
     con.execute(sa.text("LOCK TABLE device_software IN ACCESS EXCLUSIVE MODE"))
     if con.scalar(sa.text("SELECT EXISTS (SELECT 1 FROM device_software)")):
         raise RuntimeError("Device software records exist; retain the table")

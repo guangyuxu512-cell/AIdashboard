@@ -34,6 +34,7 @@ async function refresh(reset: boolean) {
     const data = await deviceApi.readSoftware(id)
     if (request !== ticket) return
     const clean = !form.value || !snapshot.value || samePolicy(form.value, snapshot.value.policy)
+    now.value = Date.now()
     snapshot.value = data
     if (clean || reset) form.value = { ...data.policy }
     if (reset) error.value = ''
@@ -68,6 +69,7 @@ async function save() {
     if (request !== ticket) return
     if (!samePolicy({ ...sent, revision: sent.revision + 1 }, result) || !samePolicy(result, data.policy))
       throw new Error('policy changed')
+    now.value = Date.now()
     snapshot.value = data
     form.value = { ...data.policy }
     saved.value = true

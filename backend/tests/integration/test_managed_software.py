@@ -3,6 +3,9 @@ import hashlib
 import json
 import time
 from uuid import uuid4
+from pathlib import Path
+from alembic import command
+from alembic.config import Config
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -99,6 +102,13 @@ def test_device_policy_is_opt_in_cas_and_separate_from_heartbeats(postgresql_eng
         assert api.get(path, headers=a).status_code == 404
         assert api.put(worker, headers=a, json=report).status_code == 409
         assert api.get(admin).json()["observed"]["revision"] != api.get(admin).json()["policy"]["revision"]
+        if postgresql_engine.url.database == "control_center_feat_watchdog_reporting":
+            backend = Path(__file__).resolve().parents[2]
+            config = Config(str(backend / "alembic.ini"))
+            config.set_main_option("script_location", str(backend / "migrations"))
+            with pytest.raises(RuntimeError, match="Device software records exist"):
+                command.downgrade(config, "20261207_0065")
+            assert api.get(admin).json()["policy"]["listing"] == "off"
     finally:
         with Session(postgresql_engine) as session:
             for model in (DeviceSoftware, DeviceWatchdogStatus, WorkerDeviceCredential, TeamDeviceAccess, Device):
