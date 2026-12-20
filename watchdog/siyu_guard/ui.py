@@ -111,8 +111,10 @@ class Window:
     def _selected(self):
         selection = self.table.selection()
         if selection:
-            choice = read_json(self.directory / "managed-listing.json", {})
-            if isinstance(choice, dict) and choice.get("mode") == "managed" and selection[0] == choice.get("id"):
+            choices = [read_json(self.directory / ("managed-" + name + ".json"), {})
+                       for name in ("listing", "sourcing", "workstation")]
+            if any(isinstance(c, dict) and c.get("mode") == "managed" and selection[0] == c.get("id")
+                   for c in choices):
                 messagebox.showinfo("管理软件", "请在中控的管理软件中修改此项。", parent=self.root)
                 return None
             return selection[0]

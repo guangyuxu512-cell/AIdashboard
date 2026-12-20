@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { NAlert, NButton, NDrawer, NDrawerContent, NSelect, NSwitch, NText } from 'naive-ui'
-import { deviceApi, type DeviceSoftware, type SoftwarePolicy } from '@/entities/device'
+import { deviceApi, type DeviceSoftware, type ManagedClient, type SoftwarePolicy, type SoftwareSelection } from '@/entities/device'
 import { useAuthStore } from '@/stores/auth'
-import { acknowledged, samePolicy, softwareState } from '../model/software-policy'
+import { acknowledged, clients, samePolicy, selection, softwareState } from '../model/software-policy'
 
 const device = defineModel<{ id: string; name: string } | null>({ required: true })
 const auth = useAuthStore()
@@ -14,6 +14,8 @@ const saved = ref(false)
 const saving = ref(false)
 const now = ref(Date.now())
 const actual = computed(() => snapshot.value && acknowledged(snapshot.value, now.value))
+const available = computed(() => clients.filter(({ id }) =>
+  id !== 'douyin-collector' || (snapshot.value && id in snapshot.value.latest)))
 const modes = [
   { label: '沿用本机设置', value: 'local' },
   { label: '安装并管理', value: 'managed' },
@@ -24,6 +26,13 @@ function selectMode(mode: SoftwarePolicy['listing']) {
   if (!form.value) return
   form.value.listing = mode
   if (mode !== 'managed') form.value.auto_update = form.value.restart = false
+}
+
+function setClient(id: ManagedClient, patch: Partial<SoftwareSelection>) {
+  if (!form.value) return
+  const item = { ...selection(form.value, id), ...patch }
+  if (item.mode !== 'managed') item.auto_update = item.restart = false
+  form.value.clients = { ...form.value.clients, [id]: item }
 }
 
 async function refresh(reset: boolean) {
@@ -98,6 +107,23 @@ async function save() {
             <NText depth="3">仅安装已批准的签名版本。有任务或结果待核查时暂停更新。</NText>
           </template>
         </section>
+        <template v-if="snapshot.policy.clients">
+          <section v-for="{ id, name } in available" :key="id">
+            <strong>{{ name }}</strong>
+            <NText depth="3">运行版本 {{ actual?.clients?.[id]?.version || (actual?.clients?.[id]?.running === false ? '未运行' : '—') }} · 发布版本 {{ snapshot.latest[id] || '—' }}</NText>
+            <NText>{{ id === 'douyin-collector' && !snapshot.policy.clients[id] ? '沿用本机' :
+              actual && !actual.clients?.[id] ? '需先更新看门狗' : softwareState(actual?.clients?.[id]?.state, id) }}</NText>
+            <NSelect :aria-label="name + '管理方式'" :value="selection(form, id).mode" :options="modes"
+              :disabled="saving" @update:value="mode => setClient(id, { mode })" />
+            <template v-if="selection(form, id).mode === 'managed'">
+              <label>空闲时自动更新 <NSwitch :value="selection(form, id).auto_update" :disabled="saving"
+                @update:value="value => setClient(id, { auto_update: value })" /></label>
+              <NText v-if="id === 'douyin-collector'" depth="3">首次需在比特加载本地插件。共用插件的窗口全部空闲才更新，窗口重启沿用本机设置。</NText>
+              <label v-else>异常退出后自动重启 <NSwitch :value="selection(form, id).restart" :disabled="saving"
+                @update:value="value => setClient(id, { restart: value })" /></label>
+            </template>
+          </section>
+        </template>
         <section>
           <strong>看门狗</strong>
           <NText depth="3">运行版本 {{ actual?.guard || '—' }} · 发布版本 {{ snapshot.latest['siyu-watchdog'] || '—' }}</NText>

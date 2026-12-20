@@ -263,7 +263,7 @@ def _verified_sourcing_release(root: Path, executable: str, actual: str) -> bool
         return False
 
 
-def sourcing_presence(executable: str, root: Path) -> tuple[str, str, bool]:
+def sourcing_presence(executable: str, root: Path, verified_bootstrap: bool = False) -> tuple[str, str, bool]:
     """Identify the 1688 app using its task checkpoint and real process identity."""
     state = read_json(root / "watchdog-activity.json", None)
     if not isinstance(state, dict):
@@ -294,6 +294,8 @@ def sourcing_presence(executable: str, root: Path) -> tuple[str, str, bool]:
         return "unknown", "进程状态未确认", False
     if count or uncertain:
         return "absent", "任务状态待核查", False
+    if verified_bootstrap and actual == configured and not (root / "data/update-state.json").exists():
+        return "absent", "已退出", True
     if not _verified_sourcing_release(root, executable, actual):
         return "absent", "版本待核查", False
     return "absent", "已退出", True

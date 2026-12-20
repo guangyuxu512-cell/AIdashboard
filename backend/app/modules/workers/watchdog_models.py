@@ -59,6 +59,7 @@ class DeviceSoftware(Base):
     )
     revision: Mapped[int] = mapped_column(BigInteger, nullable=False)
     policy: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    client_policy: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
     changed_by: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True))
     changed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     report_sequence: Mapped[int | None] = mapped_column(BigInteger)

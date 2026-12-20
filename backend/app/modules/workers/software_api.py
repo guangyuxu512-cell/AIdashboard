@@ -27,12 +27,30 @@ from app.modules.workers.watchdog_models import DeviceSoftware, DeviceWatchdogSt
 SessionDep = Annotated[Session, Depends(get_database_session)]
 Admin = Annotated[ActorContext, Depends(require_human_administrator)]
 Worker = Annotated[WorkerPrincipal, Depends(get_worker_principal)]
-Product = Literal["listing-tool", "siyu-watchdog"]
+Client = Literal["sourcing", "workstation", "douyin-collector"]
+Product = Literal["listing-tool", "siyu-watchdog", "sourcing", "workstation", "douyin-collector"]
 Version = Annotated[str, Field(pattern=r"^[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}$")]
 State = Literal["local", "off", "missing", "ready", "current", "waiting", "busy", "review",
-                "pending_exit", "updating", "rolled_back", "failed", "not_running", "unverified"]
-_PRODUCTS = ("listing-tool", "siyu-watchdog")
+                "pending_exit", "updating", "rolled_back", "failed", "not_running", "unverified", "bootstrap"]
+_NATIVE = ("sourcing", "workstation")
+_COLLECTOR = "douyin-collector"
+_PRODUCTS = ("listing-tool", "siyu-watchdog", *_NATIVE, _COLLECTOR)
+_SEMVER = r"[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}"
+_RPA_VERSION = _SEMVER + r"(?:-dev\.[0-9]{1,6})?"
 _NO_CACHE = {"Cache-Control": "no-store"}
+
+
+class Selection(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    mode: Literal["local", "managed", "off"] = "local"
+    auto_update: bool = False
+    restart: bool = False
+
+    @model_validator(mode="after")
+    def respect_selection(self):
+        if self.mode != "managed" and (self.auto_update or self.restart):
+            raise ValueError("Select management first")
+        return self
 
 
 class Policy(BaseModel):
@@ -42,12 +60,22 @@ class Policy(BaseModel):
     auto_update: bool = False
     restart: bool = False
     guard_update: bool = False
+    clients: dict[Client, Selection] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def respect_selection(self):
         if self.listing != "managed" and (self.auto_update or self.restart):
             raise ValueError("Select listing management first")
+        if _COLLECTOR in self.clients and self.clients[_COLLECTOR].restart:
+            raise ValueError("Browser recovery is configured per window")
         return self
+
+
+class ClientStatus(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    version: str | None = Field(pattern="^" + _RPA_VERSION + "$")
+    running: bool | None
+    state: State
 
 
 class Observation(BaseModel):
@@ -59,10 +87,23 @@ class Observation(BaseModel):
     listing: Version | None
     listing_state: State
     listing_running: bool | None
+    clients: dict[Client, ClientStatus] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def check_versions(self):
+        for kind, item in self.clients.items():
+            if item.version and (item.running is not True or
+                                 (kind != "workstation" and not re.fullmatch(_SEMVER, item.version))):
+                raise ValueError("Invalid running version")
+        return self
 
 
 def _policy(row: DeviceSoftware | None) -> Policy:
-    return Policy(revision=row.revision, **row.policy) if row else Policy()
+    if not row:
+        return Policy()
+    extra = row.client_policy or {}
+    clients = extra["clients"] if extra.get("revision") == row.revision else {}
+    return Policy(revision=row.revision, clients=clients, **row.policy)
 
 
 def _offer(root: Path | None, product: str) -> dict | None:
@@ -72,31 +113,41 @@ def _offer(root: Path | None, product: str) -> dict | None:
     if root.is_symlink() or directory.is_symlink():
         return None
     try:
-        raw = _read_artifact(directory, "release.json", 16384)
+        raw = _read_artifact(directory, "manifest.json" if product in _NATIVE else "release.json", 16384)
     except HTTPException as error:
         if error.status_code == 404:
             return None
         raise
     meta = json.loads(raw)
-    if (meta["product"] != product or not re.fullmatch(r"[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}", meta["version"])
+    if product in _NATIVE:
+        if (meta["platform"] != "windows-x86_64" or meta["schema_version"] != 1
+                or ("helper_tree_sha256" in meta) != (product == "workstation")):
+            raise ValueError("Invalid native release")
+    elif meta["product"] != product:
+        raise ValueError("Invalid product")
+    if (not re.fullmatch(_RPA_VERSION if product == "workstation" else _SEMVER, meta["version"])
             or not re.fullmatch("[0-9a-f]{64}", meta["sha256"])):
         raise ValueError("Invalid software release")
     return meta
 
 
-def _released(root: Path, device: UUID, policy: Policy, product: str, meta: dict) -> bool:
+def _released(root: Path, device: UUID, policy: Policy, product: str, meta: dict) -> float:
     # Release-gate run publishes one short-lived grant per device and exact signed archive.
     try:
         grant = json.loads(_read_artifact(root / product, f"targets/{device}.json", 2048))
-        return (grant["device"] == str(device) and grant["revision"] == policy.revision
-                and grant["sha256"] == meta["sha256"] and 0 < grant["until"] - time.time() <= 900)
+        if (grant["device"] == str(device) and grant["revision"] == policy.revision
+                and grant["sha256"] == meta["sha256"] and 0 < grant["until"] - time.time() <= 900):
+            return grant["until"]
     except (HTTPException, TypeError, KeyError, ValueError):
-        return False
+        pass
+    return 0
 
 
 def _plan(root: Path | None, device: UUID, policy: Policy) -> dict:
     releases = {}
-    for product, enabled in zip(_PRODUCTS, (policy.listing == "managed", policy.guard_update)):
+    selected = {"listing-tool": policy.listing == "managed", "siyu-watchdog": policy.guard_update}
+    selected.update({k: v.mode == "managed" for k, v in policy.clients.items()})
+    for product, enabled in selected.items():
         if not enabled or root is None:
             continue
         try:
@@ -104,9 +155,18 @@ def _plan(root: Path | None, device: UUID, policy: Policy) -> dict:
             if not meta:
                 continue
             entry = {"version": meta["version"], "approved": False}
-            if _released(root, device, policy, product, meta):
-                for name in ("release.json", "release.sig", "publisher.pub.xml"):
+            if product in _NATIVE or product == _COLLECTOR:
+                entry["sha256"] = meta["sha256"]
+            until = _released(root, device, policy, product, meta)
+            if until:
+                names = ("manifest.json", "manifest.sig") if product in _NATIVE else (
+                    "release.json", "release.sig", "publisher.pub.xml")
+                for name in names:
                     entry[name] = base64.b64encode(_read_artifact(root / product, name, 16384)).decode("ascii")
+                if json.loads(base64.b64decode(entry[names[0]])) != meta:
+                    raise ValueError("Release changed")
+                if product in _NATIVE or product == _COLLECTOR:
+                    entry["until"] = until
                 entry["approved"] = True
             releases[product] = entry
         except (HTTPException, ValueError, TypeError, KeyError):
@@ -139,7 +199,12 @@ def build_software_router(package_directory: Path | None) -> APIRouter:
         device = DeviceService(session).get(actor, device_id)
         if not device.enabled:
             raise HTTPException(409, "Device disabled")
-        values = dict(revision=data.revision + 1, policy=data.model_dump(exclude={"revision"}),
+        # Earlier web builds don't send clients. Their unrelated edits must not remove assignments.
+        clients = _policy(session.get(DeviceSoftware, device_id)).clients
+        clients.update(data.clients)
+        extra = {"revision": data.revision + 1, "clients": {k: v.model_dump() for k, v in clients.items()}}
+        values = dict(revision=data.revision + 1, policy=data.model_dump(exclude={"revision", "clients"}),
+                      client_policy=extra if clients else None,
                       changed_by=actor.user_id, changed_at=datetime.now(UTC))
         statement = insert(DeviceSoftware).values(device_id=device_id, **values)
         if data.revision and session.get(DeviceSoftware, device_id) is None:
@@ -163,7 +228,7 @@ def build_software_router(package_directory: Path | None) -> APIRouter:
         policy = _policy(session.get(DeviceSoftware, principal.device_id))
         entry = _plan(root, principal.device_id, policy)["releases"].get(product, {})
         if (not entry.get("approved") or not re.fullmatch("[a-f0-9]{64}", digest)
-                or json.loads(base64.b64decode(entry["release.json"]))["sha256"] != digest):
+                or json.loads(base64.b64decode(entry["manifest.json" if product in _NATIVE else "release.json"]))["sha256"] != digest):
             raise HTTPException(404, "Release unavailable")
         folder = root / product / "packages"
         path = folder / (digest + ".zip")
@@ -179,8 +244,8 @@ def build_software_router(package_directory: Path | None) -> APIRouter:
         if (not heartbeat or data.guard != heartbeat.version or heartbeat.report_sequence is None
                 or data.sequence != heartbeat.report_sequence):
             raise HTTPException(409, "Heartbeat required")
-        values = dict(observed=data.model_dump(), observed_at=datetime.now(UTC), report_sequence=data.sequence)
-        statement = insert(DeviceSoftware).values(device_id=device_id, policy=_policy(None).model_dump(exclude={"revision"}),
+        values = dict(observed=data.model_dump(exclude_unset=True), observed_at=datetime.now(UTC), report_sequence=data.sequence)
+        statement = insert(DeviceSoftware).values(device_id=device_id, policy=_policy(None).model_dump(exclude={"revision", "clients"}),
                                                   revision=0, **values)
         if data.revision and not session.get(DeviceSoftware, device_id):
             raise HTTPException(409, "Unknown policy")

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+import time
 from pathlib import Path
 from typing import Any
 
@@ -29,7 +30,15 @@ def write_json(path: Path, value: Any) -> None:
             json.dump(value, output, ensure_ascii=False, indent=2)
             output.flush()
             os.fsync(output.fileno())
-        os.replace(name, path)
+        # Windows may hold the previous file open while the client reads its permit.
+        for attempt in range(4):
+            try:
+                os.replace(name, path)
+                break
+            except PermissionError:
+                if attempt == 3 or os.name != "nt":
+                    raise
+                time.sleep(0.02 * (attempt + 1))
     finally:
         try:
             os.unlink(name)
@@ -91,7 +100,32 @@ def matches_binding(root: Path, device: str) -> bool:
 
 def guard_config(root: Path) -> dict:
     """Overlay the central selection without modifying local items, paths or secrets."""
+    from siyu_guard.native_update import APPS, selected, verified_seed
+
     config = load_config(root)
+    for product, (kind, label, exe, _, _) in APPS.items():
+        choice = read_json(root / ("managed-" + product + ".json"), {})
+        if not isinstance(choice, dict) or choice.get("version") != 1 or choice.get("mode") not in ("managed", "off"):
+            continue
+        items = [v for v in config["items"] if not isinstance(v, dict) or
+                 (v.get("kind") != kind and Path(str(v.get("path", ""))).name.lower() != exe.lower())]
+        config = {**config, "items": items}
+        if (choice["mode"] == "off" or not choice.get("installed")
+                or not matches_binding(root, choice.get("device"))):
+            continue
+        try:
+            key, path, registered = selected(root, product)
+        except (ValueError, OSError, KeyError, TypeError):
+            continue
+        if not registered and not verified_seed(root, product, path):
+            continue
+        if key == choice.get("id") and str(path) == choice.get("path") and path.is_file():
+            items.append({"id": key, "kind": kind, "path": str(path), "name": label,
+                          "enabled": True, "restart": choice.get("restart") is True})
+    return _listing_config(root, config)
+
+
+def _listing_config(root: Path, config: dict) -> dict:
     choice = read_json(root / "managed-listing.json", {})
     if not isinstance(choice, dict) or choice.get("version") != 1:
         return config
