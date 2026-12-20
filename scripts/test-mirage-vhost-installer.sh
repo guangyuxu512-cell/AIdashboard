@@ -10,8 +10,8 @@ old_sha="$(sha256sum "$test_root/old.conf" | cut -d' ' -f1)"
 new_sha="$(sha256sum "$test_root/new.conf" | cut -d' ' -f1)"
 sed \
     -e "s|root=/opt/ecommerce-control-center/production|root=$test_root/production|" \
-    -e "s|target=/www/server/panel/vhost/nginx/zz-mirgeagent.conf|target=$test_root/vhost/target.conf|" \
-    -e "s|old_sha=4b498e0db93d1822ffbfa602682df433029d68aaab27da75f879914a754e1ee1|old_sha=$old_sha|" \
+    -e "s|target=/etc/nginx/conf.d/siyu-zz-mirgeagent.conf|target=$test_root/vhost/target.conf|" \
+    -e "s|old_sha=a967172c65c774215a367a0ebab6c8a08a0be6f98762289dd18992091b6f3e8d|old_sha=$old_sha|" \
     "$source_root/scripts/deploy-mirageagent-preferences-vhost.sh" > "$test_root/installer.sh"
 cat > "$test_root/bin/nginx" <<'EOF'
 #!/usr/bin/env bash
@@ -33,7 +33,7 @@ export NGINX_MODE=success
 bash "$test_root/installer.sh" "$test_root/new.conf" "$new_sha"
 [[ "$(sha256sum "$target" | cut -d' ' -f1)" == "$new_sha" ]]
 bash "$test_root/installer.sh" "$test_root/new.conf" "$new_sha"
-[[ "$(sha256sum "$test_root/production/backups/mirageagent-vhost-before-preferences-$new_sha.conf" | cut -d' ' -f1)" == "$old_sha" ]]
+[[ "$(sha256sum "$test_root/production/backups/mirageagent-vhost-before-software-$new_sha.conf" | cut -d' ' -f1)" == "$old_sha" ]]
 for mode in fail-test fail-reload; do
     : > "$NGINX_CALLS"
     export NGINX_MODE="$mode"
