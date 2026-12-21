@@ -89,13 +89,17 @@ class InstanceLock:
             self.file.close()
 
 
-def matches_binding(root: Path, device: str) -> bool:
+def bound_device(root: Path) -> str:
     # Reconnecting the same PC to a different central device must not reuse the old assignment.
     own = root / "report-config.json"
     fallback = Path(os.environ.get("ECOMMERCE_WORKER_DATA_ROOT") or
                     Path(os.environ.get("LOCALAPPDATA", ".")) / "EcommerceAIWorker") / "config.json"
     identity = read_json(own if own.exists() else fallback, {})
-    return isinstance(identity, dict) and str(identity.get("device_id", "")).lower() == device
+    return str(identity.get("device_id") or "").lower() if isinstance(identity, dict) else ""
+
+
+def matches_binding(root: Path, device: str) -> bool:
+    return bool(device) and bound_device(root) == device
 
 
 def guard_config(root: Path) -> dict:

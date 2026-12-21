@@ -114,8 +114,8 @@ def synchronize(root, origin, headers, sequence, client):
 
     if not matches_binding(root, device):
         raise ValueError("Device binding changed")
-    result = listing_update.recover_switch(root)
     try:
+        result = listing_update.recover_switch(root)
         if not result:
             _selection(root, device, policy)
             result = _listing(root, client, endpoint, plan, authorized)
@@ -145,16 +145,19 @@ def synchronize(root, origin, headers, sequence, client):
                 binding = _read_snapshot(root / "guard-installed.json") or {}
                 guard = "current" if (binding.get("path") == sys.executable
                     and binding.get("offer", {}).get("version") == __version__) else "unverified"
-            elif (offer and offer.get("approved") and result not in ("failed", "busy", "review", "updating", "rolled_back")
-                  and not any(v["state"] in ("updating", "busy", "review", "failed")
-                              for v in (clients or {}).values())
-                  and not native_update.downloading() and getattr(sys, "frozen", False)):
+            # Only the guard is replaced. A business application and its pending
+            # results survive the handoff. Don't interrupt an actual file switch.
+            elif (offer and offer.get("approved") and getattr(sys, "frozen", False)
+                  and not native_update.downloading()):
                 from siyu_guard.self_update import begin
                 meta = verify_offer(GUARD, offer)
                 if version(meta["version"]) > version(__version__):
                     staged = _stage(client, endpoint, Path(sys.executable).parent.parent, meta)
-                    if authorized(GUARD):
-                        guard = begin(root, staged, offer)
+                    # An abandoned journal is not a live lock. The collector
+                    # switch is already serialized by software-manager.lock.
+                    with InstanceLock(root, "listing-switch.lock") as idle:
+                        if idle and authorized(GUARD):
+                            guard = begin(root, staged, offer)
         except Exception:
             guard = "failed"
     receipt = {"sequence": sequence, "revision": policy["revision"], "guard": __version__,

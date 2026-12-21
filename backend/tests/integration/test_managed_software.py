@@ -29,6 +29,58 @@ from app.modules.workers.watchdog_models import DeviceWatchdogStatus, DeviceSoft
 pytestmark = pytest.mark.integration
 
 
+@pytest.mark.parametrize("product", ["siyu-watchdog","listing-tool","sourcing","workstation","douyin-collector"])
+def test_scoped_follow_renews_only_the_exact_release_and_obeys_opt_out(tmp_path, monkeypatch, product):
+    import runpy
+    from types import SimpleNamespace
+    from app.modules.workers import software_api as software
+    clock = SimpleNamespace(time=lambda: 1_800_000_000)
+    monkeypatch.setattr(software, "time", clock)
+    key = uuid4()
+    target = tmp_path / product / "targets" / f"{key}.json"
+    target.parent.mkdir(parents=True)
+    meta = {"sha256":hashlib.sha256(b"package").hexdigest(), "version":"0.1.12"}
+    clients = {product:{"mode":"managed","auto_update":True}} if product not in ("listing-tool","siyu-watchdog") else {}
+    enabled = software.Policy(revision=7, guard_update=True, listing="managed", auto_update=True, clients=clients)
+    def until(option=enabled):
+        return software._released(tmp_path,key,option,product,meta)
+    target.write_text(json.dumps(dict(device=str(key), revision=7, sha256=meta["sha256"], until=clock.time()+300)))
+    assert until() == clock.time()+300
+    clock.time = lambda: 1_800_002_000
+    assert until() == 0
+    tools = runpy.run_path(str(Path(__file__).resolve().parents[3]/"scripts"/"managed_release_target.py"))
+    folder = tmp_path/product
+    manifest = "manifest.json" if product in ("workstation","sourcing") else "release.json"
+    (folder/manifest).write_text(json.dumps(meta))
+    (folder/"packages").mkdir()
+    archive = folder/"packages"/(meta["sha256"]+".zip")
+    archive.write_bytes(b"package")
+    rows = [dict(device_id=key, revision=7, policy=enabled.model_dump(),
+                 client_policy=dict(revision=7,clients=clients)),
+            dict(device_id=uuid4(), revision=1, policy={})]
+    assert list(tools["subscriptions"](rows, product)) == [(str(key),7)]
+    def publish():
+        return tools["publish_target"](tmp_path, rows, str(key), 7, product, meta["version"], meta["sha256"])
+    with pytest.raises(ValueError, match="owns"):
+        publish()
+    target.unlink()
+    assert publish() == publish()
+    archive.write_bytes(b"other")
+    with pytest.raises(ValueError,match="Archive changed"):
+        publish()
+    archive.write_bytes(b"package")
+    first = until()
+    assert clock.time() < first <= clock.time()+900 and until() == first
+    clock.time = lambda: 1_800_102_000
+    assert first < clock.time() < until() <= clock.time()+900
+    assert until(enabled.model_copy(update={"revision":8})) == until()
+    disabled = {product:{"mode":"managed","auto_update":False}} if clients else {}
+    assert until(software.Policy(revision=8, listing="managed", clients=disabled)) == 0
+    assert until(software.Policy(revision=8)) == 0
+    meta["sha256"] = "b"*64
+    assert until() == 0
+
+
 def test_device_policy_is_opt_in_cas_and_separate_from_heartbeats(postgresql_engine, tmp_path):
     team, first, second = uuid4(), uuid4(), uuid4()
     manager = ActorContext(user_id=uuid4(), user_display_name="admin", team_id=team,
@@ -90,6 +142,21 @@ def test_device_policy_is_opt_in_cas_and_separate_from_heartbeats(postgresql_eng
         assert api.get(path, headers=b).status_code == 404
         assert api.get(path.replace(digest,"a"*64), headers=a).status_code == 404
         assert api.get(worker+"/other/"+digest, headers=a).status_code == 422
+        target = folder/"targets"/(str(first)+".json")
+        follow = dict(mode="follow", device=str(first), product="listing-tool", version=meta["version"],
+                      revision=1, sha256=digest)
+        for override in (dict(device=str(second)), dict(revision=2), dict(product="siyu-watchdog"),
+                         dict(version="0.3.61"), dict(sha256="a"*64), dict(mode="other"),
+                         dict(until=time.time()+60), dict(revision=True)):
+            target.write_text(json.dumps(follow | override))
+            assert api.get(path, headers=a).status_code == 404
+        target.write_text(json.dumps(follow))
+        assert api.get(worker, headers=a).json()["releases"]["listing-tool"]["approved"]
+        assert api.get(path, headers=a).content == payload
+        assert api.get(path, headers=b).status_code == 404
+        target.unlink()
+        assert api.get(path, headers=a).status_code == 404
+        permit(300)
         with Session(postgresql_engine) as session:
             assert save_watchdog_report(session, first, WatchdogReport(version="0.1.8", sequence=21, items=[]))
         report = dict(sequence=21, revision=1, guard="0.1.8", guard_state="current",

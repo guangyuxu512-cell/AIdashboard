@@ -178,6 +178,69 @@ def test_device_rebind_and_changed_server_choice_stop_switching(tmp_path,monkeyp
     assert guard_config(tmp_path)["items"] == []
 
 
+@pytest.mark.parametrize("status", ["busy","review","failed","rolled_back","unverified","pending_exit"])
+def test_guard_updates_independently_without_touching_business_apps(tmp_path, monkeypatch, status):
+    from siyu_guard import self_update
+
+    write_json(tmp_path/"report-config.json", {"device_id":"a"})
+    record = tmp_path / "watchdog-activity.json"
+    record.write_bytes(b"pending results")
+    settings = dict(policy("managed"), guard_update=True, clients={release.COLLECTOR: {"mode":"managed"}})
+    offer = {"version":"1.2.3","approved":True}
+    plan = dict(device="a", policy=settings, releases={GUARD:offer})
+    monkeypatch.setattr(manager.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(manager,"_selection",lambda *a:None)
+    monkeypatch.setattr(manager,"_listing",lambda *a:status)
+    monkeypatch.setattr(manager.native_update,"synchronize_clients",lambda *a:{"sourcing":{"state":status}})
+    monkeypatch.setattr(manager.collector_update,"synchronize",lambda *a:{"state":status})
+    monkeypatch.setattr(manager,"verify_offer",lambda product, value:value)
+    monkeypatch.setattr(manager,"_stage",lambda *a:tmp_path/"candidate")
+    started = []
+    def begin(root, staged, value):
+        started.append(value)
+        return "updating"
+    monkeypatch.setattr(self_update, "begin", begin)
+    def handle(req):
+        return httpx.Response(204) if req.method == "PUT" else httpx.Response(200,json=plan)
+    def check():
+        return manager.synchronize(tmp_path,"https://example.invalid",{"X-Device-ID":"a"},7,
+                                   httpx.Client(transport=httpx.MockTransport(handle)))
+    with manager.InstanceLock(tmp_path, "listing-switch.lock") as locked:
+        assert locked and check()["guard_state"] == "waiting"
+    assert started == []
+    result = check()
+    assert result["guard_state"] == "updating" and started == [offer]
+    assert result["listing_state"] == result["clients"]["sourcing"]["state"] == status
+    assert record.read_bytes() == b"pending results"
+
+
+def test_native_downloads_have_separate_locks_and_retry_state(tmp_path,monkeypatch):
+    from siyu_guard import native_update as native
+    import threading
+    wait, arrived, release_job = threading.Event(), threading.Event(), threading.Event()
+    def fetch(root,product,*args):
+        if product == "sourcing":
+            wait.set()
+            release_job.wait(5)
+        else:
+            arrived.set()
+    monkeypatch.setattr(native, "_fetch", fetch)
+    write_json(tmp_path/"report-config.json", {"device_id":"a"})
+    def queue(product):
+        return native.queue_download(tmp_path,product,{"sha256":"b"*64},"https://example.invalid",{"X-Device-ID":"a"})
+    try:
+        assert queue("sourcing") == "updating" and wait.wait(4)
+        assert queue("sourcing") == "waiting"
+        assert queue("workstation") == "updating" and arrived.wait(4)
+        assert native.downloading()
+    finally:
+        release_job.set()
+        for job in native._jobs.values():
+            assert job.acquire(timeout=5)
+            job.release()
+    assert not native.downloading()
+
+
 def test_self_update_switch_and_revert_without_terminating_any_application(tmp_path,monkeypatch):
     from siyu_guard import self_update as su
     current = tmp_path/"manager"
