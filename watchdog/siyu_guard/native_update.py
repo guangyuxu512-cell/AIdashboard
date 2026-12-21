@@ -32,7 +32,7 @@ APPS = {
     "workstation": ("rpa", "店群自动化软件", "店群自动化软件.exe", ".rpa-updates", RPA_PUBLIC_KEY),
 }
 DEFAULT = Path("D:/思余软件")
-_jobs = threading.Lock()
+_jobs = {product: threading.Lock() for product in APPS}
 _failures: dict[str, tuple[str, float]] = {}
 
 
@@ -155,7 +155,7 @@ def _fetch(root: Path, product: str, meta: dict, endpoint: str, client) -> None:
 
 
 def downloading() -> bool:
-    return _jobs.locked()
+    return any(job.locked() for job in _jobs.values())
 
 
 def queue_download(root, product, meta, endpoint, headers):
@@ -163,12 +163,13 @@ def queue_download(root, product, meta, endpoint, headers):
     digest, retry = _failures.get(product, ("", 0))
     if digest == meta["sha256"] and time.monotonic() < retry:
         return "failed"
-    if not _jobs.acquire(blocking=False):
+    job = _jobs[product]
+    if not job.acquire(blocking=False):
         return "waiting"
 
     def run():
         try:
-            with InstanceLock(root, "native-download.lock") as allowed:
+            with InstanceLock(root, f"native-download-{product}.lock") as allowed:
                 if allowed and matches_binding(root, headers["X-Device-ID"]) and not (root/"stopped").exists():
                     with httpx.Client(headers=headers, trust_env=False, follow_redirects=False,
                                       timeout=httpx.Timeout(60, connect=5)) as client:
@@ -177,11 +178,11 @@ def queue_download(root, product, meta, endpoint, headers):
         except Exception:
             _failures[product] = meta["sha256"], time.monotonic() + 60
         finally:
-            _jobs.release()
+            job.release()
     try:
         threading.Thread(target=run, name="native-download", daemon=True).start()
     except Exception:
-        _jobs.release()
+        job.release()
         raise
     return "updating"
 
