@@ -70,17 +70,25 @@ def application_tree_digest(root: Path, *, control_file: str | None = None) -> s
         return None
 
 
-def _read_snapshot(path: Path) -> dict | None:
+def _snapshot_bytes(path: Path) -> bytes | None:
     try:
         if path.is_symlink() or path.stat().st_size > _MAX_SNAPSHOT_BYTES:
             return None
         with path.open("rb") as stream:
             raw = stream.read(_MAX_SNAPSHOT_BYTES + 1)
-        if len(raw) > _MAX_SNAPSHOT_BYTES:
-            return None
+        return raw if len(raw) <= _MAX_SNAPSHOT_BYTES else None
+    except OSError:
+        return None
+
+
+def _read_snapshot(path: Path) -> dict | None:
+    raw = _snapshot_bytes(path)
+    if not raw:
+        return None
+    try:
         value = json.loads(raw.decode("utf-8"))
         return value if isinstance(value, dict) else None
-    except (OSError, UnicodeError, ValueError):
+    except ValueError:
         return None
 
 
