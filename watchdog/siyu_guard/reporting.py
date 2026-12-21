@@ -29,25 +29,33 @@ _LISTING_PENDING_PROCESS = {
 }
 
 
+def report_sequence(root: Path) -> int | None:
+    path = root / "report-sequence.json"
+    if not path.exists():
+        return 0
+    row = read_json(path, None)
+    if (isinstance(row, dict) and type(row.get("version")) is int and row["version"] == 1
+            and type(row.get("sequence")) is int and 0 <= row["sequence"] <= _MAX_SEQUENCE):
+        return row["sequence"]
+    return None
+
+
 def next_report_sequence(root: Path, *, clock=time.time_ns) -> int | None:
     """Durably allocate a monotonic sequence before starting an HTTP request."""
     try:
         with InstanceLock(root, "report-sequence.lock") as acquired:
             if not acquired:
                 return None
-            path = root / "report-sequence.json"
-            previous = read_json(path, None) if path.exists() else {"version": 1, "sequence": 0}
-            if (not isinstance(previous, dict) or type(previous.get("version")) is not int
-                    or previous["version"] != 1 or type(previous.get("sequence")) is not int
-                    or not 0 <= previous["sequence"] < _MAX_SEQUENCE):
+            previous = report_sequence(root)
+            if previous is None:
                 return None
             current = clock()
             if type(current) is not int:
                 return None
-            sequence = max(current, previous["sequence"] + 1)
+            sequence = max(current, previous + 1)
             if not 1 <= sequence <= _MAX_SEQUENCE:
                 return None
-            write_json(path, {"version": 1, "sequence": sequence})
+            write_json(root / "report-sequence.json", {"version": 1, "sequence": sequence})
             return sequence
     except (OSError, ValueError, OverflowError):
         return None
