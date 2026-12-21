@@ -70,9 +70,15 @@ def verified(folder: Path, meta: dict) -> bool:
             return False
         raw = manifest.read_bytes()
         spec = json.loads(raw)
+        # A stable URL can keep the previous service worker even after an
+        # unpacked extension restarts. Keep the original signed rollback valid.
+        entry = "background.js"
+        if version(meta["version"]) >= (0, 4, 7):
+            entry += "?v=" + meta["version"]
         return (hashlib.sha256(raw).hexdigest() == meta["manifestSha256"] and spec["version"] == meta["version"]
                 and spec["manifest_version"] == 3 and spec["name"] == "抖音商品 SKU 读取"
-                and spec["background"]["service_worker"] == "background.js" and not spec.get("update_url"))
+                and spec["background"]["service_worker"] == entry and (folder / "background.js").is_file()
+                and not spec.get("update_url"))
     program = folder / EXECUTABLES[product]
     if _link(folder) or _link(program) or not program.is_file():
         return False
