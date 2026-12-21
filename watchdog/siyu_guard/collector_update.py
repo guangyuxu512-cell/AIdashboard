@@ -6,6 +6,7 @@ tab, changes developer mode, edits profile data or installs a second extension.
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import re
 import time
@@ -13,9 +14,9 @@ from pathlib import Path
 from uuid import uuid4
 
 from siyu_guard.listing import _link, _read_snapshot
-from siyu_guard.probes import bit_window_presence, collector_windows
+from siyu_guard.probes import bit_window_presence, close_bit_window, collector_processes, collector_windows
 from siyu_guard.software_release import COLLECTOR, SIGNAL, verified, verify_offer, version
-from siyu_guard.storage import InstanceLock, load_config, matches_binding, write_json
+from siyu_guard.storage import InstanceLock, bound_device, load_config, matches_binding, write_json
 
 DEFAULT = Path("D:/思余软件/抖音采集插件")
 RECORD = "collector-installed.json"
@@ -35,7 +36,19 @@ def _safe(folder: Path):
         raise ValueError("Untrusted extension path")
 
 
-def bind(root: Path, folder: Path, release: Path, live: bool) -> bool:
+def _scope(root, windows):
+    device = bound_device(root)
+    if (not device or not windows or any(item.get("enabled") is not True or item.get("restart") is not True
+            or not re.fullmatch("[0-9a-f]{32}", item.get("bit_browser_id") or "")
+            or not re.fullmatch("[0-9a-f]{32}", item.get("browser_id") or "") for item in windows)
+            or any(len({item[k] for item in windows}) != len(windows)
+                   for k in ("id", "browser_id", "bit_browser_id"))):
+        raise ValueError("Dedicated collectors require unique enabled recovery bindings")
+    pairs = sorted(windows, key=lambda item: item["browser_id"])
+    return hashlib.sha256(json.dumps([device, pairs], sort_keys=True).encode()).hexdigest()
+
+
+def bind(root: Path, folder: Path, release: Path, live: bool, dedicated: list | None = None) -> bool:
     """Explicit local enrollment. No path or reload permission comes from the network."""
     with InstanceLock(root, "software-manager.lock") as locked:
         if not locked or (root / JOURNAL).exists():
@@ -46,15 +59,23 @@ def bind(root: Path, folder: Path, release: Path, live: bool) -> bool:
         offer["version"] = json.loads((release / "release.json").read_bytes())["version"]
         if (folder / SIGNAL).exists() or not verified(folder, verify_offer(COLLECTOR, offer)):
             return False
-        _save(root / RECORD, dict(schema=1, path=str(folder), live=live, offer=offer))
+        data = dict(schema=1, path=str(folder), live=live, offer=offer)
+        if dedicated is not None:
+            windows = _windows(root)
+            if (live or sorted(dedicated) != sorted(w["bit_browser_id"] for w in windows)
+                    or not collector_processes(folder, windows)):
+                return False
+            data["dedicated"] = _scope(root, windows)
+        _save(root / RECORD, data)
         return True
 
 
 def bind_cli(root, args):
-    if len(args) < 2 or args[2:] not in ([], ["--live-reload"]):
+    dedicated = args[3].split(",") if len(args) == 4 and args[2] == "--idle-reopen" else None
+    if len(args) < 2 or (dedicated is None and args[2:] not in ([], ["--live-reload"])):
         return 2
     try:
-        return 0 if bind(root, Path(args[0]), Path(args[1]), len(args) == 3) else 1
+        return 0 if bind(root, Path(args[0]), Path(args[1]), len(args) == 3, dedicated) else 1
     except Exception:
         return 1
 
@@ -154,12 +175,15 @@ def recover_startup(root):
                 pass
 
 
-def _switch(root, installed, staged, entry, signal, authorized, unchanged):
+def _switch(root, installed, staged, entry, signal, authorized, unchanged, processes=None):
     folder = Path(installed["path"])
     old = staged.parent / "previous"
     if old.exists() or _link(old) or _link(staged) or (staged / SIGNAL).exists():
         return "review"
     new = {**installed, "offer": entry, "ticket": signal["ticket"]}
+    if processes:
+        new["rolling"] = dict(schema=1, previous=installed["offer"]["version"],
+                              revision=signal["revision"], processes=processes, sent={})
     journal = dict(schema=1, old=installed, new=new, ticket=signal["ticket"])
     if (not verified(staged, verify_offer(COLLECTOR, entry))
             or not verified(folder, verify_offer(COLLECTOR, installed["offer"]))):
@@ -179,6 +203,109 @@ def _switch(root, installed, staged, entry, signal, authorized, unchanged):
     except (OSError, ValueError):
         return _recover(root, journal)
     return _recover(root, journal)
+
+
+def _roll(root, installed, current, plan, authorized, windows, marker, state, rows):
+    """A normal close is issued once. Guard.check owns all opening and recovery."""
+    cycle = installed["rolling"]
+    folder = Path(installed["path"])
+    ticket = installed["ticket"]
+    sent = cycle["sent"]
+    now = time.time()
+    if (cycle["schema"] != 1 or installed["live"] or installed["dedicated"] != _scope(root, windows)
+            or not matches_binding(root, plan["device"]) or not marker
+            or marker.get("digest") != current["sha256"] or marker.get("target") != current["version"]
+            or marker.get("revision") != cycle["revision"]):
+        return "review"
+    if marker.get("phase") == "activate":
+        if marker["ticket"] != ticket or marker["windows"] != sorted(cycle["processes"]):
+            return "review"
+    elif marker.get("phase") != "prepare" or marker.get("activation") != ticket:
+        return "review"
+    if state != "ready":
+        if state == "review" and sent and now - max(sent.values()) < 300:
+            return "updating"
+        return state
+
+    processes = collector_processes(folder, windows)
+    if not processes or processes.keys() != cycle["processes"].keys():
+        return "review"
+    remaining = []
+    releasing = False
+    for key, row in rows.items():
+        changed = processes[key] != cycle["processes"][key]
+        if row["extensionVersion"] == current["version"]:
+            if not changed or row["state"] == "setup":
+                return "review"
+            releasing |= bool(row.get("updateTicket"))
+        elif key in sent:
+            return "updating" if now - sent[key] < 300 else "review"
+        elif changed or row["extensionVersion"] != cycle["previous"]:
+            return "review"
+        else:
+            remaining.append(key)
+    # A restarted worker can still hold its persisted prepare fence. Explicitly
+    # release it and wait for an unticketed heartbeat. Manual pause is preserved.
+    if marker["phase"] == "prepare" and marker["windows"][0] not in remaining:
+        _save(folder / SIGNAL, dict(schema=1, phase="activate", ticket=ticket, live=False,
+                                    windows=sorted(rows), target=current["version"], digest=current["sha256"],
+                                    revision=cycle["revision"], until=int(now)+120))
+        return "updating"
+    if releasing:
+        return "updating"
+    if not remaining:
+        _save(root / RECORD, {k: v for k, v in installed.items() if k != "rolling"})
+        _clear_signal(folder, ticket)
+        return "current"
+
+    policy = plan["policy"]
+    entry = plan["releases"].get(COLLECTOR) or {}
+    if (policy["clients"][COLLECTOR]["auto_update"] is not True or policy["revision"] != cycle["revision"]
+            or entry.get("approved") is not True or entry.get("sha256") != current["sha256"]
+            or entry.get("version") != current["version"] or entry.get("until", 0) < now + 25):
+        return "pending_exit"
+    key = min(remaining)
+    item = next(w for w in windows if w["browser_id"] == key)
+    if (marker.get("phase") != "prepare" or marker["windows"] != [key]
+            or marker["until"] < now + 20):
+        # Only this profile stops accepting work. Use a fresh ticket, never
+        # the all-profile drain from before the directory rename.
+        _save(folder / SIGNAL, dict(schema=1, phase="prepare", activation=ticket, ticket=uuid4().hex,
+                                    windows=[key], target=current["version"], digest=current["sha256"],
+                                    revision=cycle["revision"], until=min(int(entry["until"]), int(now)+120)))
+        return "updating"
+
+    def acknowledged(snapshots):
+        row = snapshots.get(key) or {}
+        return (row.get("state") == "paused" and row.get("updateTicket") == marker["ticket"]
+                and row.get("extensionVersion") == cycle["previous"])
+
+    if not acknowledged(rows):
+        return "updating"
+    if not authorized(COLLECTOR):
+        return "waiting"
+    again, fresh = _observe(windows, {})
+    if again != "ready" or not acknowledged(fresh) or any(
+            fresh[k]["extensionVersion"] != row["extensionVersion"] for k, row in rows.items()):
+        return "busy" if again == "busy" else "review"
+
+    def unchanged():
+        pending = root / "bit-open-pending.json"
+        return (not (root / "stopped").exists() and _windows(root) == windows
+                and matches_binding(root, plan["device"]) and _read_snapshot(folder / SIGNAL) == marker
+                and (not pending.exists() or _read_snapshot(pending) == {})
+                and time.time()+15 < min(marker["until"], entry["until"]))
+
+    if (not unchanged() or _read_snapshot(root / RECORD) != installed or not verified(folder, current)
+            or collector_processes(folder, windows) != processes):
+        return "review"
+    # Crash or lost HTTP reply after this point: never close this window again.
+    sent[key] = int(time.time())
+    _save(root / RECORD, installed)
+    if (collector_processes(folder, windows) != processes or _read_snapshot(root / RECORD) != installed
+            or not unchanged()):
+        return "review"
+    return "updating" if close_bit_window(item["bit_browser_id"]) == "closing" else "review"
 
 
 def _apply(root, plan, authorized, stage, status):
@@ -215,6 +342,8 @@ def _apply(root, plan, authorized, stage, status):
     if installed["schema"] != 1 or not verified(folder, current):
         return "unverified"
     marker = _read_snapshot(folder / SIGNAL)
+    if "rolling" in installed:
+        return _roll(root, installed, current, plan, authorized, windows, marker, state, rows)
     if marker and marker.get("phase") == "activate":
         if marker.get("ticket") != installed.get("ticket") or marker.get("windows") != sorted(rows):
             return "review"
@@ -245,6 +374,13 @@ def _apply(root, plan, authorized, stage, status):
     meta = verify_offer(COLLECTOR, entry)
     if meta["sha256"] != entry["sha256"] or version(meta["version"]) <= version(current["version"]):
         return "unverified"
+    processes = None
+    if "dedicated" in installed:
+        if installed["live"] or _scope(root, windows) != installed["dedicated"]:
+            return "review"
+        processes = collector_processes(folder, windows)
+        if not processes:
+            return "review"
     pending = folder.parent / (".update-" + COLLECTOR)
     if (pending / "previous").exists() or _link(pending):
         return "review"
@@ -264,7 +400,7 @@ def _apply(root, plan, authorized, stage, status):
     def unchanged():
         return (matches_binding(root, plan["device"]) and windows == _windows(root)
                 and not (root / "stopped").exists() and _read_snapshot(root / RECORD) == installed)
-    return _switch(root, installed, staged, entry, marker, authorized, unchanged)
+    return _switch(root, installed, staged, entry, marker, authorized, unchanged, processes)
 
 
 def synchronize(root, plan, authorized, stage):

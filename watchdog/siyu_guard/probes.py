@@ -1,4 +1,4 @@
-"""Read-only probes; connection failures are never interpreted as process failure."""
+"""Local probes and Bit's normal window API. Connection errors never mean exit."""
 
 from __future__ import annotations
 
@@ -408,7 +408,36 @@ def bit_window_presence(profile_id: str, base_url: str = "http://127.0.0.1:54345
         return "unknown"
 
 
-def open_bit_window(profile_id: str, base_url: str = "http://127.0.0.1:54345") -> str:
+def collector_processes(folder: Path, windows: list) -> dict:
+    """Require a one-to-one match of the actual Bit processes using this extension."""
+    expected = {item["bit_browser_id"]: item["browser_id"] for item in windows}
+    found = {}
+    try:
+        for proc in psutil.process_iter(["name"]):
+            if (proc.info["name"] or "").lower() != "bitbrowser.exe":
+                continue
+            args = proc.cmdline()
+            if any(arg.startswith("--type=") for arg in args):
+                continue
+            loaded = [path for arg in args if arg.startswith("--load-extension=")
+                      for path in arg.split("=", 1)[1].strip('"').split(",")]
+            if not any(_norm(path.strip('"')) == _norm(str(folder)) for path in loaded):
+                continue
+            # A URL opened at startup can contain another profile's ID.
+            settings = [arg for arg in args if arg.startswith("--") and "=" in arg
+                        and "://" not in arg and not arg.startswith("--load-extension=")]
+            matches = [key for profile, key in expected.items()
+                       if any(re.search(r"(?<![a-zA-Z0-9])" + re.escape(profile) + r"(?![a-zA-Z0-9])", arg)
+                              for arg in settings)]
+            if len(matches) != 1 or matches[0] in found:
+                return {}
+            found[matches[0]] = [proc.pid, proc.create_time()]
+    except (psutil.Error, OSError, ValueError):
+        return {}
+    return found if len(found) == len(windows) else {}
+
+
+def _bit_request(profile_id: str, base_url: str, *, opening: bool) -> str:
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", profile_id):
         return "failed"
     parsed = urlsplit(base_url)
@@ -416,14 +445,27 @@ def open_bit_window(profile_id: str, base_url: str = "http://127.0.0.1:54345") -
         return "failed"
     try:
         with httpx.Client(timeout=10, trust_env=False, follow_redirects=False) as client:
-            response = client.post(base_url.rstrip("/") + "/browser/open",
-                json={"id": profile_id, "queue": True, "newPageUrl": "https://www.douyin.com/"})
+            path = "/browser/open" if opening else "/browser/close"
+            body = {"id": profile_id}
+            if opening:
+                body.update(queue=True, newPageUrl="https://www.douyin.com/")
+            response = client.post(base_url.rstrip("/") + path, json=body)
         if response.status_code != 200:
             return "unknown"
         success = response.json().get("success")
-        return "started" if success is True else "failed" if success is False else "unknown"
+        if success is True:
+            return "started" if opening else "closing"
+        return "failed" if success is False else "unknown"
     except (httpx.HTTPError, OSError, ValueError, AttributeError):
         return "unknown"
+
+
+def open_bit_window(profile_id: str, base_url: str = "http://127.0.0.1:54345") -> str:
+    return _bit_request(profile_id, base_url, opening=True)
+
+
+def close_bit_window(profile_id: str) -> str:
+    return _bit_request(profile_id, "http://127.0.0.1:54345", opening=False)
 
 
 def collector_windows(base_url: str, token: str) -> tuple[list | None, str]:

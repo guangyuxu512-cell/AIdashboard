@@ -132,11 +132,29 @@ def _offer(root: Path | None, product: str) -> dict | None:
 
 
 def _released(root: Path, device: UUID, policy: Policy, product: str, meta: dict) -> float:
-    # Release-gate run publishes one short-lived grant per device and exact signed archive.
+    # Both release modes are scoped to one device and one exact signed archive.
     try:
         grant = json.loads(_read_artifact(root / product, f"targets/{device}.json", 2048))
-        if (grant["device"] == str(device) and grant["revision"] == policy.revision
-                and grant["sha256"] == meta["sha256"] and 0 < grant["until"] - time.time() <= 900):
+        if grant["device"] != str(device) or grant["sha256"] != meta["sha256"]:
+            return 0
+        now = time.time()
+        if "mode" in grant:
+            # A completed preflight for one release may outlive the first idle window.
+            # Unrelated software settings must not cancel the remaining rollout.
+            if (grant["mode"] != "follow" or grant["product"] != product
+                    or grant["version"] != meta["version"] or "until" in grant
+                    or type(grant["revision"]) is not int or not 0 < grant["revision"] <= policy.revision):
+                return 0
+            if product == "siyu-watchdog":
+                enabled = policy.guard_update
+            elif product == "listing-tool":
+                enabled = policy.listing == "managed" and policy.auto_update
+            else:
+                choice = policy.clients[product]
+                enabled = choice.mode == "managed" and choice.auto_update
+            # Stable across consecutive reads; no device receives a permanent permit.
+            return (int(now) // 300 + 2) * 300 if enabled else 0
+        if grant["revision"] == policy.revision and 0 < grant["until"] - now <= 900:
             return grant["until"]
     except (HTTPException, TypeError, KeyError, ValueError):
         pass
