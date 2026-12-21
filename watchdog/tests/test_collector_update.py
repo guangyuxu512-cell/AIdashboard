@@ -18,8 +18,9 @@ from siyu_guard.storage import read_json, write_json
 def sign_extension(folder, version, publisher, private, archive):
     manifest = folder / "manifest.json"
     if not manifest.exists():
+        entry = "background.js" if version == "0.4.6" else "background.js?v=" + version
         write_json(manifest, {"manifest_version":3, "name":"抖音商品 SKU 读取", "version":version,
-                              "background":{"service_worker":"background.js"}})
+                              "background":{"service_worker":entry}})
         (folder / "background.js").write_text("// " + version)
     with zipfile.ZipFile(archive, "w") as package:
         for path in folder.rglob("*"):
@@ -90,6 +91,18 @@ def acknowledge(folder, rows):
     marker = read_json(folder/SIGNAL, {})
     for row in rows:
         row.update(state="paused", updateTicket=marker["ticket"])
+
+
+@pytest.mark.parametrize("entry", ["background.js", "background.js?v=0.4.6", "other.js?v=0.4.7"])
+def test_wrong_worker_url_rejected_even_when_tree_and_manifest_match(tmp_path, entry):
+    manifest = tmp_path / "manifest.json"
+    write_json(manifest, {"manifest_version":3, "name":"抖音商品 SKU 读取", "version":"0.4.7",
+                          "background":{"service_worker":entry}})
+    (tmp_path / "background.js").write_text("// worker")
+    meta = dict(product=COLLECTOR, version="0.4.7",
+                manifestSha256=hashlib.sha256(manifest.read_bytes()).hexdigest(),
+                installTreeSha256=release.application_tree_digest(tmp_path))
+    assert not release.verified(tmp_path, meta)
 
 
 def test_only_two_matching_idle_receipts_switch_in_place(device):
