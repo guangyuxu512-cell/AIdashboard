@@ -11,6 +11,7 @@ import httpx
 from siyu_guard import __version__
 from siyu_guard import collector_update, listing_update, native_update
 from siyu_guard.listing import _link, _read_snapshot
+from siyu_guard.reporting import report_sequence
 from siyu_guard.software_release import GUARD, LISTING, COLLECTOR, verified, verify_offer, version, download, unpack
 from siyu_guard.storage import InstanceLock, matches_binding, write_json
 
@@ -113,7 +114,7 @@ def _listing(root, client, endpoint, plan, authorized) -> str:
     return listing_update.switch(root, key, exe, staged, meta, lambda: authorized(LISTING), review=review)
 
 
-def synchronize(root, origin, headers, sequence, client):
+def synchronize(root, origin, headers, sequence, client) -> dict | None:
     endpoint = origin + "/api/v1/worker/software"
     device = headers["X-Device-ID"]
     if not matches_binding(root, device):
@@ -179,6 +180,10 @@ def synchronize(root, origin, headers, sequence, client):
                "guard_state": guard, "listing": seen, "listing_running": running, "listing_state": result}
     if clients is not None:
         receipt["clients"] = clients
+    # A download or handoff can span several heartbeats. Discard this old
+    # observation and let the next poll observe the actual running processes.
+    if not matches_binding(root, device) or report_sequence(root) != sequence:
+        return None
     response = client.put(endpoint, json=receipt)
     response.raise_for_status()
     return receipt

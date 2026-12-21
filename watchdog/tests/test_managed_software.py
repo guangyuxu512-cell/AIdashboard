@@ -12,6 +12,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
 from siyu_guard import __version__, listing_update as lu, software_manager as manager, software_release as release
+from siyu_guard.reporting import next_report_sequence
 from siyu_guard.storage import write_json, guard_config
 from siyu_guard.software_release import EXECUTABLES, LISTING, GUARD, verify_offer, verified
 
@@ -86,6 +87,7 @@ def policy(mode):
 
 def test_default_and_off_keep_existing_items_and_do_not_download(tmp_path,monkeypatch):
     monkeypatch.setenv("APPDATA",str(tmp_path))
+    assert next_report_sequence(tmp_path, clock=lambda: 7) == 7
     exe = tmp_path/"publisher.exe"
     item = dict(kind="listing",path=str(exe),enabled=True,restart=True,id="old")
     other = dict(kind="sourcing",id="other")
@@ -161,6 +163,7 @@ def test_device_rebind_and_changed_server_choice_stop_switching(tmp_path,monkeyp
     monkeypatch.setenv("APPDATA",str(tmp_path/"data"))
     monkeypatch.setattr(lu,"DEFAULT_LISTING",tmp_path/"new"/EXECUTABLES[LISTING])
     write_json(tmp_path/"report-config.json", {"device_id":"a"})
+    assert next_report_sequence(tmp_path, clock=lambda: 3) == 3
     calls = []
     def handle(request):
         calls.append(request.method)
@@ -179,10 +182,46 @@ def test_device_rebind_and_changed_server_choice_stop_switching(tmp_path,monkeyp
     assert guard_config(tmp_path)["items"] == []
 
 
+@pytest.mark.parametrize("change", ["new-heartbeat", "rebound", "damaged", "missing"])
+def test_slow_update_does_not_send_stale_observations(tmp_path, monkeypatch, change):
+    device = tmp_path / "report-config.json"
+    write_json(device, {"device_id": "a"})
+    sequence = next_report_sequence(tmp_path, clock=lambda: 100)
+    sent = []
+    def handle(request):
+        if request.method == "PUT":
+            sent.append(json.loads(request.content))
+            return httpx.Response(204)
+        return httpx.Response(200, json=dict(device="a", policy=policy("managed"), releases={}))
+    def change_during_update(*args):
+        if change == "new-heartbeat":
+            assert next_report_sequence(tmp_path, clock=lambda: 101) == 101
+        elif change == "rebound":
+            write_json(device, {"device_id": "b"})
+        elif change == "damaged":
+            write_json(tmp_path / "report-sequence.json", {"version": 1, "sequence": 100.0})
+        else:
+            (tmp_path / "report-sequence.json").rename(tmp_path / "previous.json")
+        return "updating"
+    monkeypatch.setattr(manager, "_listing", change_during_update)
+    monkeypatch.setattr(lu, "observe", lambda *a: ("0.3.62", True, "review"))
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        def sync(number):
+            return manager.synchronize(tmp_path, "https://example.invalid", {"X-Device-ID":"a"}, number, client)
+        assert sync(sequence) is None and not sent
+        if change == "new-heartbeat":
+            monkeypatch.setattr(manager, "_listing", lambda *a: "review")
+            monkeypatch.setattr(lu, "observe", lambda *a: ("0.3.64", True, "review"))
+            fresh = sync(next_report_sequence(tmp_path, clock=lambda: 102))
+            assert sent == [fresh] and fresh["sequence"] == 102
+            assert fresh["listing"] == "0.3.64" and fresh["listing_state"] == "review"
+
+
 @pytest.mark.parametrize("status", ["busy","review","failed","rolled_back","unverified","pending_exit"])
 def test_guard_updates_independently_without_touching_business_apps(tmp_path, monkeypatch, status):
     from siyu_guard import self_update
 
+    assert next_report_sequence(tmp_path, clock=lambda: 7) == 7
     write_json(tmp_path/"report-config.json", {"device_id":"a"})
     record = tmp_path / "watchdog-activity.json"
     record.write_bytes(b"pending results")
@@ -286,6 +325,7 @@ def handover(tmp_path, monkeypatch, bundle):
     monkeypatch.setattr(lu, "data_folder", lambda: data)
     write_json(root / "config.json", {"items": [dict(id="shop", kind="listing", enabled=True, path=str(exe))]})
     write_json(root / "report-config.json", {"device_id":"d"})
+    assert next_report_sequence(root, clock=lambda: 90) == 90
     manager._selection(root, "d", policy("managed"))
     flow = SimpleNamespace(root=root, exe=exe, data=data, staged=folder, meta=meta, calls=[],
                            live=False, mode="pass", downloads=0, choice=policy("managed"))
