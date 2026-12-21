@@ -43,6 +43,7 @@ def sign_extension(folder, version, publisher, private, archive):
 @pytest.fixture
 def device(tmp_path, monkeypatch):
     from app.local_config import WindowsDpapiTokenProtector
+    from siyu_guard.reporting import next_report_sequence
     private = rsa.generate_private_key(public_exponent=65537, key_size=3072)
     modulus = base64.b64encode(private.public_key().public_numbers().n.to_bytes(384, "big"))
     key = b"<RSAKeyValue><Modulus>"+modulus+b"</Modulus><Exponent>AQAB</Exponent></RSAKeyValue>"
@@ -58,6 +59,7 @@ def device(tmp_path, monkeypatch):
                   clients={COLLECTOR:dict(mode="managed", auto_update=True, restart=False)})
     plan = dict(device="test", policy=policy, releases={COLLECTOR:offer})
     write_json(root/"report-config.json", {"device_id":"test"})
+    assert next_report_sequence(root, clock=lambda: 123) == 123
     rows = [dict(browserId=c*32, online=True, state="ready", hasActiveTask=False, extensionVersion="0.4.6")
             for c in ("a", "b")]
     items = [dict(kind="plugin", enabled=True, bit_browser_id=str(i), browser_id=row["browserId"],

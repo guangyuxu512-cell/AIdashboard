@@ -11,6 +11,7 @@ import httpx
 from siyu_guard import __version__
 from siyu_guard import collector_update, listing_update, native_update
 from siyu_guard.listing import _link, _read_snapshot
+from siyu_guard.reporting import report_sequence
 from siyu_guard.software_release import GUARD, LISTING, COLLECTOR, verified, verify_offer, version, download, unpack
 from siyu_guard.storage import InstanceLock, matches_binding, write_json
 
@@ -33,12 +34,16 @@ def _selection(root: Path, device: str, policy: dict) -> None:
         write_json(target, desired)
 
 
-def _stage(client, endpoint: str, base: Path, meta: dict) -> Path:
+def _stage(client, endpoint: str, base: Path, meta: dict, *, review: bool = False) -> Path | None:
     base.mkdir(parents=True, exist_ok=True)
     parent = base / (".update-" + meta["product"])
     if _link(parent):
         raise ValueError("Update path is a link")
     parent.mkdir(exist_ok=True)
+    # A signed ordinary-only release must not occupy the next review update's slot.
+    unsupported = parent / "unsupported-review.json"
+    if review and (_read_snapshot(unsupported) or {}).get("sha256") == meta["sha256"]:
+        return None
     target = parent / "candidate"
     if target.exists():
         if verified(target, meta):
@@ -49,6 +54,9 @@ def _stage(client, endpoint: str, base: Path, meta: dict) -> Path:
         archive = Path(temp) / "release.zip"
         download(client, endpoint + "/" + meta["product"] + "/" + meta["sha256"], archive, meta)
         unpack(archive, Path(temp) / "verified", meta)
+        if review and not listing_update.supports_update(Path(temp) / "verified", True):
+            write_json(unsupported, {"sha256": meta["sha256"]})
+            return None
         (Path(temp) / "verified").rename(target)
     return target
 
@@ -71,7 +79,9 @@ def _listing(root, client, endpoint, plan, authorized) -> str:
     old = listing_update.local_meta(root, key, exe)
     if exe.exists() and (not old or state == "unverified" or (seen and seen != old["version"])):
         return "unverified"
-    if state in ("busy", "review"):
+    review = state == "review"
+    if state == "busy" or (review and (not old or not listing_update.review_candidate(
+            exe, listing_update.data_folder(), old, running))):
         return state
     if (old and not exe.exists()) or (not old and not exe.is_absolute()):
         return "unverified"
@@ -80,25 +90,31 @@ def _listing(root, client, endpoint, plan, authorized) -> str:
     if not old and (exe != listing_update.DEFAULT_LISTING or exe.parent.exists()):
         return "unverified"
     entry = plan["releases"].get(LISTING)
-    if not entry or not entry.get("approved"):
+    if not entry or entry.get("approved") is not True:
+        if review:
+            return "review"
         if entry and entry.get("invalid"):
             return "unverified"
         return "current" if seen and entry and entry.get("version") == seen else "waiting"
     meta = verify_offer(LISTING, entry)
     if old and version(meta["version"]) <= version(old["version"]):
+        if review:
+            return "review"
         return "current" if seen == meta["version"] and verified(exe.parent, meta) else "unverified"
     if old and not verified(exe.parent, old):
         return "unverified"
-    if running and (_read_snapshot(exe.parent / "resources/app/package.json") or {}).get("siyuWatchdogUpdate") != 1:
+    if running and not listing_update.supports_update(exe.parent, review):
         return "pending_exit"
     last = _read_snapshot(root / "listing-last-switch.json") or {}
     if last.get("digest") == meta["sha256"] and last.get("state") == "rolled_back":
         return "rolled_back"
-    staged = _stage(client, endpoint, exe.parent.parent, meta)
-    return listing_update.switch(root, key, exe, staged, meta, lambda: authorized(LISTING))
+    staged = _stage(client, endpoint, exe.parent.parent, meta, review=review)
+    if staged is None:
+        return "review"
+    return listing_update.switch(root, key, exe, staged, meta, lambda: authorized(LISTING), review=review)
 
 
-def synchronize(root, origin, headers, sequence, client):
+def synchronize(root, origin, headers, sequence, client) -> dict | None:
     endpoint = origin + "/api/v1/worker/software"
     device = headers["X-Device-ID"]
     if not matches_binding(root, device):
@@ -164,6 +180,10 @@ def synchronize(root, origin, headers, sequence, client):
                "guard_state": guard, "listing": seen, "listing_running": running, "listing_state": result}
     if clients is not None:
         receipt["clients"] = clients
+    # A download or handoff can span several heartbeats. Discard this old
+    # observation and let the next poll observe the actual running processes.
+    if not matches_binding(root, device) or report_sequence(root) != sequence:
+        return None
     response = client.put(endpoint, json=receipt)
     response.raise_for_status()
     return receipt
