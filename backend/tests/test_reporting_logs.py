@@ -373,29 +373,3 @@ def test_execution_link_late_server_ack_and_replay(store, monkeypatch, client, s
             service.submit(LogRecord.model_validate(copy), token)
             assert resolved() is None
             assert len(service.read(ledger_id=ledger, source=client).items) == 1
-
-
-def test_unresolved_ledger_evidence_survives_expiry_until_committed_close(store, monkeypatch):
-    factory, token = store
-    monkeypatch.setattr(get_settings(), "reporting_execution_logs_enabled", True)
-    ledger, task = uuid4(), uuid4()
-    with factory() as db:
-        service = LogService(db)
-        service.device(LogRecord.model_validate(event(source="workstation", category="runtime",
-            eventType="execution.pending", taskId=str(task), shopId="42", step="marketing")), uuid4())
-        anchor = event(ledgerTaskId=str(ledger), taskId=str(task), eventType="ledger.observe",
-                       area="products", shopId="42", objectType="product", objectId="123456789")
-        service.submit(LogRecord.model_validate(anchor), token)
-        service.submit(LogRecord.model_validate(event(ledgerTaskId=str(ledger), eventType="task.change",
-                       area="tasks")), token)
-        service.submit(LogRecord.model_validate(event()), token)
-        later = datetime.now(UTC) + timedelta(days=400)
-        assert service.cleanup(later)[0] == 1
-        assert len(service.read(ledger_id=ledger, executors=True).items) == 3
-        close = LogRecord.model_validate(event(ledgerTaskId=str(ledger), eventType="task.change",
-                         area="ledger", operation="ledger.observe"))
-        assert not service.submit(close, token).duplicate
-        assert service.submit(close, token).duplicate
-        assert service.cleanup(later + timedelta(days=2))[0] == 3
-        assert service.cleanup(later + timedelta(days=4))[0] == 1
-        assert service.cleanup(later + timedelta(days=5))[0] == 0

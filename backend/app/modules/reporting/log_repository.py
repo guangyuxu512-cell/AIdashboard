@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta
+from datetime import datetime
 
 from sqlalchemy import String, and_, delete, func, literal_column, or_, select, text, tuple_
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -102,55 +102,10 @@ class LogRepository:
             *(c.desc() for c in key)).limit(limit + 1)).all()
         return rows, counts
 
-    def _expired_holds(self, rows):
-        """Keep evidence until Operations confirms closure, even for shared executions."""
-        linked = {}
-        keys = []
-        for row in rows:
-            key = row.source, row.event_id
-            if row.ledger_task_id:
-                linked[key] = {row.ledger_task_id}
-            elif row.source in EXECUTION_STEPS and row.payload.get("taskId"):
-                keys.append(key)
-        if keys:
-            for source, event, task in self.session.execute(_links().where(
-                    tuple_(Log.source, Log.event_id).in_(keys))):
-                linked.setdefault((source, event), set()).add(task)
-        closed = set()
-        if linked:
-            # An authenticated, committed Ops closure. An execution ACK alone does not settle a task.
-            closed.update(self.session.scalars(select(Log.ledger_task_id).where(
-                Log.ledger_task_id.in_(set.union(*linked.values())),
-                Log.source == "operations-center", Log.category == "operation",
-                _field(Log, "area") == "ledger", _field(Log, "eventType") == "task.change",
-                _field(Log, "operation") == "ledger.observe")))
-        holds = {key for key, ids in linked.items() if ids - closed}
-        # A close observation must outlive its anchors, even across expiry batches.
-        markers = {r.ledger_task_id: (r.source, r.event_id) for r in rows
-                   if r.ledger_task_id in closed and r.source == "operations-center"
-                   and r.payload.get("eventType") == "task.change" and r.payload.get("area") == "ledger"
-                   and r.payload.get("operation") == "ledger.observe"}
-        if markers:
-            others = select(Log.ledger_task_id).where(Log.ledger_task_id.in_(list(markers)),
-                tuple_(Log.source, Log.event_id).not_in(list(markers.values()))).distinct()
-            holds.update(markers[task] for task in self.session.scalars(others))
-        return holds
-
     def expire(self, now: datetime, limit: int):
-        rows = self.session.scalars(select(Log).where(Log.expires_at <= now).order_by(
-            Log.expires_at).limit(limit).with_for_update(skip_locked=True)).all()
-        holds = self._expired_holds(rows)
-        removable = []
-        for row in rows:
-            key = row.source, row.event_id
-            if key in holds:
-                # Recheck later without blocking the expiry index or changing the original event.
-                row.expires_at = now + timedelta(days=1)
-            else:
-                removable.append(key)
-        if not removable:
-            return 0
-        stmt = delete(Log).where(tuple_(Log.source, Log.event_id).in_(removable)).execution_options(synchronize_session=False)
+        keys = select(Log.source, Log.event_id).where(Log.expires_at <= now).order_by(
+            Log.expires_at).limit(limit).with_for_update(skip_locked=True)
+        stmt = delete(Log).where(tuple_(Log.source, Log.event_id).in_(keys)).execution_options(synchronize_session=False)
         return self.session.execute(stmt).rowcount
 
     def size(self):

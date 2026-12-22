@@ -335,19 +335,5 @@ def test_log_replay_is_atomic_without_activity_side_effects(store):
         row = db.get(ReportingLog, (event.source, str(event.event_id)))
         row.expires_at = datetime.now(UTC) - timedelta(seconds=10)
         db.commit()
-        service = LogService(db)
-        service.cleanup()
-        assert service.read(ledger_id=event.ledger_task_id).items[0].event == event
-        owner = uuid4()
-        db.add(ReportingSourceToken(source="operations-center", token_id=owner))
-        db.commit()
-        closed = LogRecord(schema_version="1.0", event_id=uuid4(), occurred_at=datetime.now(UTC),
-                           source="operations-center", category="operation", level="info",
-                           ledger_task_id=event.ledger_task_id, event_type="task.change",
-                           area="ledger", operation="ledger.observe")
-        service.submit(closed, owner)
-        assert service.cleanup(datetime.now(UTC) + timedelta(days=2))[0] >= 1
-        db.expunge_all()
-        assert db.get(ReportingLog, (event.source, str(event.event_id))) is None
-        assert service.cleanup(datetime.now(UTC) + timedelta(days=181))[0] >= 1
-        assert not service.read(ledger_id=event.ledger_task_id).items
+        assert LogService(db).cleanup()[0] >= 1
+        assert not LogService(db).read(ledger_id=event.ledger_task_id).items
