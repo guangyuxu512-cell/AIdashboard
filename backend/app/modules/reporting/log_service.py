@@ -103,8 +103,17 @@ class LogService:
             raise ReportingCursorInvalid()
         rows, counts = self.repo.search(source=source, category=category, level=level, start=start, end=end,
             ledger_id=ledger_id, request_id=request_id, task_id=task_id, executors=executors, cursor=decode_cursor(cursor) if cursor else None, limit=limit)
+        page = rows[:limit]
+        associations = {} if ledger_id else self.repo.associations(page)
+        items = []
+        for row in page:
+            record = LogRecord.model_validate(row.payload)
+            # Only decorate the response. Never modify a signed/deduplicated event.
+            if record.ledger_task_id is None:
+                record.ledger_task_id = ledger_id or associations.get((row.source, row.event_id))
+            items.append(LogItem(event=record, accepted_at=_utc(row.accepted_at)))
         return LogPage(
-            items=[LogItem(event=LogRecord.model_validate(r.payload), accepted_at=_utc(r.accepted_at)) for r in rows[:limit]],
+            items=items,
             summary=self._summary(counts),
             next_cursor=encode_cursor(rows[limit - 1]) if len(rows) > limit else None, start=start, end=end,
             storage_bytes=self.repo.size())

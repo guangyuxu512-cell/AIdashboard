@@ -30,7 +30,7 @@ def test_large_group_actor_history_and_concurrent_recovery():
     source, token = "group-stress-" + uuid4().hex, uuid4()
     with factory() as session:
         assert session.scalar(text("select current_database()")) == url.database
-        assert session.scalar(text("select version_num from reporting_alembic_version")) == "reporting_0009"
+        assert session.scalar(text("select version_num from reporting_alembic_version")) == "reporting_0010"
         session.add(ReportingSourceToken(source=source, token_id=token))
         session.commit()
     occurred = datetime(2026, 12, 2, tzinfo=UTC)

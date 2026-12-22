@@ -151,4 +151,5 @@ class ReportingLog(ReportingBase):
         Index("ix_log_expiry", "expires_at"),
         Index("ix_log_ledger", "ledger_task_id", "occurred_at"),
         Index("ix_log_request", "request_id"),
+        Index("ix_log_task_time", text("(payload ->> 'taskId')"), "occurred_at"),
     )
