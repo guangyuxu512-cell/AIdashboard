@@ -319,3 +319,57 @@ def test_executors_are_device_or_guest_scoped_not_business_events(store, monkeyp
     with factory() as db:
         for table in (ReportingEvent, ReportingWorkCurrent, LedgerDaily):
             assert db.scalar(select(func.count()).select_from(table)) == 0
+
+
+@pytest.mark.parametrize("client,step,product", [
+    ("sourcing-1688", "search", False), ("listing-tool", "listing", True),
+    ("workstation", "marketing", True), ("workstation", "selection", False)])
+def test_execution_link_late_server_ack_and_replay(store, monkeypatch, client, step, product):
+    factory, token = store
+    monkeypatch.setattr(get_settings(), "reporting_execution_logs_enabled", True)
+    device, task, ledger = uuid4(), uuid4(), uuid4()
+    with factory() as db:
+        service = LogService(db)
+        if client == "listing-tool":
+            token = uuid4()
+            db.add(ReportingSourceToken(source="product-library", token_id=token))
+            db.flush()
+        base = dict(taskId=str(task), source=client, category="runtime", eventType="execution.ok", step=step)
+        if product or step=="selection":
+            base.update(shopId="42")
+        if client == "listing-tool":
+            base.update(objectType="product", objectId="123456789")
+        record = LogRecord.model_validate(event(**base))
+        service.device(record, device)
+        assert not service.read(ledger_id=ledger, executors=True).items
+        source = "product-library" if client == "listing-tool" else "operations-center"
+        anchor = event(taskId=str(task), ledgerTaskId=str(ledger), source=source,
+                       eventType="ledger.mirror" if client == "listing-tool" else "ledger.observe",
+                       area="products" if product else ("selection" if step=="selection" else "sourcing"),
+                       objectType="product" if product else "candidate",
+                       objectId="123456789" if product else str(uuid4()), shopId=base.get("shopId"))
+        service.submit(LogRecord.model_validate(anchor), token)
+        service.device(record, device)
+        for change in (dict(taskId=str(uuid4())), dict(step="session"), dict(ledgerTaskId=str(uuid4()))):
+            service.device(LogRecord.model_validate(event(**{**base, **change})), device)
+        if product:
+            service.device(LogRecord.model_validate(event(**{**base, "shopId": "43"})), device)
+        if client == "listing-tool":
+            service.device(LogRecord.model_validate(event(**{**base, "objectId": "123456788"})), device)
+        assert len(service.read(ledger_id=ledger).items) == 1
+        page = service.read(ledger_id=ledger, executors=True, limit=1)
+        assert sum(row.records for row in page.summary) == 2
+        follow = service.read(ledger_id=ledger, executors=True, cursor=page.next_cursor)
+        assert len(follow.items) == 1
+        assert follow.items[0].event.ledger_task_id == ledger
+        assert service.read(ledger_id=ledger, source=client).items[0].event.event_id == record.event_id
+        def resolved():
+            return next(item.event.ledger_task_id for item in service.read(
+                task_id=task, executors=True).items if item.event.event_id == record.event_id)
+        assert resolved() == ledger
+        assert db.get(ReportingLog, (client, str(record.event_id))).ledger_task_id is None
+        if step == "marketing":
+            copy = {**anchor, "ledgerTaskId": str(uuid4()), "eventId": str(uuid4()), "objectId": "987654321"}
+            service.submit(LogRecord.model_validate(copy), token)
+            assert resolved() is None
+            assert len(service.read(ledger_id=ledger, source=client).items) == 1
