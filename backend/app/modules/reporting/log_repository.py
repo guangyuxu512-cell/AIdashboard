@@ -1,13 +1,43 @@
 from datetime import datetime
 
-from sqlalchemy import delete, func, select, text, tuple_
+from sqlalchemy import String, and_, delete, func, literal_column, or_, select, text, tuple_
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from app.siyu_log_agent import EXECUTION_STEPS
 
 from .models import ReportingLog as Log
+
+
+def _field(row, name):
+    # Constant keys keep the expression index usable even with prepared statements.
+    return row.payload.op("->>", return_type=String())(literal_column(f"'{name}'"))
+
+
+def _links():
+    """Only authenticated server observations can join an executor to a ledger row."""
+    anchor = aliased(Log)
+    step = _field(Log, "step")
+    shop = _field(Log, "shopId") == _field(anchor, "shopId")
+    observed = and_(anchor.source == "operations-center", _field(anchor, "eventType") == "ledger.observe")
+    return select(Log.source, Log.event_id, anchor.ledger_task_id).join(
+        anchor, _field(Log, "taskId") == _field(anchor, "taskId")
+    ).where(
+        anchor.ledger_task_id.is_not(None), anchor.category == "operation", Log.ledger_task_id.is_(None),
+        Log.category == "runtime", _field(Log, "deviceId").is_not(None),
+        or_(
+            and_(observed, _field(anchor, "area") == "sourcing", _field(anchor, "objectType") == "candidate",
+                 Log.source == "sourcing-1688", step.in_(("search", "detail", "shipping", "receipt"))),
+            and_(observed, _field(anchor, "area") == "selection", _field(anchor, "objectType") == "candidate",
+                 Log.source == "workstation", step == "selection", shop),
+            and_(observed, _field(anchor, "area") == "products", _field(anchor, "objectType") == "product",
+                 Log.source == "workstation", step == "marketing", shop),
+            and_(anchor.source == "product-library", _field(anchor, "eventType") == "ledger.mirror",
+                 Log.source == "listing-tool", step != "session", shop,
+                 _field(Log, "objectType") == "product", _field(anchor, "objectType") == "product",
+                 _field(Log, "objectId") == _field(anchor, "objectId")),
+        ))
 
 
 class LogRepository:
@@ -32,17 +62,38 @@ class LogRepository:
                              Log.category.in_(("interface", "runtime")),
                              Log.occurred_at >= start, Log.occurred_at < end])
 
+    def associations(self, rows):
+        keys = [(r.source, r.event_id) for r in rows if r.ledger_task_id is None
+                and r.source in EXECUTION_STEPS and r.payload.get("taskId")]
+        if not keys:
+            return {}
+        by_event = {}
+        for source, event_id, identified in self.session.execute(_links().where(
+                tuple_(Log.source, Log.event_id).in_(keys)).distinct()):
+            by_event.setdefault((source, event_id), set()).add(identified)
+        # One marketing execution may cover multiple products. Never pick an arbitrary one.
+        return {key: next(iter(ids)) for key, ids in by_event.items() if len(ids) == 1}
+
     def search(self, *, source, category, level, start, end, ledger_id, request_id, cursor, limit, task_id=None, executors=False):
         where = [Log.occurred_at >= start, Log.occurred_at < end]
         for col, value in [(Log.source, source), (Log.category, category), (Log.level, level),
-                           (Log.ledger_task_id, ledger_id), (Log.request_id, request_id)]:
+                           (Log.request_id, request_id)]:
             if value is not None:
                 where.append(col == value)
         # Old dashboards validate an exact four-source enum, including the summary.
         if not executors and source is None:
             where.append(Log.source.not_in(tuple(EXECUTION_STEPS)))
         if task_id is not None:
-            where.append(Log.payload["taskId"].as_string() == str(task_id))
+            where.append(_field(Log, "taskId") == str(task_id))
+        if ledger_id is not None:
+            if source in EXECUTION_STEPS or (executors and source is None):
+                links = _links()
+                linked = links.where(links.selected_columns.ledger_task_id == ledger_id).subquery()
+                direct = select(Log.source, Log.event_id).where(Log.ledger_task_id == ledger_id)
+                matches = direct.union_all(select(linked.c.source, linked.c.event_id))
+                where.append(tuple_(Log.source, Log.event_id).in_(matches))
+            else:
+                where.append(Log.ledger_task_id == ledger_id)
         counts = self._counts(where)
         key = (Log.occurred_at, Log.source, Log.event_id)
         if cursor:

@@ -25,7 +25,7 @@ def store():
     engine = create_engine(url, pool_size=20, max_overflow=5)
     with engine.connect() as connection:
         assert connection.scalar(text("select current_database()")) == "control_center_feat_ai_reporting_ci"
-        assert connection.scalar(text("select version_num from reporting_alembic_version")) == "reporting_0009"
+        assert connection.scalar(text("select version_num from reporting_alembic_version")) == "reporting_0010"
     source, token = "ci-" + uuid4().hex, uuid4()
     factory = sessionmaker(bind=engine, expire_on_commit=False)
     with factory() as session:
