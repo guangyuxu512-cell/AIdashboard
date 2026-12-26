@@ -1,0 +1,64 @@
+import AppKit
+let fm=FileManager.default
+let app=NSApplication.shared
+app.setActivationPolicy(.prohibited)
+precondition(home.lastPathComponent.hasPrefix("guard-test.") && home != fm.homeDirectoryForCurrentUser)
+let id=UUID().uuidString
+let dir=station.appendingPathComponent(id+"/execution-v1")
+try privateDir(dir)
+try JSONSerialization.data(withJSONObject:["version":1,"deviceId":id]).write(to:dir.appendingPathComponent("route.json"))
+for tool in Tool.allCases {
+    try privateDir(tool.binary.deletingLastPathComponent())
+    try fm.copyItem(at:home.appendingPathComponent("test-client"),to:tool.binary)
+    let info:[String:Any]=["CFBundleExecutable":tool.executable,"CFBundleIdentifier":tool.id,"CFBundleVersion":"1",
+                          "CFBundleShortVersionString":"1.0.0","LSUIElement":true,"CFBundlePackageType":"APPL"]
+    try PropertyListSerialization.data(fromPropertyList:info,format:.xml,options:0).write(to:tool.app.appendingPathComponent("Contents/Info.plist"))
+    let cmd=Process()
+    cmd.executableURL=URL(fileURLWithPath:"/usr/bin/codesign")
+    cmd.arguments=["-fs","-",tool.app.path]
+    try cmd.run()
+    cmd.waitUntilExit()
+    precondition(cmd.terminationStatus==0)
+}
+let j=Journal()
+precondition(j.writable && logRoot() != nil)
+var monitors=Tool.allCases.map { Supervisor($0,j) }
+func proc(_ t:Tool) -> NSRunningApplication? {
+    NSRunningApplication.runningApplications(withBundleIdentifier:t.id).first { !$0.isTerminated && $0.executableURL?.path==t.binary.path }
+}
+func until(_ message:String,_ ok:()->Bool) {
+    let end=Date().addingTimeInterval(25)
+    while Date()<end {
+        monitors.forEach { $0.poll() }
+        if ok() { print(message);return }
+        RunLoop.current.run(until:Date().addingTimeInterval(0.1))
+    }
+    print("FAILED",message,monitors.map{$0.status},j.data.records.map{$0.description})
+    for t in Tool.allCases { _=proc(t)?.terminate() }
+    exit(2)
+}
+until("launched two independent fixtures") { monitors.allSatisfy{$0.status=="运行中"} }
+let other=proc(.workstation)!.processIdentifier
+// These are purpose-built no-data fixtures with distinct bundle identifiers under the temporary test root.
+for count in 1...3 {
+    let first=proc(.listing)!.processIdentifier
+    precondition(proc(.listing)?.executableURL?.path == Tool.listing.binary.path && kill(first,SIGKILL)==0)
+    until("abnormal exit recovered; sibling untouched") {
+        proc(.listing) != nil && proc(.listing)?.processIdentifier != first && proc(.workstation)?.processIdentifier == other
+        && monitors[1].status=="运行中" && j.data.records.filter({$0.code == -9}).count==count
+    }
+}
+precondition(proc(.workstation)!.terminate())
+until("clean exit held") { j.data.stopped.contains(.workstation) && proc(.workstation)==nil }
+precondition(Journal().data.stopped.contains(.workstation))
+let other2=proc(.listing)!.processIdentifier
+monitors=Tool.allCases.map { Supervisor($0,Journal()) }
+monitors.forEach { $0.poll() }
+precondition(monitors[0].status=="已退出" && proc(.listing)?.processIdentifier==other2)
+monitors[0].open(user:true)
+until("reopened and monitored") { monitors[0].status=="运行中" }
+for tool in Tool.allCases { precondition(proc(tool)!.terminate()) }
+until("both user exits held") { monitors.allSatisfy{$0.status=="已退出"} }
+let sent=try fm.contentsOfDirectory(atPath:dir.appendingPathComponent(id+"/manager-v1").path)
+precondition(sent.count >= 7 && Set(sent).count==sent.count)
+print("unique queued events",sent.count)
