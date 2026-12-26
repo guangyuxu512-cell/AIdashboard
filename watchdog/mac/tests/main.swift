@@ -21,7 +21,8 @@ for tool in Tool.allCases {
     precondition(cmd.terminationStatus==0)
 }
 let j=Journal()
-precondition(j.writable && logRoot() != nil)
+precondition(j.writable, "isolated history must be writable")
+precondition(logRoot() != nil, "the test station route must resolve without a symlink")
 var monitors=Tool.allCases.map { Supervisor($0,j) }
 func proc(_ t:Tool) -> NSRunningApplication? {
     NSRunningApplication.runningApplications(withBundleIdentifier:t.id).first { !$0.isTerminated && $0.executableURL?.path==t.binary.path }
