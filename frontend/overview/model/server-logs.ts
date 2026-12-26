@@ -10,6 +10,7 @@ export const sources = {
   'guest-1688': '游客图搜',
   'listing-tool': '聚水潭上架',
   workstation: '工作站',
+  'siyu-manager': '思余管家',
 }
 export const categories = {
   interface: '接口',
@@ -34,6 +35,9 @@ export const areas: Record<string, string> = {
   other: '其他接口',
 }
 export const steps: Record<string, string> = {
+  manager: '思余管家',
+  workstation: '工作站',
+  'listing-tool': '思余上架',
   batch: '游客批次',
   search: '图搜',
   detail: '商品详情',
@@ -51,6 +55,22 @@ export const steps: Record<string, string> = {
   skill: '技能执行',
 }
 const events: Record<string, string> = {
+  'manager.watching': '开始监测',
+  'manager.attached': '已接管',
+  'manager.started': '已启动',
+  'manager.quit': '正常退出，保持关闭',
+  'manager.crash': '异常退出',
+  'manager.signal': '收到终止信号',
+  'manager.unknown': '退出原因未确认',
+  'manager.wrongPath': '启动位置异常',
+  'manager.failed': '启动失败',
+  'manager.restart': '异常后重新启动',
+  'manager.updating': '开始更新',
+  'manager.updated': '新版核验通过',
+  'manager.rollback': '已回退',
+  'manager.rejected': '更新校验失败',
+  'manager.waiting': '等待空闲',
+  'manager.suspended': '更新时正常退出',
   'execution.start': '开始执行',
   'execution.ok': '执行成功',
   'execution.failed': '执行失败',
@@ -117,6 +137,7 @@ const source = z.enum([
   'guest-1688',
   'listing-tool',
   'workstation',
+  'siyu-manager',
 ])
 const category = z.enum(['runtime', 'operation', 'interface', 'security'])
 const level = z.enum(['info', 'warning', 'error'])
@@ -152,6 +173,7 @@ const record = z.object({
   step: optional,
   windowId: optional,
   deviceId: optional,
+  exitCode: z.number().int().nullish(),
 })
 const page = z.object({
   items: z.array(z.object({ event: record, acceptedAt: z.string() })),
@@ -189,7 +211,7 @@ export interface LogFilters {
 }
 export async function readLogs(params: LogFilters, signal?: AbortSignal) {
   const { data } = await httpClient.get<unknown>('/api/v1/reporting/logs', {
-    params: { ...params, executors: true },
+    params: { ...params, executors: true, manager: true },
     signal,
   })
   return page.parse(data)
