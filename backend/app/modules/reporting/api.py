@@ -91,6 +91,7 @@ def list_logs(response: Response,
               request_id: UUID | None = Query(None, alias="requestId"),
               task_id: UUID | None = Query(None, alias="taskId"),
               executors: bool = False,
+              manager: bool = False,
               start: AwareDatetime | None = None, end: AwareDatetime | None = None,
               cursor: str | None = Query(None, max_length=2048),
               limit: int = Query(30, ge=1, le=100)) -> LogPage:
@@ -99,7 +100,7 @@ def list_logs(response: Response,
     response.headers["Cache-Control"] = "no-store"
     _consistent_snapshot_read(service.session)
     return service.read(source=source, category=category, level=level, ledger_id=ledger_id,
-                        request_id=request_id, task_id=task_id, executors=executors,
+                        request_id=request_id, task_id=task_id, executors=executors, manager=manager,
                         start=start, end=end, cursor=cursor, limit=limit)
 
 
