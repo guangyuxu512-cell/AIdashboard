@@ -89,6 +89,7 @@ function apply() {
   }
 }
 function eventTitle(row: ServerLog) {
+  if (row.step === 'manager') return eventLabel(row.eventType)
   const prefix = row.step ? steps[row.step] + ' · ' : ''
   if (row.eventType === 'execution.ack' && row.source !== 'guest-1688') {
     return prefix + (row.step === 'submit' ? '平台已受理' : '回执已接收')
@@ -99,6 +100,9 @@ function eventTitle(row: ServerLog) {
 function fields(row: ServerLog) {
   return [
     ['设备', row.deviceId],
+    ['事件编号', row.eventId],
+    ['退出码', row.exitCode != null && row.exitCode >= 0 ? String(row.exitCode) : null],
+    ['终止信号', row.exitCode != null && row.exitCode < 0 ? String(-row.exitCode) : null],
     ['窗口', row.windowId],
     ['模块', row.area && areas[row.area]],
     ['操作人或授权编号', row.actorId],

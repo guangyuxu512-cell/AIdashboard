@@ -20,7 +20,11 @@ import httpx
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 from pydantic.alias_generators import to_camel
 
-DEVICE_SOURCES = ("sourcing-1688", "workstation", "listing-tool")
+MANAGER = "siyu-manager"
+DEVICE_SOURCES = ("sourcing-1688", "workstation", "listing-tool", MANAGER)
+MANAGER_EVENTS = {"manager." + code for code in (
+    "attached", "started", "quit", "crash", "signal", "unknown", "wrongPath", "failed", "restart",
+    "watching", "updating", "updated", "rollback", "rejected", "waiting", "suspended")}
 EXECUTION_STEPS = {
     "sourcing-1688": {"search", "detail", "shipping", "session", "receipt"},
     "guest-1688": {"batch", "search", "detail", "receipt", "cleanup"},
@@ -30,7 +34,7 @@ EXECUTION_STEPS = {
 EXECUTION_EVENTS = {"execution.start", "execution.ok", "execution.failed", "execution.pending",
                     "execution.retry", "execution.ack", "execution.expired", "execution.verify"}
 Source = Literal["operations-center", "product-library", "control-center", "reporting",
-                 "sourcing-1688", "guest-1688", "listing-tool", "workstation"]
+                 "sourcing-1688", "guest-1688", "listing-tool", "workstation", "siyu-manager"]
 Category = Literal["runtime", "interface", "operation", "security"]
 Level = Literal["info", "warning", "error"]
 Reason = Literal["expired", "verify", "network", "missing_data", "rule", "rejected", "unconfirmed",
@@ -68,6 +72,7 @@ class LogRecord(BaseModel):
     batch_id: UUID | None = None
     attempt: int | None = Field(default=None, ge=1, le=999999999, strict=True)
     step: str | None = Field(default=None, max_length=24)
+    exit_code: int | None = Field(default=None, ge=-127, le=255, strict=True)
     actor_id: UUID | Literal["master", "legacy-admin", "legacy-rpa"] | None = None
     request_id: UUID | None = None
     ledger_task_id: UUID | None = None
@@ -89,6 +94,24 @@ class LogRecord(BaseModel):
 
     @model_validator(mode="after")
     def safe_codes(self):
+        if self.source == MANAGER:
+            allowed = {"schema_version", "event_id", "source", "occurred_at", "event_type", "level",
+                       "category", "device_id", "software_version", "step", "exit_code"}
+            if (self.category != "runtime" or self.event_type not in MANAGER_EVENTS
+                    or self.step not in {"manager", "workstation", "listing-tool"}
+                    or (self.step == "manager") != (self.event_type == "manager.watching")
+                    or any(k not in allowed and getattr(self, k) is not None for k in self.model_fields_set
+                           if k != "count") or self.count != 1):
+                raise ValueError("invalid manager log")
+            code = self.exit_code
+            if ((self.event_type == "manager.signal") != (code is not None and code < 0)
+                    or (self.event_type == "manager.crash") != (code is not None and code > 0)
+                    or (code == 0 and self.event_type not in {"manager.quit", "manager.suspended"})):
+                raise ValueError("invalid manager exit")
+            self.occurred_at = self.occurred_at.astimezone(UTC)
+            return self
+        if self.exit_code is not None:
+            raise ValueError("invalid exit source")
         if self.event_type not in KINDS[self.category]:
             raise ValueError("invalid log event")
         if self.batch_id is not None and self.source != "guest-1688":

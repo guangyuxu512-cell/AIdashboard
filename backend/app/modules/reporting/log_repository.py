@@ -74,7 +74,8 @@ class LogRepository:
         # One marketing execution may cover multiple products. Never pick an arbitrary one.
         return {key: next(iter(ids)) for key, ids in by_event.items() if len(ids) == 1}
 
-    def search(self, *, source, category, level, start, end, ledger_id, request_id, cursor, limit, task_id=None, executors=False):
+    def search(self, *, source, category, level, start, end, ledger_id, request_id, cursor, limit, task_id=None,
+               executors=False, manager=False):
         where = [Log.occurred_at >= start, Log.occurred_at < end]
         for col, value in [(Log.source, source), (Log.category, category), (Log.level, level),
                            (Log.request_id, request_id)]:
@@ -83,6 +84,8 @@ class LogRepository:
         # Old dashboards validate an exact four-source enum, including the summary.
         if not executors and source is None:
             where.append(Log.source.not_in(tuple(EXECUTION_STEPS)))
+        if not manager and source is None:
+            where.append(Log.source != "siyu-manager")
         if task_id is not None:
             where.append(_field(Log, "taskId") == str(task_id))
         if ledger_id is not None:

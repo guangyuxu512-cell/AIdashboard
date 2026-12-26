@@ -1,0 +1,15 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")"
+out=$1
+app="$out/思余管家.app"
+test ! -e "$app"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+export CLANG_MODULE_CACHE_PATH="$TMPDIR/modules"
+xcrun swiftc -O -swift-version 5 -target arm64-apple-macos13.0 -import-objc-header Monitor.h \
+  main.swift State.swift Supervisor.swift -o "$app/Contents/MacOS/SiyuManager"
+cp Info.plist "$app/Contents/"
+cp release.py publisher.pem "$app/Contents/Resources/"
+codesign -s - --identifier cn.siyu.manager.mac --timestamp=none "$app"
+codesign --verify --deep --strict "$app"
+ditto -c -k --keepParent --norsrc "$app" "$out/SiyuManager-0.1.0-arm64.zip"

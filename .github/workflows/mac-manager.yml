@@ -1,0 +1,28 @@
+name: Mac manager
+on:
+  push:
+    branches: ["feat/mac-manager-*", "main", "dev"]
+    paths: ["watchdog/mac/**", ".github/workflows/mac-manager.yml"]
+  pull_request:
+    paths: ["watchdog/mac/**", ".github/workflows/mac-manager.yml"]
+permissions:
+  contents: read
+jobs:
+  mac-manager:
+    runs-on: macos-26
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: watchdog/mac
+    steps:
+      - uses: actions/checkout@v4
+      - name: Native menu and bundle
+        run: bash build.sh "$RUNNER_TEMP/package"
+      - name: Independent releases, refusal and rollback
+        run: /usr/bin/python3 -B tests/test_release.py -v
+      - name: Process supervision with isolated app identities
+        # Match production's home-relative application and queue paths. Foundation
+        # normalizes existing files under /private/var differently from missing paths.
+        run: |
+          sandbox="$(mktemp -d "$HOME/agent-ci.XXXXXXXX")"
+          TMPDIR="$sandbox" bash tests/native.sh

@@ -314,6 +314,26 @@ def test_executors_are_device_or_guest_scoped_not_business_events(store, monkeyp
     assert old["items"][0]["event"]["source"] == "operations-center"
     page = client.get(LOG_PATH, params={"executors": True}).json()
     assert len(page["items"]) == len(page["summary"]) == 5
+    app.dependency_overrides[get_worker_principal] = lambda: WorkerPrincipal(device_id=device)
+    quit_log = event(source="siyu-manager", category="runtime", eventType="manager.quit",
+                     step="workstation", softwareVersion="0.6.0.5", exitCode=0)
+    for changes in ({"taskId": task}, {"step": "marketing"}, {"exitCode": -9}, {"message": "no text"},
+                    {"eventType": "execution.failed"}, {"ledgerTaskId": str(uuid4())}, {"shopId": "1234"}):
+        assert client.post(DEVICE_PATH, json={**quit_log, **changes}).status_code == 422
+    assert client.post(DEVICE_PATH, json={**quit_log, "deviceId": str(uuid4())}).status_code == 403
+    assert client.post(DEVICE_PATH, json=quit_log).status_code == 201
+    assert client.post(DEVICE_PATH, json=quit_log).status_code == 200
+    assert client.post(DEVICE_PATH, json={**quit_log, "step": "listing-tool"}).status_code == 409
+    for step, kind, code in [("manager", "watching", None), ("listing-tool", "signal", -9),
+                             ("listing-tool", "restart", None), ("workstation", "crash", 1)]:
+        lifecycle = event(source="siyu-manager", category="runtime", eventType="manager." + kind,
+                          step=step, exitCode=code)
+        assert client.post(DEVICE_PATH, json=lifecycle).status_code == 201
+    assert len(client.get(LOG_PATH, params={"executors": True}).json()["items"]) == 5
+    selected = client.get(LOG_PATH, params={"source": "siyu-manager"}).json()
+    assert len(selected["items"]) == 5
+    assert all(it["event"]["deviceId"] == str(device) for it in selected["items"])
+    assert len(client.get(LOG_PATH, params={"manager": True, "executors": True}).json()["items"]) == 10
     result = client.get(LOG_PATH, params={"executors": True, "taskId": task}).json()
     assert len(result["items"]) == 1 and result["items"][0]["event"]["deviceId"] == str(device)
     with factory() as db:

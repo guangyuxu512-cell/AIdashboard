@@ -96,13 +96,14 @@ class LogService:
         return self._summary(self.repo.exceptions(source, now - timedelta(days=1), now))
 
     def read(self, *, source=None, category=None, level=None, start=None, end=None,
-             ledger_id=None, request_id=None, cursor=None, limit=30, task_id=None, executors=False):
+             ledger_id=None, request_id=None, cursor=None, limit=30, task_id=None, executors=False, manager=False):
         end = _utc(end or datetime.now(UTC))
         start = _utc(start) if start else end - timedelta(days=1)
         if start >= end or end - start > timedelta(days=92):
             raise ReportingCursorInvalid()
         rows, counts = self.repo.search(source=source, category=category, level=level, start=start, end=end,
-            ledger_id=ledger_id, request_id=request_id, task_id=task_id, executors=executors, cursor=decode_cursor(cursor) if cursor else None, limit=limit)
+            ledger_id=ledger_id, request_id=request_id, task_id=task_id, executors=executors, manager=manager,
+            cursor=decode_cursor(cursor) if cursor else None, limit=limit)
         page = rows[:limit]
         associations = {} if ledger_id else self.repo.associations(page)
         items = []
