@@ -132,10 +132,80 @@ class CollectorTests(unittest.TestCase):
         self.rows['10'].update(online=False)
         self.prog.cycle({})
         self.prog.cycle({})
-        bit.assert_called_once_with('open',dict(id='1'*32,queue=True,newPageUrl='https://www.douyin.com/'))
+        bit.assert_called_once_with('open',dict(id='1'*32,queue=True,newPageUrl='https://www.douyin.com/',
+                                               loadExtensions=True,args=['--load-extension='+str(self.live)]))
         self.active["10"]=130
         self.prog.cycle({})
         self.assertFalse(self.prog.state['pending'])
+
+    def allow_background(self):
+        (self.root/'offer').rename(self.root/'backup')
+        self.prog.targets['46']['background'] = True
+        v = '0.4.9'
+        self.rows['46']['extensionVersion'] = v
+        c.write(self.live/'manifest.json',dict(manifest_version=3,version=v,background=dict(service_worker='background.js?v='+v)))
+        self.prog.state['verified'] = c.tree(self.live)
+
+    @patch.object(c, 'hidden', return_value=False)
+    @patch.object(c, 'bit')
+    def test_hide_and_reveal_with_receipt_and_restart(self, bit, hidden):
+        self.allow_background()
+        self.rows['46']['hasActiveTask'] = True
+        self.prog.cycle({})
+        self.assertFalse((self.live/c.SIGNAL).exists())
+        self.rows['46']['hasActiveTask'] = False
+        for visible in (False,True):
+            hidden.return_value = visible
+            r = self.rows['46']
+            r.update(online=True,state='setup' if visible else 'ready',reason=c.AUTH if visible else '')
+            self.prog.cycle({})
+            self.assertEqual(json.loads((self.live/c.SIGNAL).read_bytes())['windows'],['b'*32])
+            self.prog.cycle({})
+            bit.assert_not_called()
+            self.acknowledge('46','0.4.9')
+            self.prog.cycle({})
+            bit.assert_called_once_with('close',dict(id='2'*32))
+            self.active.pop('46')
+            self.prog = c.Collector(self.root,self.live,self.prog.targets)
+            self.prog.cycle({'46':0})
+            self.assertFalse((self.live/c.SIGNAL).exists())
+            self.assertEqual(bit.call_count,1)
+            r.update(online=False)
+            self.prog.cycle({})
+            self.prog.cycle({})
+            self.assertEqual(bit.call_count,2)
+            op,opt = bit.call_args.args
+            self.assertEqual(op,'open')
+            self.assertEqual(opt['id'],'2'*32)
+            self.assertEqual('--headless' in opt['args'],not visible)
+            self.assertIn('--load-extension='+str(self.live),opt['args'])
+            self.active['46']=200
+            self.prog.cycle({})
+            bit.reset_mock()
+        self.active.pop('46')
+        self.prog.cycle({'46':0})
+        self.assertNotIn('46',self.prog.state['pending'])
+        bit.assert_not_called()
+
+    @patch.object(c,'hidden',return_value=False)
+    @patch.object(c,'bit')
+    def test_stale_or_busy_cannot_close(self, bit, _):
+        self.allow_background()
+        r = self.rows['46']
+        for reason in ('busy','rebound','pid','session','expired'):
+            r.update(online=True,hasActiveTask=False,state='ready',reason='')
+            self.prog.cycle({})
+            self.acknowledge('46','0.4.9')
+            if reason=='busy':r['hasActiveTask']=True
+            if reason=='rebound':self.prog.targets['46']['window']='c'*32
+            if reason=='pid':self.active['46']+=1
+            if reason=='session':r['reason']=c.AUTH
+            if reason=='expired':self.prog.now+=125
+            self.prog.cycle({})
+            self.assertNotIn('view',self.prog.state)
+            self.assertFalse((self.live/c.SIGNAL).exists())
+            self.prog.targets['46']['window']='b'*32
+        bit.assert_not_called()
 
     @patch.object(c,'hardware',return_value='local')
     def test_refuse_ambiguous_binding(self, _):
