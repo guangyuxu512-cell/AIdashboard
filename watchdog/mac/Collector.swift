@@ -21,6 +21,7 @@ final class CollectorMonitor {
         let path = channel.appendingPathComponent("state.json")
         guard let data = try? Data(contentsOf:path), let state = try? JSONDecoder().decode(Record.self,from:data) else { return [] }
         let names = ["enrolled":"已接管","quit":"正常关闭","unknown":"退出原因待核实","crash":"异常退出",
+                     "interactive":"显示登录窗口","background":"转到后台","waitIdle":"等待本窗口空闲","cancel":"保留原窗口",
                      "restart":"重新打开","recovered":"进程已恢复","preparing":"等待更新","returned":"更新已退回","updated":"更新完成"]
         let format = DateFormatter()
         format.dateFormat = "MM-dd HH:mm:ss"

@@ -15,6 +15,7 @@ from release import hardware, require, run, swap, ticket, tree, write
 
 SIGNAL = 'siyu-update.json'
 CHANNEL = 'collector'
+AUTH = '抖音登录或验证待处理'
 ORIGIN = 'https://center.mysiyuai.top/operations/api/v1'
 KEY = Path(__file__).with_name('publisher.pem')
 
@@ -34,8 +35,8 @@ def request(url, *, body=None, headers=None, timeout=5):
 
 
 def bit(action, body):
-    require(action in ('ports', 'open'))
-    result = request('http://127.0.0.1:54345/browser/' + action, body=body, timeout=20 if action == 'open' else 4)
+    require(action in ('ports', 'open', 'close'))
+    result = request('http://127.0.0.1:54345/browser/' + action, body=body, timeout=4 if action == 'ports' else 20)
     require(result['success'] is True)
     return result.get('data')
 
@@ -48,6 +49,7 @@ def profiles(config):
     for row in rows:
         require(all(re.fullmatch('[0-9a-f]{32}', row[k]) for k in ('profile', 'window')))
         require(type(row['seq']) is int and row['seq'] > 0)
+        require(isinstance(row.get('background', False), bool))
     return {str(r['seq']): r for r in rows}
 
 
@@ -100,6 +102,11 @@ def status(root, targets):
 def ready(row, version, nonce):
     return (row.get('hasActiveTask') is False and row.get('online') is True and row.get('state') == 'paused'
             and row.get('extensionVersion') == version and row.get('updateTicket') == nonce)
+
+
+def hidden(pid):
+    cmd = run('/bin/ps', '-p', str(pid), '-o', 'command=')
+    return any(arg.split('=', 1)[0] == '--headless' for arg in cmd.split())
 
 
 class Collector:
@@ -198,11 +205,94 @@ class Collector:
             return '等待安全回退'
         return '正在验证'
 
+    def open_window(self, seq):
+        args = ['--load-extension=' + str(self.folder)]
+        if self.targets[seq].get('background') and seq not in self.state.get('interactive', []):
+            args.append('--headless')
+        bit('open', dict(id=self.targets[seq]['profile'], queue=True, loadExtensions=True,
+                         newPageUrl='https://www.douyin.com/', args=args))
+
+    def finish_view(self, change, reopen):
+        flag = self.folder / SIGNAL
+        if flag.exists():
+            require(json.loads(flag.read_bytes())['ticket'] == change['ticket'])
+            flag.unlink()
+        seq = change['seq']
+        if reopen:
+            self.state['pending'][seq] = dict(tries=0, at=self.now, switching=True)
+            visible = set(self.state.get('interactive', []))
+            if change['view'] == 'interactive':
+                visible.add(seq)
+            else:
+                visible.discard(seq)
+            self.state['interactive'] = sorted(visible)
+        del self.state['view']
+        self.event(change['view'] if reopen else 'cancel', seq)
+
+    def change_view(self, active, rows):
+        # Reuse the per-window idle acknowledgement. Never close on a page guess alone.
+        change = self.state.get('view')
+        flag = self.folder / SIGNAL
+        if not change:
+            if self.offer.exists() or self.journal.exists() or flag.exists():
+                return ''
+            for seq, pid in active.items():
+                r = rows[seq]
+                if not self.targets[seq].get('background') or not r['online'] or r['hasActiveTask']:
+                    continue
+                version = application(self.folder)
+                if r.get('extensionVersion') != version or tuple(map(int,version.split('.'))) < (0,4,9):
+                    continue
+                interactive = r['state'] == 'setup' and r.get('reason') == AUTH
+                if not interactive and r['state'] != 'ready':
+                    continue
+                if hidden(pid) != interactive:
+                    continue
+                require(tree(self.folder) == self.state['verified'])
+                change = dict(seq=seq, pid=pid, view='interactive' if interactive else 'background',
+                              ticket=secrets.token_hex(16), until=self.now + 120, version=version,
+                              window=self.targets[seq]['window'], profile=self.targets[seq]['profile'])
+                self.state['view'] = change
+                self.event('waitIdle', seq)
+                write(flag, dict(schema=1, phase='prepare', ticket=change['ticket'], until=change['until'],
+                                 view=change['view'], windows=[change['window']]))
+                return '等待窗口空闲'
+            return ''
+        seq = change['seq']
+        target = self.targets.get(seq, {})
+        if not target.get('background') or any(target.get(k)!=change[k] for k in ('window','profile')):
+            self.finish_view(change, False)
+            return ''
+        if change.get('closing') and seq not in active:
+            self.finish_view(change, True)
+            return '等待原连接退出'
+        if (active.get(seq)!=change['pid'] or self.now >= change['until']-20 or not flag.is_file()
+                or not rows[seq]['online'] or rows[seq]['hasActiveTask']):
+            self.finish_view(change, False)
+            return ''
+        if change.get('closing') or not ready(rows[seq],change['version'],change['ticket']):
+            return '等待窗口空闲'
+        data = json.loads(flag.read_bytes())
+        require(data['ticket']==change['ticket'] and data['windows']==[target['window']])
+        if (rows[seq].get('reason')==AUTH) != (change['view']=='interactive'):
+            self.finish_view(change, False)
+            return ''
+        require(tree(self.folder,SIGNAL)==self.state['verified'])
+        require(consumers(self.folder,self.targets).get(seq)==change['pid'])
+        change['closing'] = True
+        write(self.record,self.state)
+        bit('close',dict(id=target['profile']))
+        return '正在切换显示'
+
     def cycle(self, exited):
         active = consumers(self.folder, self.targets)
         pending = self.state['pending']
         for seq, code in exited.items():
             if seq not in self.targets or seq in active:
+                continue
+            if self.state.get('view',{}).get('seq')==seq and self.state['view'].get('closing'):
+                continue
+            if pending.get(seq,{}).get('switching'):
                 continue
             if code not in (0, -999):
                 if seq not in pending:
@@ -215,7 +305,9 @@ class Collector:
                 del pending[seq]
                 self.event('recovered' if seq in active else 'unbound', seq)
         rows = status(self.root, self.targets)
-        label = self.upgrade(active, rows)
+        label = self.change_view(active, rows)
+        if not self.state.get('view') and not label:
+            label = self.upgrade(active, rows)
         for seq, why in pending.items():
             r = rows[seq]
             # A stale or conflicting process must never be opened on a second computer.
@@ -223,10 +315,13 @@ class Collector:
                 continue
             if seq in consumers(self.folder, self.targets):
                 continue
+            if self.state.get('view'):
+                continue
             require(tree(self.folder) == self.state['verified'])
             why.update(at=self.now + min(300, 30 * 2 ** min(why['tries'], 4)), tries=why['tries'] + 1)
+            why.pop('switching', None)
             self.event('restart', seq)
-            bit('open', dict(id=self.targets[seq]['profile'], queue=True, newPageUrl='https://www.douyin.com/'))
+            self.open_window(seq)
         version = application(self.folder)
         online = sum(rows[n]['online'] and rows[n].get('extensionVersion') == version for n in active)
         return dict(pids=active, text=label or ('恢复中' if pending else f'在线 {online}/{len(rows)}'), version=version)
