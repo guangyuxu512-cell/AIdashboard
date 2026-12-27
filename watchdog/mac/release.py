@@ -36,10 +36,13 @@ def digest(path):
     return h.hexdigest()
 
 
-def tree(path):
+def tree(path, ignore=None):
     require(path.resolve(strict=True) == path)
     rows = []
     for item in sorted(path.rglob("*")):
+        if ignore and item == path / ignore:
+            require(item.is_file() and not item.is_symlink())
+            continue
         if item.is_symlink():
             require(item.resolve(strict=True).is_relative_to(path))
             value = "link:" + os.readlink(item)
