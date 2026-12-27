@@ -20,12 +20,14 @@ import httpx
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 from pydantic.alias_generators import to_camel
 
+COLLECTOR = "douyin-collector"
 MANAGER = "siyu-manager"
 DEVICE_SOURCES = ("sourcing-1688", "workstation", "listing-tool", MANAGER)
 MANAGER_EVENTS = {"manager." + code for code in (
     "attached", "started", "quit", "crash", "signal", "unknown", "wrongPath", "failed", "restart",
     "watching", "updating", "updated", "rollback", "rejected", "waiting", "suspended")}
 EXECUTION_STEPS = {
+    COLLECTOR: {"session", "capture", "receipt", "update"},
     "sourcing-1688": {"search", "detail", "shipping", "session", "receipt"},
     "guest-1688": {"batch", "search", "detail", "receipt", "cleanup"},
     "listing-tool": {"image", "submit", "listing", "session", "receipt"},
@@ -34,7 +36,7 @@ EXECUTION_STEPS = {
 EXECUTION_EVENTS = {"execution.start", "execution.ok", "execution.failed", "execution.pending",
                     "execution.retry", "execution.ack", "execution.expired", "execution.verify"}
 Source = Literal["operations-center", "product-library", "control-center", "reporting",
-                 "sourcing-1688", "guest-1688", "listing-tool", "workstation", "siyu-manager"]
+                 "sourcing-1688", "guest-1688", "listing-tool", "workstation", "siyu-manager", "douyin-collector"]
 Category = Literal["runtime", "interface", "operation", "security"]
 Level = Literal["info", "warning", "error"]
 Reason = Literal["expired", "verify", "network", "missing_data", "rule", "rejected", "unconfirmed",
@@ -126,7 +128,17 @@ class LogRecord(BaseModel):
                 raise ValueError("invalid execution event")
         elif self.step or self.event_type in EXECUTION_EVENTS:
             raise ValueError("invalid producer")
-        if (self.device_id is not None or self.window_id is not None) and self.source not in DEVICE_SOURCES:
+        if self.source == COLLECTOR:
+            task_event = self.step in ("capture", "receipt")
+            fields = {"schema_version", "source", "event_id", "occurred_at", "category", "event_type", "step",
+                      "level", "reason", "software_version", "window_id", "area", "object_id", "object_type", "task_id", "ledger_task_id"}
+            if (self.event_type not in EXECUTION_EVENTS or self.step is None or self.area != "collection"
+                    or self.window_id is None or self.software_version is None or self.count != 1
+                    or any(k not in fields and k != "count" and getattr(self, k) is not None for k in self.model_fields_set)
+                    or task_event != (self.task_id is not None) or task_event != (self.object_id is not None)
+                    or (task_event and self.object_type != "candidate")):
+                raise ValueError("invalid collector event")
+        elif (self.device_id is not None or self.window_id is not None) and self.source not in DEVICE_SOURCES:
             raise ValueError("invalid device source")
         if (self.object_id is None) != (self.object_type is None):
             raise ValueError("incomplete object")
@@ -186,6 +198,14 @@ class LogBuffer:
         evicted = False
         with closing(self.connect()) as db:
             db.execute("BEGIN IMMEDIATE")
+            payload = json.dumps(item.wire(), separators=(",", ":"))
+            if item.source == COLLECTOR:
+                # A lost HTTP acknowledgement can arrive while the original is still queued.
+                previous = db.execute("SELECT payload FROM pending WHERE id=?", (str(item.event_id),)).fetchone()
+                if previous:
+                    if previous[0] != payload:
+                        raise ValueError("conflicting log event")
+                    return False
             if db.execute("SELECT count(*) FROM pending").fetchone()[0] >= self.capacity:
                 if not critical or not db.execute(
                     "DELETE FROM pending WHERE rowid=(SELECT rowid FROM pending WHERE priority=0 AND blocked=0 LIMIT 1)"
@@ -193,7 +213,7 @@ class LogBuffer:
                     raise OverflowError("log buffer full")
                 evicted = True
             db.execute("INSERT INTO pending(id,payload,priority) VALUES(?,?,?)",
-                       (str(item.event_id), json.dumps(item.wire(), separators=(",", ":")), critical))
+                       (str(item.event_id), payload, critical))
             db.commit()
         return evicted
 
@@ -382,6 +402,19 @@ class LogAgent(logging.Handler):
                              category=category, event_type=action, level=level, **context)
             if self.buffer.put(item):
                 self._warn()
+            self.wake.set()
+            return True
+        except Exception:
+            self._warn()
+            return False
+
+    def collector(self, **fields):
+        """Accept a typed, verified observation from the native Operations worker route only."""
+        if self.source != "operations-center" or fields.get("ledger_task_id") is not None:
+            return False
+        try:
+            item = LogRecord(schema_version="1.0", source=COLLECTOR, category="runtime", area="collection", **fields)
+            self.buffer.put(item)
             self.wake.set()
             return True
         except Exception:

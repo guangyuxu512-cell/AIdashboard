@@ -5,7 +5,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session, aliased
 
-from app.siyu_log_agent import EXECUTION_STEPS
+from app.siyu_log_agent import COLLECTOR, EXECUTION_STEPS
 
 from .models import ReportingLog as Log
 
@@ -25,8 +25,11 @@ def _links():
         anchor, _field(Log, "taskId") == _field(anchor, "taskId")
     ).where(
         anchor.ledger_task_id.is_not(None), anchor.category == "operation", Log.ledger_task_id.is_(None),
-        Log.category == "runtime", _field(Log, "deviceId").is_not(None),
+        Log.category == "runtime", or_(_field(Log, "deviceId").is_not(None), Log.source == COLLECTOR),
         or_(
+            and_(observed, Log.source == COLLECTOR, step.in_(("capture", "receipt")),
+                 _field(anchor, "area") == "collection", _field(anchor, "objectType") == "candidate",
+                 _field(Log, "objectType") == "candidate", _field(Log, "objectId") == _field(anchor, "objectId")),
             and_(observed, _field(anchor, "area") == "sourcing", _field(anchor, "objectType") == "candidate",
                  Log.source == "sourcing-1688", step.in_(("search", "detail", "shipping", "receipt"))),
             and_(observed, _field(anchor, "area") == "selection", _field(anchor, "objectType") == "candidate",
@@ -75,7 +78,7 @@ class LogRepository:
         return {key: next(iter(ids)) for key, ids in by_event.items() if len(ids) == 1}
 
     def search(self, *, source, category, level, start, end, ledger_id, request_id, cursor, limit, task_id=None,
-               executors=False, manager=False):
+               executors=False, manager=False, collector=False):
         where = [Log.occurred_at >= start, Log.occurred_at < end]
         for col, value in [(Log.source, source), (Log.category, category), (Log.level, level),
                            (Log.request_id, request_id)]:
@@ -84,6 +87,8 @@ class LogRepository:
         # Old dashboards validate an exact four-source enum, including the summary.
         if not executors and source is None:
             where.append(Log.source.not_in(tuple(EXECUTION_STEPS)))
+        if not collector and source is None:
+            where.append(Log.source != COLLECTOR)
         if not manager and source is None:
             where.append(Log.source != "siyu-manager")
         if task_id is not None:

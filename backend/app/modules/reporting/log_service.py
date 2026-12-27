@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from app.core.config import get_settings
-from app.siyu_log_agent import DEVICE_SOURCES, EXTERNAL, Category, Level, LogRecord, Source
+from app.siyu_log_agent import COLLECTOR, DEVICE_SOURCES, EXTERNAL, Category, Level, LogRecord, Source
 
 from .exceptions import ReportingConflict, ReportingCursorInvalid, ReportingForbidden, ReportingUnavailable
 from .log_repository import LogRepository
@@ -50,9 +50,13 @@ class LogService:
         self.repo = LogRepository(session)
 
     def submit(self, data: LogRecord, token: UUID | None) -> Receipt:
-        if token is None or data.source not in EXTERNAL or not ReportingRepository(self.session).authorized(data.source, token):
+        # The plugin never receives a reporting credential. Operations validates window and task.
+        if data.source == COLLECTOR and data.ledger_task_id is not None:
             raise ReportingForbidden()
-        if data.source == "guest-1688" and not get_settings().reporting_execution_logs_enabled:
+        producer = "operations-center" if data.source == COLLECTOR else data.source
+        if token is None or producer not in EXTERNAL or not ReportingRepository(self.session).authorized(producer, token):
+            raise ReportingForbidden()
+        if data.source in ("guest-1688", COLLECTOR) and not get_settings().reporting_execution_logs_enabled:
             raise ReportingUnavailable()
         return self._save(data, token)
 
@@ -64,7 +68,7 @@ class LogService:
         return self._save(data.model_copy(update={"device_id": device_id}), None)
 
     def local(self, data: LogRecord) -> Receipt:
-        if data.source in EXTERNAL or data.source in DEVICE_SOURCES:
+        if data.source == COLLECTOR or data.source in EXTERNAL or data.source in DEVICE_SOURCES:
             raise ReportingForbidden()
         return self._save(data, None)
 
@@ -96,13 +100,13 @@ class LogService:
         return self._summary(self.repo.exceptions(source, now - timedelta(days=1), now))
 
     def read(self, *, source=None, category=None, level=None, start=None, end=None,
-             ledger_id=None, request_id=None, cursor=None, limit=30, task_id=None, executors=False, manager=False):
+             ledger_id=None, request_id=None, cursor=None, limit=30, task_id=None, executors=False, manager=False, collector=False):
         end = _utc(end or datetime.now(UTC))
         start = _utc(start) if start else end - timedelta(days=1)
         if start >= end or end - start > timedelta(days=92):
             raise ReportingCursorInvalid()
         rows, counts = self.repo.search(source=source, category=category, level=level, start=start, end=end,
-            ledger_id=ledger_id, request_id=request_id, task_id=task_id, executors=executors, manager=manager,
+            ledger_id=ledger_id, request_id=request_id, task_id=task_id, executors=executors, manager=manager, collector=collector,
             cursor=decode_cursor(cursor) if cursor else None, limit=limit)
         page = rows[:limit]
         associations = {} if ledger_id else self.repo.associations(page)
