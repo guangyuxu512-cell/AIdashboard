@@ -393,3 +393,48 @@ def test_execution_link_late_server_ack_and_replay(store, monkeypatch, client, s
             service.submit(LogRecord.model_validate(copy), token)
             assert resolved() is None
             assert len(service.read(ledger_id=ledger, source=client).items) == 1
+
+
+def test_collector_logs_are_attributed_only_by_verified_native_task(store, monkeypatch, tmp_path):
+    factory, token = store
+    monkeypatch.setattr(get_settings(), "reporting_execution_logs_enabled", True)
+    task, candidate, ledger = uuid4(), uuid4(), uuid4()
+    agent = LogAgent("operations-center", tmp_path, None, capacity=1)
+    payload = dict(window_id=uuid4().hex, task_id=task, object_type="candidate", object_id=str(candidate),
+                   event_id=uuid4(), occurred_at=datetime.now(UTC), step="capture",
+                   event_type="execution.ok", level="info", software_version="0.4.8")
+    assert agent.collector(**payload) and agent.collector(**payload)
+    assert not agent.collector(**{**payload, "level":"error"})
+    sent = []
+    assert agent.buffer.deliver_one(lambda e: (sent.append(e) or 201, str(e.event_id)), 1)
+    assert len(sent) == 1
+    log = sent[0]
+    with factory() as db:
+        service = LogService(db)
+        with pytest.raises(ReportingForbidden):
+            service.device(log, uuid4())
+        with pytest.raises(ReportingForbidden):
+            service.submit(log, uuid4())
+        assert not service.submit(log, token).duplicate
+        assert service.submit(log, token).duplicate
+        assert not service.read(executors=True, manager=True).items
+        assert service.read(source="douyin-collector").items[0].event.ledger_task_id is None
+        for other in (dict(objectId=str(uuid4())), dict(taskId=str(uuid4())), dict(area="sourcing")):
+            data = event(area="collection", ledgerTaskId=str(uuid4()), eventType="ledger.observe",
+                         objectType="candidate", objectId=str(candidate), taskId=str(task))
+            service.submit(LogRecord.model_validate({**data, **other}), token)
+        assert service.read(source="douyin-collector").items[0].event.ledger_task_id is None
+        anchor = event(area="collection", ledgerTaskId=str(ledger), eventType="ledger.observe",
+                       objectType="candidate", objectId=str(candidate), taskId=str(task))
+        service.submit(LogRecord.model_validate(anchor), token)
+        assert service.read(source="douyin-collector", ledger_id=ledger).items[0].event.event_id == log.event_id
+        assert service.read(source="douyin-collector").items[0].event.ledger_task_id == ledger
+        assert len(service.read(ledger_id=ledger, executors=True, collector=True).items) == 2
+        assert db.get(ReportingLog, ("douyin-collector", str(log.event_id))).ledger_task_id is None
+        assert db.scalar(select(func.count()).select_from(ReportingEvent)) == 0
+        with pytest.raises(ReportingForbidden):
+            service.submit(log.model_copy(update={"ledger_task_id":ledger}), token)
+    for invalid in (dict(deviceId=str(uuid4())), dict(step="session"),
+                    dict(objectType="product"), dict(windowId=None), dict(message="not allowed")):
+        with pytest.raises(ValueError):
+            LogRecord.model_validate({**log.wire(), **invalid})

@@ -11,6 +11,7 @@ export const sources = {
   'listing-tool': '聚水潭上架',
   workstation: '工作站',
   'siyu-manager': '思余管家',
+  'douyin-collector': '抖音采集插件',
 }
 export const categories = {
   interface: '接口',
@@ -43,6 +44,8 @@ export const steps: Record<string, string> = {
   detail: '商品详情',
   shipping: '运费',
   session: '登录状态',
+  capture: '商品采集',
+  update: '插件更新',
   receipt: '回执',
   cleanup: '到期清理',
   image: '转存图片',
@@ -138,6 +141,7 @@ const source = z.enum([
   'listing-tool',
   'workstation',
   'siyu-manager',
+  'douyin-collector',
 ])
 const category = z.enum(['runtime', 'operation', 'interface', 'security'])
 const level = z.enum(['info', 'warning', 'error'])
@@ -211,7 +215,7 @@ export interface LogFilters {
 }
 export async function readLogs(params: LogFilters, signal?: AbortSignal) {
   const { data } = await httpClient.get<unknown>('/api/v1/reporting/logs', {
-    params: { ...params, executors: true, manager: true },
+    params: { ...params, executors: true, manager: true, collector: true },
     signal,
   })
   return page.parse(data)

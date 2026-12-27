@@ -1,6 +1,7 @@
 import AppKit
 private final class Agent: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let history=Journal()
+    let collector=CollectorMonitor()
     var supervisors=[Supervisor]()
     var item: NSStatusItem!
     var panel: NSWindow?
@@ -31,7 +32,7 @@ private final class Agent: NSObject, NSApplicationDelegate, NSMenuDelegate {
             name:NSWorkspace.willPowerOffNotification,object:nil)
     }
     @objc func stop() { timer?.invalidate() }
-    func tick() { supervisors.forEach { $0.poll() } }
+    func tick() { supervisors.forEach { $0.poll() }; collector.poll() }
     func menuNeedsUpdate(_ menu:NSMenu) {
         menu.removeAllItems()
         menu.addItem(withTitle:"思余管家  \(managerVersion)",action:nil,keyEquivalent:"")
@@ -44,6 +45,9 @@ private final class Agent: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let detail=menu.addItem(withTitle:monitor.tool.version ?? "未安装",action:nil,keyEquivalent:"")
             detail.indentationLevel=1
         }
+        if let label = collector.summary {
+            menu.addItem(withTitle:"抖音采集插件    " + label,action:nil,keyEquivalent:"")
+        }
         menu.addItem(.separator())
         menu.addItem(withTitle:"查看运行记录…",action:#selector(logs),keyEquivalent:"l").target=self
         menu.addItem(withTitle:"退出管家",action:#selector(quit),keyEquivalent:"q").target=self
@@ -53,7 +57,9 @@ private final class Agent: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication) -> Bool { false }
     func applicationShouldHandleReopen(_ sender:NSApplication,hasVisibleWindows:Bool) -> Bool { logs();return true }
     func refresh() {
-        text?.string=history.data.records.reversed().map(\.description).joined(separator:"\n\n")
+        let events = collector.recent()
+        let rows = history.data.records.reversed().map(\.description)
+        text?.string=(events + rows).joined(separator:"\n\n")
         text?.scrollToBeginningOfDocument(nil)
     }
     @objc func logs() {
