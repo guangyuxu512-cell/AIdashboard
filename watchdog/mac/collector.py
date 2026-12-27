@@ -1,6 +1,7 @@
 """Mac Bit collector supervisor. Only locally enrolled profiles; no access to shop sessions."""
 import json
 import os
+import plistlib
 import re
 import secrets
 import sys
@@ -82,7 +83,13 @@ def status(root, targets):
     require(key.resolve(strict=True) == key and key.stat().st_uid == os.getuid() and not key.stat().st_mode & 0o077)
     secret = key.read_text().strip()
     require(re.fullmatch(r'ops_[0-9a-f]{32}_[a-zA-Z0-9_-]{43}', secret))
-    items = request(ORIGIN + '/collection/windows', headers={'Authorization': 'Bearer ' + secret})['items']
+    # Identify the native client at the gateway. The library default is rejected before auth.
+    here = Path(__file__).resolve().parent
+    bundle = here.parent if here.name == 'Resources' else here
+    version = plistlib.loads((bundle / 'Info.plist').read_bytes())['CFBundleShortVersionString']
+    headers = {'Authorization': 'Bearer ' + secret, 'Accept': 'application/json',
+               'User-Agent': f'SiyuManager/{version} (macOS; collector monitor)'}
+    items = request(ORIGIN + '/collection/windows', headers=headers)['items']
     rows = {}
     for seq, item in targets.items():
         match, = [r for r in items if r.get('browserId') == item['window']]

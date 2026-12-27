@@ -12,4 +12,5 @@ cp Info.plist "$app/Contents/"
 cp release.py collector.py publisher.pem "$app/Contents/Resources/"
 codesign -s - --identifier cn.siyu.manager.mac --timestamp=none "$app"
 codesign --verify --deep --strict "$app"
-ditto -c -k --keepParent --norsrc "$app" "$out/SiyuManager-0.1.1-arm64.zip"
+version=$(plutil -extract CFBundleShortVersionString raw Info.plist)
+ditto -c -k --keepParent --norsrc "$app" "$out/SiyuManager-$version-arm64.zip"
