@@ -9,6 +9,25 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import collector as c
 
 
+class MonitorTests(unittest.TestCase):
+    def test_agent_and_scope_for_installed_and_source_client(self):
+        with tempfile.TemporaryDirectory() as f:
+            root = Path(f).resolve()
+            key = root / 'monitor'
+            key.write_text('ops_' + 'a'*32 + '_' + 'b'*43)
+            key.chmod(0o600)
+            row = {'browserId': 'a'*32, 'online': True}
+            targets = {'10': {'window': row['browserId']}}
+            result = {'items': [row, {'browserId': 'b'*32}]}
+            (root / 'Info.plist').write_bytes(c.plistlib.dumps({'CFBundleShortVersionString': '7.8.9'}))
+            for path in (root / 'collector.py', root / 'Resources/collector.py'):
+                with patch.object(c, '__file__', str(path)), patch.object(c, 'request', return_value=result) as send:
+                    self.assertEqual(c.status(root, targets), {'10': row})
+                    send.assert_called_once_with(c.ORIGIN + '/collection/windows', headers={
+                        'User-Agent': 'SiyuManager/7.8.9 (macOS; collector monitor)',
+                        'Authorization': 'Bearer ' + key.read_text(), 'Accept': 'application/json'})
+
+
 class CollectorTests(unittest.TestCase):
     def setUp(self):
         loc = tempfile.TemporaryDirectory()
