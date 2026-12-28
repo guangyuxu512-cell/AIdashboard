@@ -2,11 +2,15 @@ import json
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
+from app.core.database import get_database_session
+from app.core.logging.request import get_request_id
 from app.modules.access.contracts import ActorContext
 from app.modules.access.http_guard import require_same_origin
 from app.modules.api_tokens.api import require_human_administrator
+from app.modules.token_management.owners import Assignment, OwnerService, Removal, inventory
 from app.modules.token_management.service import TokenManagementService, allowed_path
 
 
@@ -19,6 +23,35 @@ def get_token_management_service(settings: Annotated[Settings, Depends(get_setti
         settings.token_manager_proxy_origin, settings.token_manager_credentials_file,
         listing_origin=settings.token_manager_listing_origin,
     )
+
+
+@router.get("/owners")
+def get_owners(response: Response, _actor: Annotated[ActorContext, Depends(require_human_administrator)],
+               db: Annotated[Session, Depends(get_database_session)]):
+    response.headers["Cache-Control"] = "no-store"
+    return {"items": inventory(db)}
+
+
+def owner_writer(
+    request: Request, response: Response,
+    actor: Annotated[ActorContext, Depends(require_human_administrator)],
+    settings: Annotated[Settings, Depends(get_settings)],
+    db: Annotated[Session, Depends(get_database_session)],
+    bridge: Annotated[TokenManagementService, Depends(get_token_management_service)],
+) -> OwnerService:
+    require_same_origin(request, settings)
+    response.headers["Cache-Control"] = "no-store"
+    return OwnerService(db, bridge, actor.user_id, get_request_id(request))
+
+
+@router.post("/owners")
+async def save_owner(command: Assignment, service: Annotated[OwnerService, Depends(owner_writer)]):
+    return await service.assign(command)
+
+
+@router.post("/owners/delete")
+async def delete_owner(command: Removal, service: Annotated[OwnerService, Depends(owner_writer)]):
+    return await service.remove(command)
 
 
 @router.api_route("/{service}/{path:path}", methods=["GET", "POST", "PATCH", "DELETE"])
