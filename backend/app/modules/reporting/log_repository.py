@@ -78,7 +78,7 @@ class LogRepository:
         return {key: next(iter(ids)) for key, ids in by_event.items() if len(ids) == 1}
 
     def search(self, *, source, category, level, start, end, ledger_id, request_id, cursor, limit, task_id=None,
-               executors=False, manager=False, collector=False):
+               executors=False, manager=False, collector=False, signals_only=False, page_only=False):
         where = [Log.occurred_at >= start, Log.occurred_at < end]
         for col, value in [(Log.source, source), (Log.category, category), (Log.level, level),
                            (Log.request_id, request_id)]:
@@ -102,13 +102,25 @@ class LogRepository:
                 where.append(tuple_(Log.source, Log.event_id).in_(matches))
             else:
                 where.append(Log.ledger_task_id == ledger_id)
-        counts = self._counts(where)
+        counts = [] if page_only else self._counts(where)
+        # Count all traffic, page just the evidence that needs review in the overview.
+        if signals_only:
+            where.append(or_(Log.level.in_(("warning", "error")), _field(Log, "eventType").in_((
+                "execution.failed", "execution.expired", "execution.pending", "execution.verify", "execution.retry"))))
         key = (Log.occurred_at, Log.source, Log.event_id)
         if cursor:
             where.append(tuple_(*key) < tuple_(*cursor))
         rows = self.session.scalars(select(Log).where(*where).order_by(
             *(c.desc() for c in key)).limit(limit + 1)).all()
         return rows, counts
+
+    def workstation_recoveries(self, attempts, start, end):
+        # Same device, shop, operation and attempt. A delivery ACK is not a recovery.
+        keys = [_field(Log, key) for key in ("deviceId", "shopId", "step", "attemptId", "taskId")]
+        query = select(*keys, func.max(Log.occurred_at)).where(
+            Log.source == "workstation", Log.occurred_at >= start, Log.occurred_at < end,
+            _field(Log, "eventType") == "execution.ok", keys[3].in_(attempts)).group_by(*keys)
+        return {tuple(row[:-1]): row[-1] for row in self.session.execute(query)}
 
     def expire(self, now: datetime, limit: int):
         keys = select(Log.source, Log.event_id).where(Log.expires_at <= now).order_by(

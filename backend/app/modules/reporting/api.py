@@ -33,6 +33,8 @@ from app.modules.reporting.schemas import (DailySummary, EventCreate, EventPage,
     GroupCollectionRead, GroupSnapshotPage, GroupSnapshotRead, Receipt, ReceivedSnapshotPart, SnapshotStatus, SnapshotWatermark,
     SourceAuditRead, SourceTokenRead, SummaryItem, WorkEventRead, WorkPage)
 from app.modules.reporting.service import ReportingService
+from app.modules.reporting.inspection import Inspection, InspectionQuery, inspect
+from app.modules.reporting.inspection_operations import OperationsInspection
 
 router = APIRouter(prefix="/api/v1/reporting")
 WRITE_PERMISSION = "POST /api/v1/reporting/events"
@@ -62,6 +64,21 @@ def get_logs(session: Annotated[Session, Depends(get_reporting_session)]) -> Log
     if not get_settings().reporting_logs_enabled:
         raise ReportingUnavailable()
     return LogService(session)
+
+
+def get_operations_inspection() -> OperationsInspection:
+    return OperationsInspection(get_settings())
+
+
+@router.get("/inspection", tags=["reporting"], summary="巡检只读（全局日志、账本、计划、设备和店铺）",
+            response_model=Inspection, response_model_exclude_none=True)
+def read_inspection(response: Response, query: Annotated[InspectionQuery, Query()],
+                    _principal: Annotated[HumanPrincipal, Depends(get_reporting_principal)],
+                    actor: Annotated[ActorContext, Depends(get_super_account)],
+                    session: Annotated[Session, Depends(get_database_session)],
+                    operations: Annotated[OperationsInspection, Depends(get_operations_inspection)]) -> Inspection:
+    response.headers["Cache-Control"] = "no-store"
+    return inspect(query, session, actor, operations)
 
 
 @router.post("/logs", tags=["reporting"], summary="上报系统日志", response_model=Receipt, status_code=201)

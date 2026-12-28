@@ -56,6 +56,8 @@ def test_system_snapshot_expires_and_idle_does_not_claim_business_success(store)
         ops(session, token, 'group-a', 1, 'working', active_counts=counts(selection='working'), lease=40)
         result = read_system_activity(session, now=NOW + timedelta(seconds=10))
         assert len(result.items) == 1
+        assert read_system_activity(session, now=NOW, since=NOW).items == result.items
+        assert not read_system_activity(session, now=NOW, since=NOW + timedelta(seconds=1)).items
         assert result.items[0].counts['selection'].working == 1
         assert result.items[0].working_until == NOW + timedelta(seconds=40)
         expired = read_system_activity(session, now=NOW + timedelta(seconds=41))
