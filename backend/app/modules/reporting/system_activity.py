@@ -62,18 +62,25 @@ def prune_old_snapshots(session: Session, task_id: str, now: datetime) -> None:
     ).execution_options(synchronize_session=False))
 
 
-def read_system_activity(session: Session, *, now: datetime | None = None) -> SystemActivityRead:
+def read_system_activity(session: Session, *, now: datetime | None = None,
+                         since: datetime | None = None) -> SystemActivityRead:
     now = now or datetime.now(UTC)
     event, current = ReportingEvent, ReportingWorkCurrent
     action = event.payload['action'].as_string()
-    rows = session.execute(select(event.payload, event.status, current.occurred_at, current.accepted_at,
+    query = select(event.payload, event.status, current.occurred_at, current.accepted_at,
                                   current.source, current.group_id, current.task_id).select_from(current).join(
-        event, and_(current.source == event.source, current.event_id == event.event_id)).where(or_(
+        event, and_(current.source == event.source, current.event_id == event.event_id,
+                    current.task_id == event.task_id)).where(or_(
             and_(current.source == 'operations-center', event.subject_type == 'system-activity',
                  action == 'system.activity', current.task_id.startswith('operations-activity:')),
             and_(current.source == 'product-library', event.subject_type == 'product',
                  current.group_id.is_not(None), event.status.in_(('working', 'waiting', 'paused'))),
-        )).execution_options(yield_per=500))
+        ))
+    if since is not None:
+        # Patrol reads recent activity via the event type/time index. The ledger
+        # independently reports every unresolved task, regardless of age.
+        query = query.where(event.event_type == 'work.status', event.occurred_at >= since)
+    rows = session.execute(query.execution_options(yield_per=500))
     items: list[SystemActivityItem] = []
     library: dict[str, SystemActivityItem] = {}
     for payload, status, occurred, accepted, source, group_id, task_id in rows:

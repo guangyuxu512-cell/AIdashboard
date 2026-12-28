@@ -50,8 +50,25 @@ def test_real_admin_token_source_scope_and_revocation(monkeypatch):
             "team_ids": None, "enabled": True, "recoverable": False,
         })
         assert token_response.status_code == 201
+        route = '/api/v1/reporting/inspection'
+        reader = client.post('/api/v1/api-tokens', json={
+            'name':'isolated inspection', 'permissions':['GET ' + route],
+            'team_ids':None, 'enabled':True, 'recoverable':False,
+        })
+        assert reader.status_code == 201
+        read_auth = {'Authorization':'Bearer ' + reader.json()['value']}
+        response = client.get(route, headers=read_auth)
+        assert response.status_code == 200
+        assert response.json()['devices'] == [] and response.json()['settled'] == []
+        assert response.json()['gaps']['operations'] == 'not_configured'
+        assert client.get('/api/v1/reporting/logs', headers=read_auth).status_code == 403
+        assert client.post('/api/v1/reporting/events', headers=read_auth, json={}).status_code == 403
+        uid = reader.json()['token']['token_id']
+        assert client.patch(f'/api/v1/api-tokens/{uid}/enabled', json={'enabled':False}).status_code == 200
+        assert client.get(route, headers=read_auth).status_code == 401
         token_id = token_response.json()["token"]["token_id"]
         auth = {"Authorization": "Bearer " + token_response.json()["value"]}
+        assert client.get(route, headers=auth).status_code == 403
         body = {"schemaVersion": "1.0", "eventId": str(uuid4()), "eventType": "item.result",
                 "source": source, "occurredAt": "2026-12-02T10:00:00+08:00",
                 "subject": {"type": "product", "id": "real-auth-test"}, "status": "completed"}
