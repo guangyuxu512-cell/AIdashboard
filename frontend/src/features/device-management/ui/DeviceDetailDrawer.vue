@@ -126,7 +126,7 @@ defineEmits<{
                 <small v-if="shop.status_observed_at">
                   · {{ formatRelativeTime(shop.status_observed_at) }}{{ shop.session_status === 'reauthorization_required' ? '上报' : '验证' }}
                 </small>
-                · 罗盘：{{ workerShopSessionStatusMeta(shop.compass_session_status ?? 'unknown', shop.compass_status_observed_at).label }}
+                · 罗盘：{{ workerShopSessionStatusMeta(shop.compass_session_status ?? 'unknown', shop.compass_status_observed_at, shop.compass_session_verified).label }}
                 <small v-if="shop.compass_status_observed_at">
                   · {{ formatRelativeTime(shop.compass_status_observed_at) }}验证
                 </small>

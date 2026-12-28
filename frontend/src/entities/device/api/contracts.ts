@@ -55,6 +55,7 @@ export interface DeviceLocalShopDto {
   platform: string
   session_status: 'valid' | 'invalid' | 'reauthorization_required' | 'unknown'
   status_observed_at: string | null
+  compass_session_verified?: boolean | null
   compass_session_status?: 'valid' | 'invalid' | 'reauthorization_required' | 'unknown'
   compass_status_observed_at?: string | null
 }

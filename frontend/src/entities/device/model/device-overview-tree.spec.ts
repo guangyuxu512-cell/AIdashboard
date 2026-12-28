@@ -24,7 +24,7 @@ describe('device overview hierarchy', () => {
     expect(withBinding).toHaveLength(2)
     expect(withBinding[1]!.children?.find((row) => row.name === '1688 账号')?.children?.[0]?.name).toBe('供应商')
     expect(withBinding[0]!.children?.find((row) => row.name === '抖店')?.children?.[0]?.name).toBe('水物语')
-    expect(withBinding[0]!.children?.[0]?.children?.map((row) => row.name)).toEqual(['看门狗', 'RPA'])
+    expect(withBinding[0]!.children?.[0]?.children?.map((row) => row.name)).toEqual(['思余管家', 'RPA'])
     expect(filterOverviewTree(withBinding, '水物语').map((row) => row.name)).toEqual(['自动化2号'])
   })
 
@@ -58,10 +58,18 @@ describe('device overview hierarchy', () => {
     const result = buildOverviewTree(devices, guards.map((guard) => ({ ...guard, items })), [], [])
     for (const row of result) {
       expect(row.children?.find((group) => group.name === '软件')?.children?.map((entry) => entry.name))
-        .toEqual(['看门狗', '上架软件'])
+        .toEqual(['思余管家', '上架软件'])
       expect(row.children?.find((group) => group.name === '聚水潭窗口')?.children?.[0]?.name).toBe('同名窗口')
     }
     expect(result[0]?.children?.at(-1)?.children?.[0]?.key).not.toBe(result[1]?.children?.at(-1)?.children?.[0]?.key)
     expect(filterOverviewTree(result, '同名窗口')).toHaveLength(2)
   })
+})
+
+it('hides disabled devices and linked installations without deleting the management view', () => {
+  const inactive = { ...devices[0]!, device_enabled:false }
+  const binding = { installation_id:agent.installationId, device_id:inactive.device_id, host_name:agent.deviceName }
+  expect(buildOverviewTree([inactive], guards, [agent], [binding])).toEqual([])
+  expect(buildOverviewTree([inactive], guards, [agent], [binding], {includeArchived:true})[0]?.device).toBe(inactive)
+  expect(buildOverviewTree(devices,guards,[],[])[0]?.children?.[0]?.children?.[0]?.name).toBe('思余管家')
 })

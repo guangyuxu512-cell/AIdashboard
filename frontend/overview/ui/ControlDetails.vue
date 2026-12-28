@@ -66,7 +66,7 @@ function toggle(key: string) {
     fixed-height
   >
     <template #actions>
-      <StatusTag :label="summary.online + ' 设备守护在线'" tone="success" />
+      <StatusTag :label="summary.online + ' 设备管家在线'" tone="success" />
       <StatusTag :label="'软件进程 ' + summary.software" tone="info" />
       <StatusTag :label="'平台会话 ' + summary.accounts" tone="info" />
       <StatusTag
@@ -164,7 +164,7 @@ function toggle(key: string) {
           <ControlHealthList
             v-if="row.deviceId"
             :items="row.software"
-            title="守护与自动化软件"
+            title="管家与自动化软件"
             count-label="项进程"
             empty="暂无匹配软件"
           />

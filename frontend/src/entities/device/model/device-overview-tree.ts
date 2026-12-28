@@ -23,8 +23,14 @@ export interface OverviewRow {
 export function buildOverviewTree(
   devices: DeviceShopOverviewDto[], guards: WatchdogOverviewDto[], agents: SourcingAgentPresenceDto[],
   bindings: SourcingInstallationBindingDto[],
-  uncertainty: { guard?: boolean; sourcing?: boolean } = {},
+  uncertainty: { guard?: boolean; sourcing?: boolean; includeArchived?: boolean } = {},
 ): OverviewRow[] {
+  if (!uncertainty.includeArchived) {
+    const archived = new Set([...devices, ...guards].filter(d => d.device_enabled === false).map(d => d.device_id))
+    const hidden = new Set(bindings.filter(b => archived.has(b.device_id)).map(b => b.installation_id))
+    devices = devices.filter(d => !archived.has(d.device_id))
+    agents = agents.filter(a => !hidden.has(a.installationId))
+  }
   const guardsByDevice = new Map(guards.map((guard) => [guard.device_id, guard]))
   const bindingByInstallation = new Map(bindings.map((item) => [item.installation_id, item]))
   const installations = new Map<string, SourcingAgentPresenceDto[]>()
@@ -60,7 +66,7 @@ export function buildOverviewTree(
     const id = device.device_id
     const guard = guardsByDevice.get(id)
     const software: OverviewRow[] = [
-      { key: `guard:${id}`, kind: 'guard', name: '看门狗', guard, device, guardUncertain: uncertainty.guard },
+      { key: `guard:${id}`, kind: 'guard', name: '思余管家', guard, device, guardUncertain: uncertainty.guard },
       ...(guard?.items ?? []).filter((item) => item.kind !== 'listing_window').map((item): OverviewRow => ({
         key: `software:${id}:${item.id}`, kind: 'software', name: item.name, guard, item, device, guardUncertain: uncertainty.guard,
       })),

@@ -92,7 +92,7 @@ it('keeps per-client choices independent, including on older guards, and checks 
   const view = open()
   try {
     await flushPromises()
-    expect(view.text()).toContain('需先更新看门狗')
+    expect(view.text()).toContain('需先更新思余管家')
     expect(view.findAllComponents(NSelect)).toHaveLength(3)
     view.findAllComponents(NSelect)[2]!.vm.$emit('update:value', 'managed')
     await flushPromises()
