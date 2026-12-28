@@ -123,7 +123,15 @@ class DeviceService:
                 for item in record.capabilities if item.get("skill_id") in names]
 
     def list_shop_overview(self, actor: ActorContext) -> list[DeviceShopOverviewRead]:
-        devices = self.repository.list_all_for_actor(actor=actor)
+        return self._shop_overview(actor, self.repository.list_all_for_actor(actor=actor))
+
+    def inspection_snapshots(self, actor: ActorContext):
+        from app.modules.workers.watchdog_service import watchdog_overview
+        devices = [row for row in self.repository.list_all_for_actor(actor=actor) if row.enabled]
+        return (watchdog_overview(self.session, devices), self.workstation_runtime_reads(devices),
+                self._shop_overview(actor, devices))
+
+    def _shop_overview(self, actor: ActorContext, devices: list[Device]) -> list[DeviceShopOverviewRead]:
         runtimes = WorkerService(self.session, repository=self.worker_repository).get_runtime_reads(
             [device.device_id for device in devices],
         )

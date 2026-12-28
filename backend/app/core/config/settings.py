@@ -69,6 +69,8 @@ class Settings(BaseSettings):
     worker_capability_package_dir: Path | None = None
     # Destination is configured centrally; devices never accept a task-supplied URL.
     operations_selection_origin: str | None = None
+    # Dedicated global inspection.read grant. Never fall back to a dispatch or admin token.
+    operations_inspection_token: SecretStr | None = None
     worker_reconcile_interval_seconds: int = Field(default=10, ge=1, le=60)
     task_event_retention_days: int = Field(default=90, ge=1, le=3650)
     task_event_retention_sweep_interval_seconds: int = Field(

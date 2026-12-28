@@ -246,6 +246,8 @@ def test_overview_vhost_allows_only_the_log_reader():
     assert re.fullmatch(pattern, LOG_PATH)
     assert "limit_except GET { deny all;" in location
     assert re.fullmatch(pattern, "/api/v1/reporting/overview")
+    assert re.fullmatch(pattern, "/api/v1/reporting/inspection")
+    assert not re.fullmatch(pattern, "/api/v1/reporting/inspection/ledger")
     for suffix in ("/summary", "/other", "s", "/"):
         assert not re.fullmatch(pattern, LOG_PATH + suffix)
 

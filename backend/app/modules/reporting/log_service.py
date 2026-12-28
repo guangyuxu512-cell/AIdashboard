@@ -100,14 +100,16 @@ class LogService:
         return self._summary(self.repo.exceptions(source, now - timedelta(days=1), now))
 
     def read(self, *, source=None, category=None, level=None, start=None, end=None,
-             ledger_id=None, request_id=None, cursor=None, limit=30, task_id=None, executors=False, manager=False, collector=False):
+             ledger_id=None, request_id=None, cursor=None, limit=30, task_id=None, executors=False, manager=False,
+             collector=False, signals_only=False, page_only=False):
         end = _utc(end or datetime.now(UTC))
         start = _utc(start) if start else end - timedelta(days=1)
-        if start >= end or end - start > timedelta(days=92):
+        if start >= end or (not page_only and end - start > timedelta(days=92)):
             raise ReportingCursorInvalid()
         rows, counts = self.repo.search(source=source, category=category, level=level, start=start, end=end,
             ledger_id=ledger_id, request_id=request_id, task_id=task_id, executors=executors, manager=manager, collector=collector,
-            cursor=decode_cursor(cursor) if cursor else None, limit=limit)
+            cursor=decode_cursor(cursor) if cursor else None, limit=limit, signals_only=signals_only,
+            page_only=page_only)
         page = rows[:limit]
         associations = {} if ledger_id else self.repo.associations(page)
         items = []
@@ -121,7 +123,7 @@ class LogService:
             items=items,
             summary=self._summary(counts),
             next_cursor=encode_cursor(rows[limit - 1]) if len(rows) > limit else None, start=start, end=end,
-            storage_bytes=self.repo.size())
+            storage_bytes=None if page_only else self.repo.size())
 
     def cleanup(self, now=None):
         count = self.repo.expire(now or datetime.now(UTC), 500)
