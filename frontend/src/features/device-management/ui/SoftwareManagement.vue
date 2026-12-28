@@ -112,7 +112,7 @@ async function save() {
             <strong>{{ name }}</strong>
             <NText depth="3">运行版本 {{ actual?.clients?.[id]?.version || (actual?.clients?.[id]?.running === false ? '未运行' : '—') }} · 发布版本 {{ snapshot.latest[id] || '—' }}</NText>
             <NText>{{ id === 'douyin-collector' && !snapshot.policy.clients[id] ? '沿用本机' :
-              actual && !actual.clients?.[id] ? '需先更新看门狗' : softwareState(actual?.clients?.[id]?.state, id) }}</NText>
+              actual && !actual.clients?.[id] ? '需先更新思余管家' : softwareState(actual?.clients?.[id]?.state, id) }}</NText>
             <NSelect :aria-label="name + '管理方式'" :value="selection(form, id).mode" :options="modes"
               :disabled="saving" @update:value="mode => setClient(id, { mode })" />
             <template v-if="selection(form, id).mode === 'managed'">
@@ -125,7 +125,7 @@ async function save() {
           </section>
         </template>
         <section>
-          <strong>看门狗</strong>
+          <strong>思余管家</strong>
           <NText depth="3">运行版本 {{ actual?.guard || '—' }} · 发布版本 {{ snapshot.latest['siyu-watchdog'] || '—' }}</NText>
           <NText>{{ softwareState(actual?.guard_state) }}</NText>
           <label>自动更新 <NSwitch v-model:value="form.guard_update" :disabled="saving" /></label>

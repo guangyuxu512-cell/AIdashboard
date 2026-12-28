@@ -25,6 +25,7 @@ const software = ref<{ id: string; name: string } | null>(null)
 const auth = useAuthStore()
 const message = useMessage()
 const management = useDeviceManagement()
+const includeArchived = ref(false)
 const keyword = ref(''), page = ref(1), pageSize = ref(20)
 const shopQuery = useQuery({
   queryKey: computed(() => ['devices', 'shop-overview', auth.currentUser?.userId, auth.activeTeamId]),
@@ -47,11 +48,11 @@ const rows = computed(() => buildOverviewTree(
   shopQuery.data.value ?? [], guardQuery.data.value ?? [],
   auth.isSuperAccount && bindingsQuery.data.value !== undefined ? (sourcingQuery.data.value ?? []) : [],
   auth.isSuperAccount ? (bindingsQuery.data.value ?? []) : [],
-  { guard: !!guardQuery.error.value, sourcing: !!sourcingQuery.error.value },
+  { guard: !!guardQuery.error.value, sourcing: !!sourcingQuery.error.value, includeArchived: includeArchived.value },
 ))
 const filtered = computed(() => filterOverviewTree(rows.value, keyword.value))
 const visible = computed(() => filtered.value.slice((page.value - 1) * pageSize.value, page.value * pageSize.value))
-watch([keyword, pageSize, () => auth.activeTeamId], () => { page.value = 1 })
+watch([keyword, pageSize, includeArchived, () => auth.activeTeamId], () => { page.value = 1 })
 watch(filtered, (items) => { page.value = Math.min(page.value, Math.max(1, Math.ceil(items.length / pageSize.value))) })
 const expanded = ref<DataTableRowKey[]>([])
 const knownKeys = new Set<string>()
@@ -88,16 +89,18 @@ const formatTime = (value?: string | number | null) => {
 }
 const columns: DataTableColumns<OverviewRow> = [
   { title:'设备 / 软件 / 账号', key:'name', tree: true, minWidth:250, render:(row) => row.name },
-  { title:'类型', key:'kind', width:135, render:(row) => ({ device:'设备', group:'', guard:'看门狗', software:'软件', shop:'抖店', sourcing:'1688 账号', listing_window:'聚水潭窗口', unlinked:'1688 程序' })[row.kind] },
+  { title:'类型', key:'kind', width:135, render:(row) => ({ device:'设备', group:'', guard:'思余管家', software:'软件', shop:'抖店', sourcing:'1688 账号', listing_window:'聚水潭窗口', unlinked:'1688 程序' })[row.kind] },
   { title:'状态', key:'status', width:140, render:(row) => {
+    if (row.kind === 'device' && row.device?.device_enabled === false)
+      return h(StatusTag, { label:'已停用', tone:'neutral' })
     const statuses = overviewStatuses(row)
     return statuses.length ? h(NSpace, { size:'small', wrap:true }, { default:() => statuses.map((status) => h(StatusTag, status)) }) : '—'
   } },
   { title:'抖店 / 1688 会话', key:'session', width:150, render:(row) => row.shop
     ? h(StatusTag, workerShopSessionStatusMeta(row.shop.session_status, row.shop.status_observed_at))
     : sourcingSession(row) ? h(StatusTag, sourcingSession(row)!) : '—' },
-  { title:'罗盘', key:'compass', width:110, render:(row) => row.shop
-    ? h(StatusTag, workerShopSessionStatusMeta(row.shop.compass_session_status ?? 'unknown', row.shop.compass_status_observed_at)) : '—' },
+  { title:'罗盘', key:'compass', width:150, render:(row) => row.shop
+    ? h(StatusTag, workerShopSessionStatusMeta(row.shop.compass_session_status ?? 'unknown', row.shop.compass_status_observed_at, row.shop.compass_session_verified)) : '—' },
   { title:'验证 / 上报时间', key:'time', minWidth:190, render:(row) => row.shop
     ? `${formatTime(row.shop.status_observed_at)} / ${formatTime(row.shop.compass_status_observed_at)}`
     : row.account ? formatTime(row.account.sessionCheckedAt) : row.agent ? formatTime(row.agent.lastSeenAt) : formatTime(row.guard?.last_seen_at) },
@@ -125,6 +128,7 @@ async function refresh() {
     <FilterBar>
       <AppInput v-model="keyword" width="md" clearable placeholder="搜索设备、软件或账号" />
       <template #actions>
+        <AppButton @click="includeArchived = !includeArchived">{{ includeArchived ? '隐藏已停用' : '显示已停用' }}</AppButton>
         <AppButton :loading="shopQuery.isFetching.value || guardQuery.isFetching.value" @click="refresh">刷新</AppButton>
         <AppButton v-if="auth.isSuperAccount" tone="primary" @click="management.openCreate">+ 添加设备</AppButton>
       </template>

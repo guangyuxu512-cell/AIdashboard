@@ -56,7 +56,7 @@ export function useControlHealth(now: Readonly<Ref<number>>) {
   const tree = computed(() => {
     const devices = new Map<string, DeviceShopOverviewDto>()
     for (const device of shops.data.value ?? [])
-      if (device.device_enabled) devices.set(device.device_id, device)
+      devices.set(device.device_id, device)
     for (const guard of guards.value)
       if (!devices.has(guard.device_id))
         devices.set(guard.device_id, {
@@ -70,7 +70,7 @@ export function useControlHealth(now: Readonly<Ref<number>>) {
         })
     return buildOverviewTree(
       [...devices.values()],
-      guards.value,
+      guard.data.value ?? [],
       canReadSourcing.value && bindings.data.value
         ? (sourcing.data.value?.items ?? [])
         : [],

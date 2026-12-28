@@ -48,6 +48,7 @@ function present(row: OverviewRow, now: number): HealthLine {
     const compass = workerShopSessionStatusMeta(
       row.shop.compass_session_status ?? 'unknown',
       row.shop.compass_status_observed_at,
+      row.shop.compass_session_verified,
     )
     return {
       key: row.key,

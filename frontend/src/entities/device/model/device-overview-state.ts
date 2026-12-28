@@ -22,9 +22,9 @@ export function overviewStatus(row: OverviewRow, now = Date.now()) {
   const guardUnknown = !row.guard || row.guardUncertain || (row.guard.connection_status === 'online' &&
     (!Number.isFinite(seen) || now - seen > 90_000 || now - seen < -300_000))
   if (row.kind === 'device' || row.kind === 'guard') {
-    if (guardUnknown) return { label:'守护待确认', tone:'neutral' as const }
+    if (guardUnknown) return { label:'管家待确认', tone:'neutral' as const }
     const state = row.guard?.connection_status
-    return { label: state === 'online' ? '守护在线' : state === 'offline' ? '守护未连接' : '守护未接入', tone: state === 'online' ? 'success' as const : 'neutral' as const }
+    return { label: state === 'online' ? '管家在线' : '管家未上报', tone: state === 'online' ? 'success' as const : 'neutral' as const }
   }
   if (row.kind === 'software') return !guardUnknown && row.guard?.connection_status === 'online' && row.item ? states[row.item.state] : { label:'未确认', tone:'neutral' as const }
   if (row.kind === 'listing_window') {
