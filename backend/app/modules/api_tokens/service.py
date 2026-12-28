@@ -105,9 +105,10 @@ class ApiTokenService:
         return self.repository.list()
 
     def list_events(self, token_id: UUID) -> list[ApiTokenEvent]:
-        if self.repository.get(token_id) is None:
+        events = self.repository.list_events(token_id)
+        if not events and self.repository.get(token_id) is None:
             raise ApiTokenNotFoundError()
-        return self.repository.list_events(token_id)
+        return events
 
     def update(self, token_id: UUID, *, actor, request_id: str, name: str, permissions: list[str], team_ids: list[UUID] | None, enabled: bool, expires_at: datetime | None, catalog: list[dict]) -> ApiToken:
         record = self.repository.get(token_id)
