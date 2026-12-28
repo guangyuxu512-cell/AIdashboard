@@ -5,9 +5,17 @@ import {
   DEVICE_CAPABILITY_META,
   DEVICE_ENABLED_STATUS_META,
   DEVICE_STATUS_META,
+  workerShopSessionStatusMeta,
 } from './status-meta'
 
 describe('device metadata', () => {
+  it('separates stored Compass credentials, stale checks and explicit invalidation', () => {
+    expect(workerShopSessionStatusMeta('unknown', null, true).label).toBe('已保存·待复验')
+    expect(workerShopSessionStatusMeta('unknown', '2026-12-28T00:00:00Z', true).label).toBe('待复验')
+    expect(workerShopSessionStatusMeta('invalid', null, true).label).toBe('失效')
+    expect(workerShopSessionStatusMeta('valid', null, true).label).toBe('有效')
+  })
+
   it('keeps device status labels and tones in the entity layer', () => {
     expect(DEVICE_STATUS_META.online).toEqual({
       label: '在线',

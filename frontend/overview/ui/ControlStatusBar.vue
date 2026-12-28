@@ -80,7 +80,7 @@ const labels = {
         data-tone="cyan"
         size="small"
         round
-        title="守护状态接口暂无恢复次数"
+        title="管家状态接口暂无恢复次数"
         >自动恢复&nbsp; —</NTag
       >
     </div>

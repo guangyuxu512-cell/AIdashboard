@@ -29,11 +29,11 @@ const SHOP_SESSION_STATUS_META = {
 } satisfies Record<DeviceLocalShopDto['session_status'], DeviceStatusMeta>
 
 export function workerShopSessionStatusMeta(
-  status: DeviceLocalShopDto['session_status'], checkedAt?: string | null,
+  status: DeviceLocalShopDto['session_status'], checkedAt?: string | null, saved?: boolean | null,
 ): DeviceStatusMeta {
-  return status === 'unknown' && checkedAt
-    ? { label: '待复验', tone: 'warning' }
-    : SHOP_SESSION_STATUS_META[status]
+  if (status === 'unknown' && checkedAt) return { label: '待复验', tone: 'warning' }
+  if (status === 'unknown' && saved) return { label: '已保存·待复验', tone: 'info' }
+  return SHOP_SESSION_STATUS_META[status]
 }
 
 export const DEVICE_ENABLED_STATUS_META = {

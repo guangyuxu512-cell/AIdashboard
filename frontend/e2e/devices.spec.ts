@@ -7,7 +7,7 @@ test('shows a searchable device tree and keeps management actions available', as
   await expect(page.getByRole('columnheader', { name:'设备 / 软件 / 账号' })).toBeVisible()
   const device = page.getByRole('row').filter({ hasText:'杭州-运营机-01' })
   await expect(device).toBeVisible()
-  await expect(page.getByText('守护未接入').first()).toBeVisible()
+  await expect(page.getByText('管家未上报').first()).toBeVisible()
   await device.getByRole('button', { name:'管理' }).click()
   const drawer = page.getByRole('dialog').filter({ hasText:'杭州-运营机-01' })
   await expect(drawer.getByText('执行能力')).toBeVisible()

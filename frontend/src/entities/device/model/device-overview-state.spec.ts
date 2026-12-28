@@ -14,10 +14,10 @@ describe('device overview status', () => {
   })
   it('does not call an unloaded or failed guard unconfigured', () => {
     const row = { kind:'device', name:'pc', key:'pc' } as OverviewRow
-    expect(overviewStatus(row)?.label).toBe('守护待确认')
+    expect(overviewStatus(row)?.label).toBe('管家待确认')
     row.guard = { connection_status:'not_configured' } as OverviewRow['guard']
-    expect(overviewStatus(row)?.label).toBe('守护未接入')
-    expect(overviewStatus({ ...row, guardUncertain:true })?.label).toBe('守护待确认')
+    expect(overviewStatus(row)?.label).toBe('管家未上报')
+    expect(overviewStatus({ ...row, guardUncertain:true })?.label).toBe('管家待确认')
   })
   it('does not present stale sourcing activity as current after a reporting failure', () => {
     const row = { kind:'sourcing', name:'account', key:'account', agent:{ online:true, lastSeenAt:100 },
