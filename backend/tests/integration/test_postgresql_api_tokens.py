@@ -28,7 +28,7 @@ def token_environment(postgresql_engine):
     with postgresql_engine.connect() as connection:
         assert connection.scalar(text("select current_database()")) in {
             "control_center_feat_ai_token_management", "control_center_feat_windows_execution_slim",
-            "control_center_feat_retire_selection",
+            "control_center_feat_retire_selection", "control_center_feat_ai_grants",
         }
     user_id, team_a, team_b, device_a, device_b, task_a, task_b = [uuid4() for _ in range(7)]
     password = "integration-only-test-password"
@@ -85,6 +85,113 @@ def token_environment(postgresql_engine):
         session.execute(delete(Team).where(Team.team_id.in_([team_a, team_b])))
         session.execute(delete(User).where(User.user_id == user_id))
         session.commit()
+
+
+def test_ai_grants_delete_only_confirmed_members_and_retry(token_environment, tmp_path):
+    import json
+    import httpx
+    from app.modules.token_management.api import get_token_management_service
+    from app.modules.token_management.service import TokenManagementService
+
+    client, engine, (user_id, team_a, _, task_a, _) = token_environment
+    services = ("product", "operations", "listing", "collector")
+    path = "/api/v1/token-management/owners"
+    origin = {"Origin": "http://testserver"}
+    creds = tmp_path / "synthetic.json"
+    creds.write_text(json.dumps({key: key + "-fixture" for key in services}))
+    unavailable, writes = {"collector"}, []
+
+    def upstream(request):
+        assert request.url.path.endswith("/delete-grants")
+        data = json.loads(request.content)
+        service = next(key for key in services if key in request.url.path)
+        if data["checkOnly"]:
+            return httpx.Response(200, json={"checked": data["refs"], "absent": []})
+        writes.append(service)
+        if service in unavailable:
+            raise httpx.ReadTimeout("lost receipt")
+        return httpx.Response(200, json={"deleted": data["refs"]})
+
+    bridge = TokenManagementService("http://127.0.0.1:18080", creds,
+                                    listing_origin="http://127.0.0.1:18328", transport=httpx.MockTransport(upstream))
+    client.app.dependency_overrides[get_token_management_service] = lambda: bridge
+    ids = [client.post("/api/v1/api-tokens", json={
+        "name": "same name", "permissions": ["GET /api/v1/tasks"], "team_ids": [str(team_a)]
+    }).json()["token"]["token_id"] for _ in range(2)]
+    refs = ["centre:" + ids[0]] + [s + ":" + uuid4().hex + (":0" if s == "collector" else "") for s in services]
+    body = {"name": "AI-" + uuid4().hex, "refs": refs}
+    assert client.post(path, json=body).status_code == 403
+    assert client.post(path, json={**body, "refs": ["unknown"]}, headers=origin).status_code == 422
+    assert client.post("/api/v1/token-management/product/api/v1/tokens/delete-grants",
+                       json={"refs": [refs[1]]}, headers=origin).status_code == 404
+    saved = client.post(path, json=body, headers=origin).json()
+    assert saved["ok"]
+    assert client.post(path, json={**body, "name": "other"}, headers=origin).status_code == 409
+    assert client.post(path + "/delete", json={"ref": refs[0]}, headers=origin).status_code == 409
+    delete_body = {"ownerId": saved["id"], "revision": saved["revision"]}
+    assert client.post(path + "/delete", json={**delete_body, "refs": refs}, headers=origin).status_code == 422
+    reply = client.post(path + "/delete", json=delete_body, headers=origin)
+    assert reply.status_code == 200, reply.text
+    partial = reply.json()
+    assert not partial["ok"] and len(partial["deleted"]) == 4
+    assert partial["failed"] == {"collector": "unconfirmed"}
+    assert client.post(path + "/delete", json=delete_body, headers=origin).status_code == 409
+    left = next(x for x in client.get(path).json()["items"] if x["id"] == saved["id"])
+    assert left["refs"] == [refs[-1]]
+    unavailable.clear()
+    result = client.post(path + "/delete", json={**delete_body, "revision": left["revision"]}, headers=origin).json()
+    assert result["ok"] and result["deleted"] == left["refs"]
+    assert sorted(writes) == sorted([*services, "collector"])
+    assert all(x["id"] != saved["id"] for x in client.get(path).json()["items"])
+    assert client.get(f"/api/v1/api-tokens/{ids[0]}/events").json()[0]["action"] == "create"
+    with Session(engine) as db:
+        assert db.get(ApiToken, UUID(ids[0])) is None and db.get(ApiToken, UUID(ids[1])) is not None
+        assert db.get(Task, task_a) is not None
+        assert db.scalar(select(func.count()).select_from(AuditLog).where(
+            AuditLog.actor_user_id == user_id, AuditLog.action == "api_token.delete")) == 1
+
+
+def test_ai_assignment_concurrency_and_stale_confirmation(token_environment):
+    from concurrent.futures import ThreadPoolExecutor
+    from app.modules.token_management.api import get_token_management_service
+
+    client, _, _ = token_environment
+    path = "/api/v1/token-management/owners"
+    headers = {"Origin": "http://testserver"}
+    key = client.post("/api/v1/api-tokens", json={
+        "name": "independent", "permissions": ["GET /api/v1/tasks"],
+    }).json()["token"]["token_id"]
+    ref = "centre:" + key
+
+    def bind(name):
+        return client.post(path, json={"name": name, "refs": [ref]}, headers=headers)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        replies = list(pool.map(bind, [uuid4().hex, uuid4().hex]))
+    assert sorted(r.status_code for r in replies) == [200, 409]
+    saved = next(r.json() for r in replies if r.status_code == 200)
+    previous = {"ownerId": saved["id"], "revision": saved["revision"]}
+
+    class Remote:
+        children = False
+        async def delete_grants(self, service, refs, *, check_only):
+            assert check_only
+            return {"checked": refs, "absent": [], "conflict": "children" if self.children else None}
+
+    bridge = Remote()
+    client.app.dependency_overrides[get_token_management_service] = lambda: bridge
+    update = {**previous, "name": uuid4().hex, "refs": [ref, "operations:" + uuid4().hex]}
+    newer = client.post(path, json=update, headers=headers).json()
+    assert newer["ok"]
+    assert client.post(path + "/delete", json=previous, headers=headers).status_code == 409
+    bridge.children = True
+    current = {**previous, "revision": newer["revision"]}
+    denied = client.post(path + "/delete", json=current, headers=headers).json()
+    assert denied == {"ok": False, "deleted": [], "failed": {"operations": "children"}}
+    assert client.post(path, json={**update, **current, "refs": []}, headers=headers).json()["ok"]
+    assert key in [r["token_id"] for r in client.get("/api/v1/api-tokens").json()]
+    assert client.post(path + "/delete", json={"ref": ref}, headers=headers).json()["deleted"] == [ref]
+    assert not any(ref in o["refs"] for o in client.get(path).json()["items"])
 
 
 def test_scoped_token_is_enforced_and_revocation_is_immediate(token_environment):

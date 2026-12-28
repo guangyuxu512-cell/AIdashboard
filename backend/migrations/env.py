@@ -14,6 +14,7 @@ from app.modules.access.models import (
     TeamShopAccess,
 )
 from app.modules.api_tokens.models import ApiToken, ApiTokenEvent
+from app.modules.token_management.models import AiGrant, AiOwner
 from app.modules.audit.models import AuditLog
 from app.modules.assets.models import Asset
 from app.modules.automation_apps.models import (
@@ -47,6 +48,8 @@ from app.modules.workstations.models import WorkstationReadiness
 _MODELS = (
     ApiToken,
     ApiTokenEvent,
+    AiGrant,
+    AiOwner,
     AutomationApplicationConfig,
     AutomationParameterPreset,
     Asset,

@@ -28,7 +28,7 @@ class ApiTokenEvent(Base):
     __tablename__ = "api_token_events"
 
     event_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=generate_id)
-    token_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), ForeignKey("api_tokens.token_id", ondelete="RESTRICT"), nullable=False, index=True)
+    token_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False, index=True)
     actor_user_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), ForeignKey("users.user_id", ondelete="RESTRICT"), nullable=False)
     request_id: Mapped[str] = mapped_column(String(128), nullable=False)
     action: Mapped[str] = mapped_column(String(16), nullable=False)

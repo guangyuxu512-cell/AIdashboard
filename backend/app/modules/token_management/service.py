@@ -8,6 +8,12 @@ from fastapi.responses import Response
 
 
 _ID = r"[0-9a-f]{32}"
+_GRANT_ENDPOINTS = {
+    "product": "api/v1/tokens/delete-grants",
+    "operations": "api/v1/tokens/delete-grants",
+    "listing": "listing/admin/ai-tokens/delete-grants",
+    "collector": "collector-api/v1/admin/browsers/delete-grants",
+}
 _SCOPED_RULES = (
     ("GET", r"api/v1/tokens"),
     ("GET", r"api/v1/tokens/permissions"),
@@ -89,6 +95,23 @@ class TokenManagementService:
     async def forward(self, service: str, method: str, path: str, body: bytes) -> Response:
         if not allowed_path(service, method, path):
             raise HTTPException(404, "接口不存在")
+        return await self._send(service, method, path, body)
+
+    async def delete_grants(self, service: str, refs: list[str], *, check_only: bool) -> dict:
+        # Deliberately not exposed through the generic proxy.
+        body = json.dumps({"refs": refs, "checkOnly": check_only}).encode()
+        reply = await self._send(service, "POST", _GRANT_ENDPOINTS[service], body)
+        if reply.status_code != 200:
+            raise HTTPException(reply.status_code, "授权未确认")
+        try:
+            result = json.loads(reply.body)
+        except ValueError:
+            result = None
+        if not isinstance(result, dict):
+            raise HTTPException(502, "授权未确认")
+        return result
+
+    async def _send(self, service: str, method: str, path: str, body: bytes) -> Response:
         origin = self._listing_origin if service == "listing" else self._origin
         if not origin:
             raise HTTPException(503, "该服务暂不可用，请检查服务连接")
