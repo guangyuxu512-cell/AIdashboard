@@ -30,7 +30,8 @@ def upgrade():
 def downgrade():
     db = op.get_bind()
     if db.scalar(sa.text("SELECT current_database()")) not in {
-        "control_center_feat_ai_grants", "control_center_feat_ai_grants_restore"
+        "control_center_feat_ai_grants", "control_center_feat_ai_grants_restore",
+        "control_center_feat_watchdog_reporting", "control_center_feat_rpa_native_readiness",
     }:
         raise RuntimeError("Only an isolated feature database may be downgraded")
     db.execute(sa.text("LOCK TABLE token_ai_grants, token_ai_owners, api_token_events, api_tokens IN ACCESS EXCLUSIVE MODE"))
