@@ -10,6 +10,15 @@ import collector as c
 
 
 class MonitorTests(unittest.TestCase):
+    def test_inconsistent_process_and_port_reserve_only_their_own_profiles(self):
+        targets = {n: dict(profile=p*32) for n,p in zip(('10','46','53'), 'abc')}
+        commands = ('100 browser --user-data-dir=/data/' + 'a'*32 + ' --load-extension=/test plugin\n'
+                    '102 browser --user-data-dir=/data/' + 'c'*32 + ' --load-extension=/test plugin')
+        with patch.object(c,'bit',return_value={'a'*32:1, 'b'*32:2}), patch.object(c,'run',return_value=commands):
+            self.assertEqual(c.consumers('/test plugin', targets),{'10':100,'46':0,'53':0})
+        with patch.object(c,'bit',return_value={}), patch.object(c,'run',return_value=commands.split(' --load-extension')[0]):
+            self.assertEqual(c.consumers('/test plugin', targets),{'10':0})
+
     def test_agent_and_scope_for_installed_and_source_client(self):
         with tempfile.TemporaryDirectory() as f:
             root = Path(f).resolve()
@@ -123,7 +132,7 @@ class CollectorTests(unittest.TestCase):
             self.prog.cycle({})
 
     @patch.object(c, 'bit')
-    def test_only_crash_restarts_once(self, bit):
+    def test_wait_for_old_heartbeat_and_restart_once(self, bit):
         (self.root/'offer').rename(self.root/'saved')
         self.active.clear()
         self.prog.cycle({"10":0,"46":-999})
@@ -145,6 +154,123 @@ class CollectorTests(unittest.TestCase):
         self.rows['46']['extensionVersion'] = v
         c.write(self.live/'manifest.json',dict(manifest_version=3,version=v,background=dict(service_worker='background.js?v='+v)))
         self.prog.state['verified'] = c.tree(self.live)
+
+    def three_windows(self):
+        self.allow_background()
+        self.prog.targets['10']['background'] = True
+        self.prog.targets['53'] = dict(seq=53,profile='3'*32,window='c'*32,background=True)
+        self.active['53'] = 102
+        self.rows['10']['extensionVersion'] = '0.4.9'
+        self.rows['53'] = self.rows['10'].copy()
+        c.write(self.prog.record, self.prog.state)
+
+    def switch(self, pause):
+        c.write(self.root/'run-v1.json', dict(schema=1, stopped=pause))
+        self.prog = c.Collector(self.root,self.live,self.prog.targets)
+
+    @patch.object(c,'bit')
+    def test_normal_unknown_and_missing_at_launch_recover_once(self, bit):
+        self.three_windows()
+        self.active.clear()
+        for r in self.rows.values():
+            r.update(online=False)
+        self.rows['53']['hasActiveTask'] = True  # Only the original profile can return the old receipt.
+        self.prog.cycle({'10':0,'46':-999})
+        self.prog = c.Collector(self.root,self.live,self.prog.targets)
+        self.prog.cycle({})
+        self.assertEqual(bit.call_count,3)
+        self.assertEqual({call.args[1]['id'] for call in bit.call_args_list},{i*32 for i in '123'})
+        for call in bit.call_args_list:
+            self.assertEqual(call.args[0],'open')
+            self.assertIn('--headless',call.args[1]['args'])
+
+    @patch.object(c,'bit')
+    def test_host_down_does_not_override_stop_or_retry_a_timeout(self,bit):
+        self.three_windows()
+        with patch.object(c,'consumers',side_effect=c.urllib.error.URLError(ConnectionRefusedError())):
+            self.assertTrue(self.prog.cycle({})['needsBrowser'])
+            self.switch(True)
+            self.assertFalse(self.prog.cycle({})['needsBrowser'])
+            self.switch(False)
+            self.assertTrue(self.prog.cycle({})['needsBrowser'])
+        with patch.object(c,'consumers',side_effect=c.urllib.error.URLError(TimeoutError())):
+            with self.assertRaises(c.urllib.error.URLError):
+                self.prog.cycle({})
+        bit.assert_not_called()
+
+    @patch.object(c,'bit')
+    def test_stop_acknowledges_each_idle_window_before_close(self,bit):
+        self.three_windows()
+        self.switch(True)
+        self.rows['46']['hasActiveTask'] = True
+        self.prog.cycle({})
+        marker=json.loads((self.live/c.SIGNAL).read_bytes())
+        self.assertEqual(marker['view'],'stop')
+        self.assertCountEqual(marker['windows'],[i*32 for i in 'abc'])
+        for seq in self.active:
+            self.acknowledge(seq,'0.4.9')
+        self.rows['53']['updateTicket'] = '0'*32
+        self.prog.cycle({})
+        self.prog = c.Collector(self.root,self.live,self.prog.targets)
+        self.prog.cycle({})
+        bit.assert_called_once_with('close',dict(id='1'*32))
+        self.active.pop('10')
+        self.rows['46']['hasActiveTask'] = False
+        self.acknowledge('53','0.4.9')
+        self.prog.cycle({'10':0})
+        self.assertEqual(bit.call_count,3)
+        self.active.clear()
+        for r in self.rows.values(): r.update(online=False)
+        self.prog.cycle({})
+        self.prog.cycle({'10':-9})
+        self.assertFalse((self.live/c.SIGNAL).exists())
+        self.assertEqual(bit.call_count,3)
+        self.switch(False)
+        self.prog.cycle({})
+        self.assertEqual(bit.call_count,6)
+
+    @patch.object(c,'hidden',return_value=True)
+    @patch.object(c,'bit')
+    def test_cancel_stop_and_late_ack(self,bit,_):
+        self.three_windows()
+        self.switch(True)
+        self.prog.cycle({})
+        self.acknowledge('10','0.4.9')
+        self.switch(False)
+        self.prog.cycle({})
+        self.assertFalse((self.live/c.SIGNAL).exists())
+        self.switch(True)
+        self.prog.cycle({})
+        self.prog.cycle({})
+        self.active['10'] += 1
+        self.acknowledge('10','0.4.9')
+        self.prog.cycle({})
+        bit.assert_not_called()
+
+    @patch.object(c,'bit')
+    def test_open_timeout_does_not_block_others_or_replay(self,bit):
+        self.three_windows()
+        self.active.clear()
+        for row in self.rows.values(): row.update(online=False)
+        bit.side_effect=[TimeoutError(),None,None]
+        self.prog.cycle({})
+        self.assertEqual(bit.call_count,3)
+        self.assertIn('openFailed',[event['reason'] for event in self.prog.state['events']])
+        self.active.update({'10':0,'46':0,'53':0})
+        self.prog.now += 60
+        self.prog.cycle({})
+        self.assertEqual(bit.call_count,3)
+
+    @patch.object(c,'bit')
+    def test_open_is_cancelled_if_profile_appears_or_policy_changes(self,bit):
+        self.allow_background()
+        self.active.clear()
+        for row in self.rows.values(): row.update(online=False)
+        with patch.object(c,'consumers',side_effect=[{}, {'10':12,'46':15},{'10':12,'46':15}]):
+            self.prog.cycle({})
+        with patch.object(c,'stopped',side_effect=[False, True]):
+            self.prog.cycle({})
+        bit.assert_not_called()
 
     @patch.object(c, 'hidden', return_value=False)
     @patch.object(c, 'bit')
@@ -184,8 +310,9 @@ class CollectorTests(unittest.TestCase):
             bit.reset_mock()
         self.active.pop('46')
         self.prog.cycle({'46':0})
-        self.assertNotIn('46',self.prog.state['pending'])
-        bit.assert_not_called()
+        self.assertIn('46',self.prog.state['pending'])
+        self.assertEqual(bit.call_count,1)
+        self.assertNotIn('--headless', bit.call_args.args[1]['args'])
 
     @patch.object(c,'hidden',return_value=False)
     @patch.object(c,'bit')
