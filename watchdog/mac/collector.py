@@ -6,6 +6,7 @@ import re
 import secrets
 import sys
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -62,21 +63,36 @@ def application(folder):
     return v
 
 
+def stopped(root):
+    path = root / 'run-v1.json'
+    if not path.exists():
+        return False  # Existing enrolled windows start under supervision.
+    data = json.loads(path.read_bytes())
+    require(data['schema'] == 1 and type(data['stopped']) is bool)
+    return data['stopped']
+
+
 def consumers(folder, targets):
     # Only the profile's main process is supervised. Helpers/renderers can exit routinely.
     ports = bit('ports', {})
     require(isinstance(ports, dict))
     rows = run('/bin/ps', '-axo', 'pid=,command=').splitlines()
-    found = {}
+    # A process starting or closing can disagree with Bit's ports. Reserve just
+    # that profile (pid 0), never open it twice or close an unverified process.
+    found = {n: 0 for n, t in targets.items() if t['profile'] in ports}
+    seen = set()
     for line in rows:
-        if '--type=' in line or '--load-extension=' not in line or str(folder) not in line:
+        if '--type=' in line or '--user-data-dir=' not in line:
             continue
-        if '--user-data-dir=' not in line:
-            continue
-        matches = [n for n, row in targets.items() if row['profile'] in line.split('--user-data-dir=', 1)[1].split(' --', 1)[0]]
-        require(len(matches) == 1 and matches[0] not in found)
-        found[matches[0]] = int(line.split(None, 1)[0])
-    require(set(found) == {n for n, t in targets.items() if t['profile'] in ports})
+        profile_dir = line.split('--user-data-dir=', 1)[1].split(' --', 1)[0]
+        matches = [n for n, row in targets.items() if row['profile'] in profile_dir]
+        loaded = '--load-extension=' in line and str(folder) in line.split('--load-extension=', 1)[1].split(' --', 1)[0]
+        if loaded:
+            require(len(matches) == 1)
+        for seq in matches:
+            verified = loaded and seq in found and seq not in seen
+            found[seq] = int(line.split(None, 1)[0]) if verified else 0
+            seen.add(seq)
     return found
 
 
@@ -191,13 +207,17 @@ class Collector:
             return '正在更新'
         if not tx.get('returning') and active == tx['active'] and all(ready(rows[n], tx['target'], tx['ticket']) for n in active):
             return self.finish(tx, True)
-        if expired or tx.get('returning'):
-            # No forced restart. Roll back only under a verified, fresh idle barrier.
+        if expired or tx.get('returning') or active != tx['active']:
+            # A lost browser cannot acknowledge activation with its original PID.
+            # Require a fresh acknowledgement from every remaining consumer and
+            # prove the missing profiles have gone offline before returning.
             if not tx.get('returning') or self.now >= tx['until']-40:
                 tx.update(ticket=secrets.token_hex(16), until=self.now + 260, returning=True)
                 write(self.journal, tx)
             self.mark(self.folder, tx, 'prepare', tx['before'])
-            if active == tx['active'] and all(ready(rows[n], rows[n].get('extensionVersion'), tx['ticket']) for n in active):
+            idle = all(r.get('hasActiveTask') is False and r.get('online') is (n in active) for n,r in rows.items())
+            if (idle and active.keys() <= tx['active'].keys() and all(active.values()) and
+                    all(any(ready(rows[n], v, tx['ticket']) for v in (tx['before'], tx['target'])) for n in active)):
                 self.mark(self.stage, tx, 'activate', tx['before'])
                 require(consumers(self.folder, self.targets) == active)
                 swap(self.folder, self.stage)
@@ -238,7 +258,7 @@ class Collector:
                 return ''
             for seq, pid in active.items():
                 r = rows[seq]
-                if not self.targets[seq].get('background') or not r['online'] or r['hasActiveTask']:
+                if not pid or not self.targets[seq].get('background') or not r['online'] or r['hasActiveTask']:
                     continue
                 version = application(self.folder)
                 if r.get('extensionVersion') != version or tuple(map(int,version.split('.'))) < (0,4,9):
@@ -266,7 +286,7 @@ class Collector:
         if change.get('closing') and seq not in active:
             self.finish_view(change, True)
             return '等待原连接退出'
-        if (active.get(seq)!=change['pid'] or self.now >= change['until']-20 or not flag.is_file()
+        if (stopped(self.root) or active.get(seq)!=change['pid'] or self.now >= change['until']-20 or not flag.is_file()
                 or not rows[seq]['online'] or rows[seq]['hasActiveTask']):
             self.finish_view(change, False)
             return ''
@@ -284,8 +304,59 @@ class Collector:
         bit('close',dict(id=target['profile']))
         return '正在切换显示'
 
+    def drain(self, active, rows, version, stop):
+        # Existing plug-in fence: each window acknowledges only after its task
+        # and any unconfirmed receipt have drained. Bit and other profiles stay up.
+        flag = self.folder / SIGNAL
+        tx = self.state.get('drain')
+        if tx:
+            if flag.exists():
+                require(json.loads(flag.read_bytes())['ticket'] == tx['ticket'])
+            if (not stop or not flag.exists() or self.now >= tx['until'] - 15 or
+                    not active or any(self.targets.get(n) != target for n, target in tx['targets'].items())):
+                if flag.exists():
+                    flag.unlink()
+                del self.state['drain']
+                self.event('stopped' if stop and not active else 'cancel')
+                return
+            require(tree(self.folder, SIGNAL) == self.state['verified'])
+            for seq, pid in active.items():
+                if not pid or tx['active'].get(seq) != pid or seq in tx['closing']:
+                    continue
+                if not ready(rows[seq], version, tx['ticket']) or consumers(self.folder, self.targets).get(seq) != pid:
+                    continue
+                if not stopped(self.root) or time.time() >= tx['until'] - 10:
+                    return
+                tx['closing'].append(seq)
+                self.event('closing', seq)
+                bit('close', dict(id=self.targets[seq]['profile']))
+        elif stop and active:
+            require(not flag.exists() and tree(self.folder) == self.state['verified'])
+            tx = dict(active=active.copy(), targets={n: row.copy() for n,row in self.targets.items()},
+                      closing=[], ticket=secrets.token_hex(16), until=self.now + 90)
+            self.state['drain'] = tx
+            self.event('waitStop')
+            write(flag, dict(schema=1, phase='prepare', view='stop', ticket=tx['ticket'], until=tx['until'],
+                             windows=[self.targets[n]['window'] for n in active]))
+
     def cycle(self, exited):
-        active = consumers(self.folder, self.targets)
+        stop = stopped(self.root)
+        version = application(self.folder)
+        if self.state.get('stopped', False) != stop:
+            self.state['stopped'] = stop
+            self.state['pending'].clear()
+            self.event('stop' if stop else 'resume')
+        try:
+            active = consumers(self.folder, self.targets)
+        except urllib.error.URLError as exc:
+            if not isinstance(exc.reason, ConnectionRefusedError):
+                raise
+            if not stop and not self.state.get('waitingBit'):
+                self.state['waitingBit'] = True
+                self.event('bitDown')
+            return dict(pids={}, text='已停止自动拉起' if stop else '等待比特启动', version=version, needsBrowser=not stop)
+        if self.state.pop('waitingBit', False):
+            self.event('bitUp')
         pending = self.state['pending']
         for seq, code in exited.items():
             if seq not in self.targets or seq in active:
@@ -294,36 +365,43 @@ class Collector:
                 continue
             if pending.get(seq,{}).get('switching'):
                 continue
-            if code not in (0, -999):
-                if seq not in pending:
-                    pending[seq] = dict(at=self.now, tries=0)
-            else:
-                pending.pop(seq, None)
             self.event('quit' if code == 0 else 'unknown' if code == -999 else 'crash', seq)
         for seq in list(pending):
-            if seq in active or seq not in self.targets:
+            if active.get(seq) or seq not in self.targets:
                 del pending[seq]
                 self.event('recovered' if seq in active else 'unbound', seq)
         rows = status(self.root, self.targets)
-        label = self.change_view(active, rows)
-        if not self.state.get('view') and not label:
+        label = ''
+        if self.state.get('view') or (not stop and not self.state.get('drain')):
+            label = self.change_view(active, rows)
+        if not self.state.get('view') and not label and not self.state.get('drain') and (
+                self.journal.exists() or (not stop and 0 not in active.values())):
             label = self.upgrade(active, rows)
-        for seq, why in pending.items():
+        if not self.journal.exists() and not self.state.get('view') and (stop or self.state.get('drain')):
+            self.drain(active, rows, version, stop)
+        if stop:
+            return dict(pids=active, text=label or ('等待采集安全退出' if active else '已停止采集'), version=version)
+        # Reconcile every enrolled profile even after a clean exit, missed exit
+        # event, or reboot. A stale heartbeat alone never triggers another open.
+        for seq in self.targets.keys() - active.keys():
             r = rows[seq]
-            # A stale or conflicting process must never be opened on a second computer.
-            if r['online'] is not False or why['at'] > self.now or self.journal.exists():
+            if r['online'] is not False or self.journal.exists() or self.state.get('view'):
                 continue
-            if seq in consumers(self.folder, self.targets):
-                continue
-            if self.state.get('view'):
+            why = pending.setdefault(seq, dict(at=self.now, tries=0))
+            if why['at'] > self.now or seq in consumers(self.folder, self.targets):
                 continue
             require(tree(self.folder) == self.state['verified'])
+            if stopped(self.root):
+                break
             why.update(at=self.now + min(300, 30 * 2 ** min(why['tries'], 4)), tries=why['tries'] + 1)
             why.pop('switching', None)
             self.event('restart', seq)
-            self.open_window(seq)
-        version = application(self.folder)
-        online = sum(rows[n]['online'] and rows[n].get('extensionVersion') == version for n in active)
+            try:
+                self.open_window(seq)
+            except (OSError, ValueError):
+                self.event('openFailed', seq)
+                label = '窗口打开失败，自动复查'
+        online = sum(bool(active[n]) and rows[n]['online'] and rows[n].get('extensionVersion') == version for n in active)
         return dict(pids=active, text=label or ('恢复中' if pending else f'在线 {online}/{len(rows)}'), version=version)
 
 
