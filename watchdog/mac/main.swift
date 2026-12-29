@@ -47,12 +47,18 @@ private final class Agent: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         if let label = collector.summary {
             menu.addItem(withTitle:"抖音采集插件    " + label,action:nil,keyEquivalent:"")
+            if let stopped = collector.stopped {
+                let button = menu.addItem(withTitle:stopped ? "恢复采集" : "停止采集（等任务完成）",
+                                          action:#selector(toggleCollector(_:)),keyEquivalent:"")
+                button.target=self; button.tag=stopped ? 0 : 1
+            }
         }
         menu.addItem(.separator())
         menu.addItem(withTitle:"查看运行记录…",action:#selector(logs),keyEquivalent:"l").target=self
         menu.addItem(withTitle:"退出管家",action:#selector(quit),keyEquivalent:"q").target=self
     }
     @objc func launch(_ sender:NSMenuItem) { supervisors[sender.tag].open(user:true) }
+    @objc func toggleCollector(_ sender:NSMenuItem) { collector.setStopped(sender.tag == 1) }
     @objc func quit() { stop(); NSApp.terminate(nil) }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication) -> Bool { false }
     func applicationShouldHandleReopen(_ sender:NSApplication,hasVisibleWindows:Bool) -> Bool { logs();return true }

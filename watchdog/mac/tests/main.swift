@@ -63,3 +63,25 @@ until("both user exits held") { monitors.allSatisfy{$0.status=="已退出"} }
 let sent=try fm.contentsOfDirectory(atPath:dir.appendingPathComponent(id+"/manager-v1").path)
 precondition(sent.count >= 7 && Set(sent).count==sent.count)
 print("unique queued events",sent.count)
+// Reuse the signed, isolated fixture only after the ordinary supervisor stopped.
+monitors.removeAll()
+let host = BitHost()
+let initial = CollectorMonitor()
+precondition(initial.stopped == false)
+initial.setStopped(true)
+let restored = CollectorMonitor()
+precondition(restored.stopped == true)
+restored.setStopped(false)
+precondition(initial.stopped == false)
+var launches = 0
+for _ in 1...3 {
+    _ = host.ensureRunning { ok in precondition(ok); launches += 1 }
+}
+until("missing browser launched once") { launches == 1 && proc(.workstation) != nil }
+precondition(host.ensureRunning { _ in preconditionFailure() } == "等待比特接口")
+precondition(proc(.workstation)!.terminate())
+until("browser exited without a crash signal") { proc(.workstation) == nil }
+_ = host.ensureRunning { ok in precondition(ok); launches += 1 }
+until("browser restored after clean exit") { launches == 2 && proc(.workstation) != nil }
+precondition(proc(.workstation)!.terminate())
+until("browser fixture closed") { proc(.workstation) == nil }
