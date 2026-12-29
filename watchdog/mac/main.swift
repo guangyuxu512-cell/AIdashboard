@@ -46,7 +46,8 @@ private final class Agent: NSObject, NSApplicationDelegate, NSMenuDelegate {
             detail.indentationLevel=1
         }
         if let label = collector.summary {
-            menu.addItem(withTitle:"抖音采集插件    " + label,action:nil,keyEquivalent:"")
+            let row = menu.addItem(withTitle:"抖音采集插件    " + label,action:nil,keyEquivalent:"")
+            row.submenu = collector.windowMenu()
             if let stopped = collector.stopped {
                 let button = menu.addItem(withTitle:stopped ? "恢复采集" : "停止采集（等任务完成）",
                                           action:#selector(toggleCollector(_:)),keyEquivalent:"")
@@ -65,7 +66,7 @@ private final class Agent: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func refresh() {
         let events = collector.recent()
         let rows = history.data.records.reversed().map(\.description)
-        text?.string=(events + rows).joined(separator:"\n\n")
+        text?.string=(collector.resourceLines() + events + rows).joined(separator:"\n\n")
         text?.scrollToBeginningOfDocument(nil)
     }
     @objc func logs() {
