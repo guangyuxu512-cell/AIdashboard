@@ -4,7 +4,7 @@ from datetime import UTC, date, datetime
 from uuid import UUID
 from typing import Annotated, Any, Literal
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, TypeAdapter, field_validator, model_validator
+from pydantic import AfterValidator, AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, TypeAdapter, field_validator, model_validator
 from pydantic.alias_generators import to_camel
 
 
@@ -177,17 +177,18 @@ class Receipt(Contract):
     duplicate: bool
 
 
+def _stored_time(value: datetime) -> datetime:
+    # SQLite drops tzinfo on read. Without an offset browsers interpret UTC as local time.
+    return value.replace(tzinfo=UTC) if value.tzinfo is None else value
+
+
+StoredTime = Annotated[datetime, AfterValidator(_stored_time)]
+
+
 class EventRead(Contract):
     event: EventCreate
-    accepted_at: datetime
+    accepted_at: StoredTime
     producer_token_id: str | None = None
-
-    @field_validator("accepted_at")
-    @classmethod
-    def accepted_at_has_timezone(cls, value: datetime) -> datetime:
-        # SQLite's CURRENT_TIMESTAMP is UTC but drops tzinfo on read. Without
-        # an offset, browsers would interpret that timestamp in local time.
-        return value.replace(tzinfo=UTC) if value.tzinfo is None else value
 
 
 class EventPage(Contract):
@@ -249,8 +250,8 @@ class GroupCollectionRead(Contract):
     collection: str
     snapshot_id: str
     snapshot_sequence: int
-    observed_at: datetime
-    completed_at: datetime
+    observed_at: StoredTime
+    completed_at: StoredTime
     group_count: int
 
 
@@ -268,7 +269,7 @@ class GroupSnapshotRead(Contract):
     name: str | None
     product_count: int
     snapshot_id: str
-    observed_at: datetime
+    observed_at: StoredTime
 
 
 class GroupSnapshotPage(Contract):

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { isLedgerTaskId } from '../model/display'
 import { useInfiniteQuery } from '@tanstack/vue-query'
 import { NDrawer, NDrawerContent, NInput, NSelect, NSpace } from 'naive-ui'
 import { computed, ref } from 'vue'
@@ -20,14 +21,15 @@ import {
   type ServerLog,
 } from '../model/server-logs'
 
+const props = defineProps<{ ledgerTaskId?: string }>()
 const show = defineModel<boolean>('show', { required: true })
 const source = ref<string | null>(null)
 const category = ref<string | null>(null)
 const level = ref<string | null>(null)
-const days = ref(1)
+const days = ref(props.ledgerTaskId ? 90 : 1)
 const searchBy = ref<'ledgerTaskId' | 'requestId' | 'taskId'>('ledgerTaskId')
-const input = ref('')
-const applied = ref<LogFilters>({})
+const input = ref(props.ledgerTaskId ?? '')
+const applied = ref<LogFilters>(props.ledgerTaskId ? { ledgerTaskId: props.ledgerTaskId } : {})
 const invalid = ref(false)
 const refreshKey = ref(0)
 const filter = computed(() => ({
@@ -37,15 +39,9 @@ const filter = computed(() => ({
   level: level.value,
 }))
 const query = useInfiniteQuery({
-  queryKey: computed(
-    () =>
-      ['overview-logs', filter.value, days.value, refreshKey.value] as const,
-  ),
+  queryKey: computed(() => ['overview-logs', filter.value, days.value, refreshKey.value] as const),
   queryFn: ({ queryKey: [, filters, range], pageParam, signal }) => {
-    const start =
-      range === 1
-        ? undefined
-        : new Date(Date.now() - range * 86400000).toISOString()
+    const start = range === 1 ? undefined : new Date(Date.now() - range * 86400000).toISOString()
     return readLogs({ ...filters, start, ...pageParam }, signal)
   },
   retry: false,
@@ -56,18 +52,10 @@ const query = useInfiniteQuery({
     nextCursor ? { cursor: nextCursor, start, end } : undefined,
 })
 const first = computed(() => query.data.value?.pages[0])
-const rows = computed(
-  () => query.data.value?.pages.flatMap((page) => page.items) ?? [],
-)
-const total = computed(
-  () => first.value?.summary.reduce((n, r) => n + r.records, 0) ?? 0,
-)
+const rows = computed(() => query.data.value?.pages.flatMap((page) => page.items) ?? [])
+const total = computed(() => first.value?.summary.reduce((n, r) => n + r.records, 0) ?? 0)
 const incidents = computed(
-  () =>
-    first.value?.summary.reduce(
-      (n, r) => (r.level === 'info' ? n : n + r.occurrences),
-      0,
-    ) ?? 0,
+  () => first.value?.summary.reduce((n, r) => (r.level === 'info' ? n : n + r.occurrences), 0) ?? 0,
 )
 
 function clearSearch() {
@@ -81,8 +69,7 @@ function apply() {
     searchBy.value === 'taskId' && /^[a-f0-9]{32}$/i.test(value)
       ? value.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5')
       : value
-  invalid.value =
-    !!id && !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)
+  invalid.value = !!id && !isLedgerTaskId(id)
   if (!invalid.value) {
     applied.value = id ? { [searchBy.value]: id } : {}
     refreshKey.value += 1
@@ -127,24 +114,14 @@ function fields(row: ServerLog) {
     <NDrawerContent title="系统日志" closable>
       <NSpace vertical>
         <NSpace item-style="flex: 1; min-width: 120px">
-          <NSelect
-            v-model:value="source"
-            clearable
-            placeholder="全部系统"
-            :options="options(sources)"
-          />
+          <NSelect v-model:value="source" clearable placeholder="全部系统" :options="options(sources)" />
           <NSelect
             v-model:value="category"
             clearable
             placeholder="全部类型"
             :options="options(categories)"
           />
-          <NSelect
-            v-model:value="level"
-            clearable
-            placeholder="全部级别"
-            :options="options(levels)"
-          />
+          <NSelect v-model:value="level" clearable placeholder="全部级别" :options="options(levels)" />
         </NSpace>
         <NSpace item-style="flex: 1; min-width: 120px">
           <NSelect
@@ -176,22 +153,13 @@ function fields(row: ServerLog) {
         <small v-if="invalid" role="alert">请输入完整的 UUID 编号</small>
         <NSpace align="center" justify="space-between">
           <small v-if="first"
-            >共 {{ displayCount(total) }} 条 · 警告和错误
-            {{ displayCount(incidents) }} 次</small
+            >共 {{ displayCount(total) }} 条 · 警告和错误 {{ displayCount(incidents) }} 次</small
           >
-          <AppButton
-            size="small"
-            :loading="query.isFetching.value"
-            @click="apply"
+          <AppButton size="small" :loading="query.isFetching.value" @click="apply"
             >查询 / 刷新</AppButton
           >
         </NSpace>
-        <small
-          v-if="
-            first?.storageBytes && first.storageBytes >= first.budgetBytes * 0.8
-          "
-          role="alert"
-        >
+        <small v-if="first?.storageBytes && first.storageBytes >= first.budgetBytes * 0.8" role="alert">
           日志占用达到预算的 80%，请检查近期异常量和到期清理
         </small>
       </NSpace>
@@ -205,23 +173,16 @@ function fields(row: ServerLog) {
         :key="row.source + row.eventId"
         class="overview-event-detail"
       >
-        <strong
-          >{{ sources[row.source] }} · {{ eventTitle(row) }}</strong
-        >
+        <strong>{{ sources[row.source] }} · {{ eventTitle(row) }}</strong>
         <span v-if="row.operation"> · {{ eventLabel(row.operation) }}</span>
         <small
           >{{ displayTime(row.occurredAt) }} · {{ categories[row.category] }} ·
           {{ levels[row.level] }}
-          <template v-if="row.count > 1">
-            · {{ displayCount(row.count) }} 次</template
-          >
-          <template v-if="row.reason">
-            · {{ reasonLabel(row.reason) }}</template
-          >
+          <template v-if="row.count > 1"> · {{ displayCount(row.count) }} 次</template>
+          <template v-if="row.reason"> · {{ reasonLabel(row.reason) }}</template>
         </small>
         <small v-if="row.httpStatus"
-          >{{ row.method }} {{ row.httpStatus }} ·
-          {{ row.durationMs }} ms</small
+          >{{ row.method }} {{ row.httpStatus }} · {{ row.durationMs }} ms</small
         >
         <dl>
           <template v-for="[label, value] in fields(row)" :key="label">

@@ -17,7 +17,7 @@ const stamp = '2026-12-04T00:05:00+08:00'
 const overviewPath = '/api/v1/reporting/overview'
 type PreferenceStore = { version: number; preferences: Record<PreferenceArea, DisplayPreference> | null }
 const isOverviewSummary = (url: URL) =>
-  url.pathname === overviewPath && !['listing-progress', 'listing-results', 'system-activity'].includes(url.searchParams.get('view') ?? '')
+  url.pathname === overviewPath && !['listing-progress', 'listing-results', 'system-activity', 'flow'].includes(url.searchParams.get('view') ?? '')
 const operationsGroups = [
   { id: '1', name: '待采集', productCount: 2, snapshotId: 'ops-1' },
   { id: '2', name: '找货源', productCount: 9, snapshotId: 'ops-1' },
@@ -149,7 +149,10 @@ async function stubBuiltSite(
           reasonCode: null,
         })),
       }
-      return json(options.overview?.(report) ?? report)
+      const result = options.overview?.(report) ?? report
+      if (url.searchParams.get('view') === 'flow')
+        return json({generatedAt:result.generatedAt,items:[],...options.systemActivity?.(),groups:result.groups})
+      return json(result)
     }
     if (path === '/api/v1/reporting/groups') {
       const { rows } = operationSnapshot()
@@ -224,9 +227,9 @@ test('four aligned card tracks fill wide viewports, with a reachable mobile layo
   page,
 }) => {
   await stubBuiltSite(page)
-  await page.goto('/')
-  await expect(page).toHaveTitle('MirageAgent')
-  await expect(page.getByRole('heading', { name: 'MirageAgent' })).toBeVisible()
+  await page.goto('/#/?view=groups')
+  await expect(page).toHaveTitle('思余经营汇总')
+  await expect(page.getByRole('heading', { name: /经营总览/ })).toBeVisible()
   await expect(page.getByText('找货源', { exact: true }).first()).toBeVisible()
   for (const [width, height] of [
     [3840, 2160],
@@ -341,7 +344,7 @@ test('the AI and report sections keep their positions and scroll independently',
   await page.setViewportSize({ width: 1755, height: 906 })
   const fixture = { actorCount: 1, reportCount: 16 }
   await stubBuiltSite(page, fixture)
-  await page.goto('/')
+  await page.goto('/#/?view=groups')
   const roles = page.getByRole('region', { name: 'AI 岗位' })
   const cards = roles.locator('.overview-role')
   const reports = page.locator('.overview-reports')
@@ -395,7 +398,7 @@ test('date changes, real reported motion, card visibility, pinning, and reload',
   page,
 }) => {
   await stubBuiltSite(page)
-  await page.goto('/overview/')
+  await page.goto('/overview/#/?view=groups')
   await expect(page.locator('[data-metric=candidates] strong')).toHaveText('5')
   await page.getByRole('button', { name: '近7天', exact: true }).click()
   await expect(page.locator('[data-metric=candidates] strong')).toHaveText('51')
@@ -463,12 +466,12 @@ test('legacy pins migrate once and follow the same account on another browser', 
   })
   await stubBuiltSite(first, { preferences: cloud })
   await stubBuiltSite(second, { preferences: cloud })
-  await second.goto('/overview/')
+  await second.goto('/overview/#/?view=groups')
   await second.getByRole('button', { name: '卡片设置', exact: true }).click()
   await expect(second.getByRole('checkbox', { name: '置顶卡片', exact: true })).toBeEnabled()
   expect(cloud.version).toBe(0)
   await second.getByRole('button', { name: '完成', exact: true }).click()
-  await first.goto('/overview/')
+  await first.goto('/overview/#/?view=groups')
   await expect.poll(() => cloud.version).toBe(1)
   await second.reload()
   await expect(second.locator('[data-board=operations] .overview-track-card--pinned')).toContainText('待采集')
@@ -485,7 +488,7 @@ test('unavailable or conflicting settings never appear saved', async ({ page }) 
   const cloud: PreferenceStore = { version: 0, preferences: null }
   let offline = true
   await stubBuiltSite(page, { preferences: cloud, preferencesUnavailable: () => offline })
-  await page.goto('/overview/')
+  await page.goto('/overview/#/?view=groups')
   await page.getByRole('button', { name: '卡片设置', exact: true }).click()
   await expect(page.getByText('看板设置暂未同步', { exact: false })).toBeVisible()
   const pin = page.getByRole('checkbox', { name: '置顶卡片', exact: true })
@@ -508,7 +511,7 @@ test('the original-sized tiles scroll continuously with fading edges, wheel, and
 }, testInfo) => {
   await page.setViewportSize({ width: 1755, height: 906 })
   await stubBuiltSite(page)
-  await page.goto('/')
+  await page.goto('/#/?view=groups')
   const board = page.locator('[data-board=operations]')
   const viewport = board.locator('.overview-track__viewport')
   const cards = viewport.locator('.overview-track-card')
@@ -592,7 +595,7 @@ test('background group refresh preserves cards and scroll through delayed and fa
   })
 
   try {
-    await page.goto('/')
+    await page.goto('/#/?view=groups')
     const board = page.locator('[data-board=operations]')
     const viewport = board.locator('.overview-track__viewport')
     const cards = viewport.locator('.overview-track-card')
@@ -695,7 +698,7 @@ test.describe('live overview in a hidden tab', () => {
       })
 
       try {
-        await page.goto('/')
+        await page.goto('/#/?view=groups')
         const count = page.locator('[data-metric=candidates] strong')
         const selected = page.getByRole('button', { name: label, exact: true })
         if (range !== 'today') await selected.click()
@@ -787,7 +790,7 @@ test.describe('live overview in a hidden tab', () => {
       actors: () => [actorStatus],
       groupActors: () => reports,
     })
-    await page.goto('/')
+    await page.goto('/#/?view=groups')
     const operations = page.locator('[data-board=operations] .overview-track-card')
     const names = operations.locator('.overview-card-copy__heading strong')
     await expect(names).toHaveText(
@@ -857,7 +860,8 @@ test('the apex reuses the existing login and completed actors stay still', async
   await page.getByRole('textbox', { name: '内部登录账号' }).fill('fixture')
   await page.getByLabel('密码', { exact: true }).fill('fixture-password')
   await page.getByRole('button', { name: '登录', exact: true }).click()
-  await expect(page.getByRole('heading', { name: 'MirageAgent' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: '思余经营汇总' })).toBeVisible()
+  await page.getByRole('button', { name: '7 个分组' }).click()
   await expect(
     page.getByLabel('AI 岗位').getByText('已完成', { exact: true }),
   ).toBeVisible()
@@ -886,7 +890,7 @@ test('AI group reports stay honest through partial completion, timeout, and fina
   })
   let reports = [makeReport('1', 'working', start - 1000), makeReport('2', 'completed', start)]
   await stubBuiltSite(page, { actors: () => [], groupActors: () => reports })
-  await page.goto('/')
+  await page.goto('/#/?view=groups')
   const card = page.getByLabel('AI 岗位').locator('.overview-role').filter({ hasText: '测试 AI' })
   await expect(card).toHaveAttribute('data-active', 'true')
   await expect(card).toContainText('测试组 1')
@@ -980,7 +984,7 @@ async function stubOverviewReleases(page: Page, entryPath = '/') {
 test('a hidden overview switches releases once and keeps its selected range and saved preferences', async ({ page }) => {
   await page.clock.install()
   const { state, pollEntry, changedAsset } = await stubOverviewReleases(page)
-  await page.goto('/')
+  await page.goto('/#/?view=groups')
   const week = page.getByRole('button', { name: '近7天', exact: true })
   const theme = page.getByRole('button', { name: '松烟墨绿', exact: true })
   await week.click()
@@ -1022,7 +1026,7 @@ test('a hidden overview switches releases once and keeps its selected range and 
 test('bad entries and missing assets preserve the overview, and a cached old navigation recovers after cooldown', async ({ page }) => {
   await page.clock.install()
   const { state, pollEntry, changedAsset } = await stubOverviewReleases(page, '/overview/')
-  await page.goto('/overview/')
+  await page.goto('/overview/#/?view=groups')
   await expect(page.locator('[data-metric=candidates] strong')).toHaveText('5')
   const assetResponse = (status: number) => page.waitForResponse((response) => {
     return response.status() === status
@@ -1079,7 +1083,7 @@ test('bad entries and missing assets preserve the overview, and a cached old nav
 test('a refused session guard prevents automatic navigation', async ({ page }) => {
   await page.clock.install()
   const { state, pollEntry, changedAsset } = await stubOverviewReleases(page)
-  await page.goto('/')
+  await page.goto('/#/?view=groups')
   await expect(page.locator('[data-metric=candidates] strong')).toHaveText('5')
   await page.evaluate(() => {
     const store = Storage.prototype.setItem
@@ -1109,7 +1113,7 @@ test('a refused session guard prevents automatic navigation', async ({ page }) =
 
 test('all four reference palettes reach the dashboard and teleported dialogs', async ({ page }) => {
   await stubBuiltSite(page)
-  await page.goto('/')
+  await page.goto('/#/?view=groups')
   const shell = page.locator('.overview-shell')
   const themes = [
     { label: '炭黑哑光', canvas: '11, 11, 13', panel: '19, 19, 22', primary: '78, 127, 232', success: '35, 165, 107', successBg: '19, 40, 32' },
@@ -1147,7 +1151,7 @@ test('same sourcing card displays both stages without adding a visitor card', as
       },
     } } },
   }))
-  await page.goto('/')
+  await page.goto('/#/?view=groups')
   const cards = page.locator('[data-board=operations] .overview-track-card')
   await expect(cards).toHaveCount(operationsGroups.length)
   const source = cards.filter({ hasText:'找货源' })
@@ -1177,7 +1181,7 @@ test('sourcing ledger stays in the same group with live counts, reasons and an i
       },
     } } },
   }))
-  await page.goto('/')
+  await page.goto('/#/?view=groups')
   const cards = page.locator('[data-board=operations] .overview-track-card')
   await expect(cards).toHaveCount(operationsGroups.length)
   const source = cards.filter({ hasText: '待重试' })
@@ -1249,7 +1253,7 @@ test('device details preserve the reference modal proportions and read real stat
   await page.route('**/api/v1/devices/sourcing-bindings', (route) => route.fulfill({
     json: [{ installation_id: 'install', device_id: 'd-1', host_name: 'host-2' }],
   }))
-  await page.goto('/')
+  await page.goto('/#/?view=groups')
   const issues = page.locator('.overview-control-bar .overview-hub-issue')
   await expect(issues).toHaveText(/5 项异常/)
   expect(reads).toBe(1)
@@ -1368,7 +1372,7 @@ test('old completed reports do not remain on AI cards and actual self-reported w
   await page.route('**/api/v1/ai-management/roles', (route) =>
     route.fulfill({ json: { connected, roles: connected ? [role] : [] } }),
   )
-  await page.goto('/')
+  await page.goto('/#/?view=groups')
   const rail = page.getByLabel('AI 岗位')
   await expect(rail.locator('.overview-role')).toHaveCount(1)
   await expect(rail).toContainText('运营中心选品')
@@ -1442,7 +1446,7 @@ test('registered AI roles keep distinct identities, they open the actual convers
     }
     return route.fulfill({ json: { id: 'wf_' + 'a'.repeat(32), status: responseState } })
   })
-  await page.goto('/')
+  await page.goto('/#/?view=groups')
   const rail = page.getByLabel('AI 岗位')
   await expect(rail.locator('.overview-role')).toHaveCount(1)
   await expect(rail.getByText('原上报名称')).toHaveCount(0)
@@ -1505,7 +1509,7 @@ test('AI management keeps its size and fades through long and empty lists', asyn
   await page.route('**/api/v1/ai-management/roles', (route) =>
     route.fulfill({ json: { connected: true, roles } }),
   )
-  await page.goto('/')
+  await page.goto('/#/?view=groups')
   await page.getByRole('button', { name: 'AI 管理', exact: true }).click()
   const dialog = page.locator('.overview-modal--fixed')
   const list = dialog.getByRole('region', { name: 'AI 账号列表' })
@@ -1565,7 +1569,7 @@ test('system selection and listing share active motion and stop when evidence ex
     workingUntil: new Date(start + 45_000).toISOString(), waitingUntil: null,
   }] }
   await stubBuiltSite(page, { actors: () => [], groupActors: () => [], systemActivity: () => system })
-  await page.goto('/')
+  await page.goto('/#/?view=groups')
   const board = page.locator('[data-board=operations]')
   const cards = board.locator('.overview-track-card')
   const active = cards.filter({ hasText: '找货源' })
@@ -1604,7 +1608,7 @@ test('listing uses real shop names and the shared active-first flow without doub
       { id: 'jst:30', published: 0, warehouse: 0, draft: 0, pending: 0, failed: 0 },
     ],
   }) })
-  await page.goto('/')
+  await page.goto('/#/?view=groups')
   const board = page.locator('[data-board=listing]')
   const track = board.getByLabel('店铺上架结果', { exact: true })
   const cards = track.locator('.overview-track-card')
@@ -1660,7 +1664,7 @@ test('listing shop totals and their details stay on Beijing today when the top p
       }], nextCursor: null }
     },
   })
-  await page.goto('/')
+  await page.goto('/#/?view=groups')
   const board = page.locator('[data-board=listing]')
   const card = board.locator('.overview-track-card').filter({ hasText: shop.name })
   const second = board.locator('.overview-track-card').filter({ hasText: other.name })
@@ -1734,7 +1738,7 @@ test('the listing refreshes progress in the background faster than the business 
       return snapshot
     },
   })
-  await page.goto('/')
+  await page.goto('/#/?view=groups')
   const board = page.locator('[data-board=listing]')
   const cards = board.locator('.overview-track-card')
   const water = cards.filter({ hasText: '水物语' })
@@ -1794,7 +1798,7 @@ test('server log drawer is opt-in, filters by ledger ID and keeps cursor bounds'
       nextCursor: second ? null : 'next-page', start: day, end: stamp, storageBytes: 1024, budgetBytes: 3000000000,
     } })
   })
-  await page.goto('/')
+  await page.goto('/#/?view=groups')
   await page.getByRole('button', { name: '系统日志' }).click()
   await expect(page.getByText('运营中心 · 候选移组')).toBeVisible()
   await page.getByRole('button', { name: '加载更多' }).click()
@@ -1835,7 +1839,7 @@ test('execution logs show separate steps and accept the original 32-character li
       summary: rows.map(({ source, category, level }) => ({ source, category, level, records: 1, occurrences: 1 })),
     } })
   })
-  await page.goto('/')
+  await page.goto('/#/?view=groups')
   await page.getByRole('button', { name: '系统日志' }).click()
   for (const text of ['聚水潭上架 · 转存图片', '工作站 · 优惠', '1688 采集 · 运费', '游客图搜 · 回执']) {
     await expect(page.getByText(text)).toBeVisible()
@@ -1847,4 +1851,318 @@ test('execution logs show separate steps and accept the original 32-character li
   await input.press('Enter')
   await expect(page.getByText('工作站 · 优惠')).toHaveCount(0)
   await expect(page.getByText('聚水潭上架 · 转存图片')).toBeVisible()
+})
+
+
+test('live overview links current AI, snapshots and receipts without writing business state', async ({
+  page,
+}, testInfo) => {
+  const writes: string[] = []
+  let groupsRead = 0,
+    fullRead = 0,
+    changed = false
+  page.on('request', (req) => {
+    if (req.method() !== 'GET') writes.push(req.method())
+    const url = new URL(req.url())
+    if (url.pathname === '/api/v1/reporting/groups') groupsRead++
+    if (isOverviewSummary(url)) fullRead++
+  })
+  await page.setViewportSize({ width: 1610, height: 962 })
+  await page.clock.install({ time: new Date(stamp) })
+  await page.clock.pauseAt(new Date(Date.parse(stamp) + 2000))
+  const shops = ['甲店', '乙店', '丙店', '丁店', '戊店'].map((name, index) => ({
+    id: 'jst:' + index,
+    name,
+    published: 12 - index,
+    warehouse: index,
+    draft: 0,
+    failed: 0,
+    pending: index === 2 ? 1 : 0,
+  }))
+  await stubBuiltSite(page, {
+    operationSnapshot: () => ({
+      observedAt: changed ? '2026-12-04T00:05:10+08:00' : stamp,
+      snapshotId: changed ? 'ops-2' : 'ops-1',
+      rows: operationsGroups.map((row) =>
+        changed
+          ? {
+              ...row,
+              snapshotId: 'ops-2',
+              productCount: row.id === '2' ? 8 : row.productCount,
+              name: row.id === '2' ? '新组名' : row.name,
+            }
+          : row,
+      ),
+    }),
+    listingProgress: () => ({ generatedAt: stamp, shops: [] }),
+    overview: (report) => ({
+      ...report,
+      logsEnabled: true,
+      listingShops: shops,
+      listing: { published: 50, warehouse: 10, draft: 0, pending: 1, failed: 0 },
+      verifiedPromotions: 7,
+      buckets: { published: [4, 6, 5, 12, 0, 16, 7], warehouse: [1, 3, 1, 1, 2, 1, 1] },
+    }),
+    actors: () => [
+      {
+        acceptedAt: stamp,
+        leaseState: 'active',
+        event: {
+          source: 'operations-center',
+          eventType: 'actor.status',
+          status: 'working',
+          actor: { id: 'new-ai', name: '新岗位' },
+          group: { id: '2', name: '旧组名' },
+          detail: { completedCount: changed ? 5 : 3, totalCount: 8 },
+        },
+      },
+    ],
+  })
+  await page.goto('/')
+  const group = page.locator('.live-group').filter({ hasText: '新岗位' })
+  const actor = page.locator('.live-actor').filter({ hasText: '新岗位' })
+  await expect(group).toContainText('找货源')
+  await expect(actor).toContainText('找货源')
+  await expect(actor).toContainText('3 / 8')
+  await actor.hover()
+  await expect(group).toHaveAttribute('data-focus', 'true')
+  await expect(page.locator('.live-kpi').nth(2)).toContainText('7')
+  await expect(page.locator('.live-belt .app-fade-scroll')).toHaveAttribute('data-fade-end', 'true')
+  await page.clock.runFor(5100)
+  expect(groupsRead).toBe(1)
+  changed = true
+  await page.clock.runFor(5100)
+  await expect(group).toContainText('新组名')
+  await expect(group.locator('em')).toHaveText('-1')
+  await expect(actor).toContainText('新组名')
+  await expect(actor).toContainText('5 / 8')
+  expect(fullRead).toBe(1)
+  expect(groupsRead).toBe(2)
+  await page.mouse.move(1, 1)
+  for (const width of [1610, 1024, 375]) {
+    await page.setViewportSize({ width, height: 962 })
+    await page.clock.runFor(100)
+    expect(
+      await page.locator('.is-live').evaluate((el) => el.scrollWidth - el.clientWidth),
+    ).toBeLessThanOrEqual(2)
+    await page.screenshot({ path: testInfo.outputPath('live-' + width + '.png') })
+  }
+  await page.getByRole('button', { name: '店铺明细' }).click()
+  await page.getByPlaceholder('店名或店铺编号').fill('丙店')
+  await expect(page.locator('.live-shops tbody tr')).toHaveCount(1)
+  expect(writes).toEqual([])
+})
+
+test('the ledger loads on demand and passes only an explicit task ID to logs', async ({ page }) => {
+  const id = '29b37be3-156a-479c-9104-92b271cf1274'
+  await stubBuiltSite(page, {
+    overview: (r) => ({ ...r, logsEnabled: true }),
+    listingProgress: () => ({ generatedAt: stamp, shops: [] }),
+  })
+  const queries: URL[] = []
+  await page.route('**/reporting/inspection?**', (route) => {
+    const url = new URL(route.request().url())
+    queries.push(url)
+    return route.fulfill({
+      json: {
+        coverage: 'complete',
+        ledger: {
+          asOf: 1790000000,
+          items: [
+            {
+              ledgerTaskId: id,
+              source: 'operations-center',
+              kind: '自定义任务',
+              state: 'review',
+              step: '核对回执',
+              objectId: 'p1',
+              objectType: 'product',
+              createdAt: 1790000000,
+            },
+          ],
+        },
+      },
+    })
+  })
+  const logs: URL[] = []
+  await page.route('**/reporting/logs?**', (route) => {
+    logs.push(new URL(route.request().url()))
+    return route.fulfill({
+      json: {
+        items: [],
+        summary: [],
+        nextCursor: null,
+        start: stamp,
+        end: stamp,
+        storageBytes: 1,
+        budgetBytes: 2,
+      },
+    })
+  })
+  await page.goto('/')
+  await expect(page.locator('.live-home')).toBeVisible()
+  expect(queries).toHaveLength(0)
+  await page.getByRole('navigation').getByText('任务账本').click()
+  await expect(page.getByText('自定义任务')).toBeVisible()
+  expect(queries[0].searchParams.get('view')).toBe('ledger')
+  expect(logs).toHaveLength(0)
+  await page.getByText(id).click()
+  await expect.poll(() => queries[1]?.searchParams.get('ledgerTaskId')).toBe(id)
+  await page.getByText('查日志').click()
+  await expect.poll(() => logs[0]?.searchParams.get('ledgerTaskId')).toBe(id)
+})
+
+test('live groups keep different systems separate through disconnect, late response and lease expiry', async ({
+  page,
+}, testInfo) => {
+  const epoch = Date.parse(stamp)
+  await page.clock.install({ time: new Date(stamp) })
+  await page.clock.pauseAt(new Date(epoch + 2000))
+  await page.setViewportSize({ width: 1610, height: 962 })
+  const library = {
+    source: 'product-library',
+    collection: 'product-groups',
+    snapshotId: 'library-5',
+    observedAt: stamp,
+    completedAt: stamp,
+    groupCount: 2,
+    productCount: 45,
+  }
+  const stores = ['青瓷', '绿洲', '晨星', '拾光', '蓝海'].map((name, i) => ({
+    name,
+    id: 'jst:' + i,
+    published: 25 - i * 4,
+    warehouse: 8 - i,
+    draft: 0,
+    pending: i === 0 ? 2 : 0,
+    failed: 0,
+  }))
+  const actors: ActorReport[] = [
+    ['operations-center', '2', '采购 AI', '找货源'],
+    ['product-library', '2', '属性 AI', '上架准备'],
+    ['product-library', '2', '改图 AI', '上架准备'],
+  ].map(([source, id, name, group], i) => ({
+    acceptedAt: stamp,
+    leaseState: 'active',
+    event: {
+      eventType: 'group.status',
+      source,
+      occurredAt: stamp,
+      actor: { id: 'a' + i, name },
+      group: { id, name: group },
+      status: 'working',
+      detail: {
+        completedCount: 19 - i * 4,
+        totalCount: 24,
+        leaseUntil: new Date(epoch + 30000).toISOString(),
+      },
+    },
+  }))
+  await stubBuiltSite(page, {
+    actors: () => [],
+    groupActors: () => actors,
+    listingProgress: () => ({ generatedAt: stamp, shops: [] }),
+    overview: (report) => ({
+      ...report,
+      logsEnabled: true,
+      groups: [...report.groups, library],
+      listingShops: stores,
+      listing: { published: 85, warehouse: 30, draft: 0, failed: 0, pending: 2 },
+      verifiedPromotions: 12,
+      buckets: { published: [5, 8, 0, 17, 10, 6, 8, 12, 19], warehouse: [4, 1, 6, 0, 1, 5, 5, 0, 8] },
+    }),
+    systemActivity: () => ({
+      generatedAt: stamp,
+      items: [
+        {
+          source: 'operations-center',
+          groupId: '1',
+          observedAt: stamp,
+          idle: false,
+          waitingUntil: null,
+          workingUntil: new Date(epoch + 30000).toISOString(),
+          counts: { collection: { working: 2, waiting: 0, unknown: 0, paused: 0 } },
+        },
+      ],
+    }),
+  })
+  await page.route('**/api/v1/reporting/groups?**', (route) =>
+    new URL(route.request().url()).searchParams.get('source') === 'product-library'
+      ? route.fulfill({
+          json: {
+            items: [
+              { id: '2', name: '上架准备', productCount: 30, snapshotId: 'library-5' },
+              { id: '4', name: '收纳用品', productCount: 15, snapshotId: 'library-5' },
+            ],
+            total: 2,
+          },
+        })
+      : route.fallback(),
+  )
+  await page.route('**/api/v1/devices/watchdog-overview', (route) =>
+    route.fulfill({
+      json: [
+        {
+          device_enabled: true,
+          device_id: 'test-mac',
+          device_name: '测试 Mac',
+          connection_status: 'online',
+          last_seen_at: stamp,
+          items: [{ id: 'worker', name: '工作站', kind: 'rpa', state: 'running' }],
+        },
+      ],
+    }),
+  )
+  await page.route('**/api/v1/devices/local-shop-overview', (route) =>
+    route.fulfill({
+      json: [
+        {
+          device_id: 'test-mac',
+          device_enabled: true,
+          device_name: '测试 Mac',
+          shops: stores.map((shop) => ({
+            local_shop_id: shop.id,
+            platform_shop_id: 'test-' + shop.id,
+            shop_name: shop.name,
+            platform: 'douyin',
+            session_status: 'valid',
+            status_observed_at: stamp,
+            compass_session_status: 'valid',
+            compass_status_observed_at: stamp,
+          })),
+        },
+      ],
+    }),
+  )
+  await page.route('**/api/v1/devices/sourcing-account-overview', (route) =>
+    route.fulfill({ json: { items: [] } }),
+  )
+  await page.route('**/api/v1/devices/sourcing-bindings', (route) => route.fulfill({ json: [] }))
+  await page.goto('/')
+  const group = page.locator('.live-group').filter({ hasText: '上架准备' })
+  await expect(group).toContainText('属性 AI、改图 AI')
+  await expect(group).not.toContainText('采购 AI')
+  await expect(page.locator('.live-actor').filter({ hasText: '采集中' })).toContainText('进行中 2')
+  await expect(page.locator('.live-actor')).toHaveCount(4)
+  await page.clock.runFor(500)
+  await page.screenshot({ path: testInfo.outputPath('linked-board.png') })
+  await page.route('**/reporting/overview?view=flow', (route) =>
+    route.fulfill({
+      json: {
+        generatedAt: new Date(epoch - 5000).toISOString(),
+        items: [],
+        groups: [],
+      },
+    }),
+  )
+  await page.clock.runFor(5500)
+  await expect(group).toBeVisible()
+  await expect(page.locator('.live-actor').filter({ hasText: '采集中' })).toHaveCount(1)
+  await page.route('**/reporting/group-actors?**', (route) => route.fulfill({ status: 503, json: {} }))
+  await page.clock.runFor(5500)
+  await expect(page.getByText('AI 上报未更新')).toBeVisible()
+  await page.clock.runFor(21000)
+  await expect(group).toHaveAttribute('data-active', 'false')
+  await expect(page.locator('.live-actor').filter({ hasText: '采集中' })).toHaveCount(0)
+  await expect(page.locator('.live-actor').filter({ hasText: '待确认' })).toHaveCount(3)
 })
