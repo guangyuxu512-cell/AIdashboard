@@ -121,6 +121,49 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(c.tree(self.live),self.req["previous"])
         self.assertTrue((self.root/"returned").exists())
 
+    @patch.object(c, 'bit')
+    def test_browser_gone_during_plugin_activation(self, bit):
+        self.exchange()
+        self.active.clear()
+        self.prog = c.Collector(self.root,self.live,self.prog.targets)
+        self.prog.now += 220
+        self.prog.cycle({})
+        self.assertEqual(c.application(self.live),'0.4.9')  # old heartbeat is still online
+        for row in self.rows.values(): row.update(online=False)
+        self.rows['10']['hasActiveTask'] = True
+        self.prog.cycle({})
+        self.assertEqual(c.application(self.live),'0.4.9')
+        self.rows['10']['hasActiveTask'] = False
+        self.prog.cycle({})
+        self.prog.cycle({})
+        self.assertEqual(c.tree(self.live),self.req['previous'])
+        self.assertFalse(self.prog.journal.exists())
+        self.assertEqual(bit.call_count,2)
+        self.assertEqual({call.args[1]['id'] for call in bit.call_args_list},{'1'*32,'2'*32})
+
+    @patch.object(c, 'bit')
+    def test_lost_window_in_activation_does_not_swap_under_a_busy_peer(self,bit):
+        self.exchange()
+        self.active.pop('10')
+        self.rows['10'].update(online=False)
+        self.prog.cycle({})
+        self.assertEqual(c.application(self.live),'0.4.9')
+        self.acknowledge('46','0.4.9')
+        self.rows['46']['hasActiveTask'] = True
+        self.prog.cycle({})
+        self.assertEqual(c.application(self.live),'0.4.9')
+        self.rows['46']['hasActiveTask'] = False
+        self.acknowledge('46','0.3.0')
+        self.prog.cycle({})
+        self.assertEqual(c.application(self.live),'0.4.9')
+        self.acknowledge('46','0.4.9')
+        self.prog.cycle({})
+        self.assertEqual(c.application(self.live),'0.4.8')
+        self.acknowledge('46','0.4.8')
+        self.prog.cycle({})
+        self.assertEqual(bit.call_count,1)
+        self.assertEqual(bit.call_args.args[1]['id'],'1'*32)
+
     def test_tamper_and_downgrade(self):
         (self.stage/'background.js').write_text('changed')
         with self.assertRaises(ValueError):

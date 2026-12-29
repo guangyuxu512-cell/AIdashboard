@@ -207,13 +207,17 @@ class Collector:
             return '正在更新'
         if not tx.get('returning') and active == tx['active'] and all(ready(rows[n], tx['target'], tx['ticket']) for n in active):
             return self.finish(tx, True)
-        if expired or tx.get('returning'):
-            # No forced restart. Roll back only under a verified, fresh idle barrier.
+        if expired or tx.get('returning') or active != tx['active']:
+            # A lost browser cannot acknowledge activation with its original PID.
+            # Require a fresh acknowledgement from every remaining consumer and
+            # prove the missing profiles have gone offline before returning.
             if not tx.get('returning') or self.now >= tx['until']-40:
                 tx.update(ticket=secrets.token_hex(16), until=self.now + 260, returning=True)
                 write(self.journal, tx)
             self.mark(self.folder, tx, 'prepare', tx['before'])
-            if active == tx['active'] and all(ready(rows[n], rows[n].get('extensionVersion'), tx['ticket']) for n in active):
+            idle = all(r.get('hasActiveTask') is False and r.get('online') is (n in active) for n,r in rows.items())
+            if (idle and active.keys() <= tx['active'].keys() and all(active.values()) and
+                    all(any(ready(rows[n], v, tx['ticket']) for v in (tx['before'], tx['target'])) for n in active)):
                 self.mark(self.stage, tx, 'activate', tx['before'])
                 require(consumers(self.folder, self.targets) == active)
                 swap(self.folder, self.stage)
