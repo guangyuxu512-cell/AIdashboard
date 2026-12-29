@@ -111,6 +111,16 @@ let restored = CollectorMonitor()
 precondition(restored.stopped == true)
 restored.setStopped(false)
 precondition(initial.stopped == false)
+let folder = support.appendingPathComponent("updates/collector")
+let resources = folder.appendingPathComponent("resources-v1.json")
+let sample = #"{"schema":1,"samples":[{"at":1,"free":42.4,"swap":1024,"rss":{"manager":18,"10":930},"pressure":1}]}"#
+try Data(sample.utf8).write(to:resources)
+precondition(initial.resourceLines().first!.contains("内存压力正常"))
+precondition(initial.resourceLines().last!.contains("10 号 930"))
+let events = #"{"events":[{"at":1,"reason":"cache","seq":"10","before":1048576,"after":0}]}"#
+try Data(events.utf8).write(to:folder.appendingPathComponent("state.json"))
+precondition(initial.recent().first!.contains("网页缓存"))
+print("resource samples and maintenance results in existing history")
 var launches = 0
 for _ in 1...3 {
     _ = host.ensureRunning { ok in precondition(ok); launches += 1 }

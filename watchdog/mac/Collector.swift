@@ -43,7 +43,7 @@ final class CollectorMonitor: NSObject {
     private struct Snapshot: Decodable {
         let pids: [String:Int32]
         let version, text: String
-        let needsBrowser: Bool?
+        let needsBrowser, checkingCare: Bool?
         let choices: [String:String]
         let selected, focus: [String:Int32]
     }
@@ -104,12 +104,43 @@ final class CollectorMonitor: NSObject {
 
     deinit { for entry in watches.values { close(entry.fd) } }
 
+    func resourceLines() -> [String] {
+        struct Sample: Decodable {
+            let at, free: Double
+            let pressure, swap: Int
+            let rss: [String:Int]
+        }
+        struct Report: Decodable { let schema: Int; let samples: [Sample] }
+        let file = channel.appendingPathComponent("resources-v1.json")
+        guard let bytes = try? Data(contentsOf:file),
+              let report = try? JSONDecoder().decode(Report.self,from:bytes),
+              report.schema == 1, let v = report.samples.last else { return [] }
+        let date = DateFormatter()
+        date.dateFormat = "MM-dd HH:mm:ss"
+        let status = [1:"正常",2:"偏高",4:"紧张"][v.pressure] ?? "未确认"
+        let labels = ["manager":"管家","workstation":"工作站","listing":"上架","bit":"比特主程序"]
+        let apps = v.rss.keys.sorted().map { key in
+            "\(labels[key] ?? (key + " 号")) \(v.rss[key]!)"
+        }
+        let stamp = date.string(from:Date(timeIntervalSince1970:v.at))
+        return ["\(stamp)   内存压力\(status)   交换 \(v.swap) MiB   磁盘可用 \(v.free)%",
+                "进程驻留内存估算（MiB）   " + apps.joined(separator:"   ")]
+    }
+
     func recent() -> [String] {
-        struct Item: Decodable { let at: Double; let reason: String; let seq: String? }
+        struct Item: Decodable {
+            let at: Double
+            let reason: String
+            let seq: String?
+            let before, after: Int64?
+        }
         struct Record: Decodable { let events: [Item] }
         let path = channel.appendingPathComponent("state.json")
         guard let data = try? Data(contentsOf:path), let state = try? JSONDecoder().decode(Record.self,from:data) else { return [] }
-        let names = ["enrolled":"已接管","quit":"正常关闭","unknown":"退出原因待核实","crash":"异常退出",
+        let names = ["memory":"已请求回收闲置内存，网页脚本用量","cache":"已请求清理网页缓存，磁盘占用",
+                     "careSkipped":"条件变化，已跳过维护","careUnknown":"维护结果待核实，未重发",
+                     "careFault":"资源巡检暂不可用，采集照常运行",
+                     "enrolled":"已接管","quit":"正常关闭","unknown":"退出原因待核实","crash":"异常退出",
                      "interactive":"显示登录窗口","opening":"准备打开比特窗口","manual":"手动打开比特窗口",
                      "background":"转到后台","waitIdle":"等待本窗口空闲","cancel":"保留原窗口",
                      "restart":"重新打开","recovered":"进程已恢复","preparing":"等待更新","returned":"更新已退回","updated":"更新完成",
@@ -119,7 +150,13 @@ final class CollectorMonitor: NSObject {
         format.dateFormat = "MM-dd HH:mm:ss"
         return state.events.suffix(50).reversed().map { row in
             let window = row.seq.map { " · 窗口 " + $0 } ?? ""
-            return format.string(from:Date(timeIntervalSince1970:row.at)) + "   抖音采集" + window + "   " + (names[row.reason] ?? "绑定变更")
+            let title = names[row.reason] ?? "绑定变更"
+            let stamp = format.string(from:Date(timeIntervalSince1970:row.at))
+            var detail = ""
+            if let a = row.before, let b = row.after {
+                detail = String(format:" %.2f → %.2f MiB",Double(a)/1048576,Double(b)/1048576)
+            }
+            return stamp + "   抖音采集" + window + "   " + title + detail
         }
     }
 
@@ -154,6 +191,7 @@ final class CollectorMonitor: NSObject {
                 guard let owner = self else { return }
                 owner.busy = false
                 guard let state = row else { owner.summary="需核对连接"; return }
+                if state.checkingCare == true { owner.next = Date().addingTimeInterval(2) }
                 if owner.stopped == false {
                     for (seq, pid) in state.focus where pid > 1 && state.pids[seq] == pid {
                         guard let key = state.choices[seq], owner.selected[key] == 0, sent[key] == 0 else { continue }

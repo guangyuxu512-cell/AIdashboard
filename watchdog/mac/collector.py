@@ -5,6 +5,7 @@ import os
 import plistlib
 import re
 import secrets
+import subprocess
 import sys
 import time
 import urllib.error
@@ -13,6 +14,7 @@ from pathlib import Path
 
 if __package__ is None and __name__ == '__main__':
     sys.path.insert(0, str(Path(__file__).resolve().parent))
+from resources import Resources, page_endpoint
 from release import hardware, require, run, swap, ticket, tree, write
 
 SIGNAL = 'siyu-update.json'
@@ -127,7 +129,9 @@ def hidden(pid):
 
 
 class Collector:
-    def __init__(self, root, folder, targets):
+    def __init__(self, root, folder, targets, resources=None):
+        self.resources = resources
+        self.choices = {}
         self.root, self.folder, self.targets = root, folder, targets
         self.offer, self.journal = root / 'offer', root / 'transaction.json'
         self.stage = self.offer / 'extension'
@@ -142,9 +146,10 @@ class Collector:
         self.focus = {}
         choices = {n: hashlib.sha256(f"{n}:{t['profile']}:{t['window']}".encode()).hexdigest()
                    for n, t in self.targets.items()}
+        self.choices = choices
         self.manual = {n: selected[k] for n, k in choices.items() if k in selected}
         result = self.cycle(exited)
-        return dict(result, choices=choices, focus=self.focus,
+        return dict(result, checkingCare=bool(self.state.get('care')), choices=choices, focus=self.focus,
                     selected={choices[n]: pid for n, pid in self.manual.items()})
 
     def reconcile_selection(self, active, rows):
@@ -163,8 +168,11 @@ class Collector:
             if auth or seq in self.state.get('interactive', []):
                 del self.manual[seq]
 
-    def event(self, reason, seq=None):
-        self.state['events'] = (self.state['events'] + [dict(at=self.now, reason=reason, seq=seq)])[-500:]
+    def event(self, reason, seq=None, sizes=None):
+        entry = dict(at=self.now, reason=reason, seq=seq)
+        if sizes:
+            entry.update(before=sizes[0], after=sizes[1])
+        self.state['events'] = (self.state['events'] + [entry])[-500:]
         write(self.record, self.state)
 
     def mark(self, folder, tx, phase, version):
@@ -372,6 +380,110 @@ class Collector:
             write(flag, dict(schema=1, phase='prepare', view='stop', ticket=tx['ticket'], until=tx['until'],
                              windows=[self.targets[n]['window'] for n in active]))
 
+    def sample(self, active):
+        if not self.resources:
+            return False
+        owners = {n: self.choices[n]+':'+str(pid) for n, pid in active.items() if pid}
+        try:
+            return self.resources.sample(self.now, active, owners)
+        except Exception:
+            self.resource_fault()
+            return False
+
+    def resource_fault(self):
+        if not any(x['reason'] == 'careFault' and self.now-300 < x['at'] <= self.now
+                   for x in self.state['events'][-20:]):
+            self.event('careFault')
+
+    def maintain(self, active, rows, version, stop, sampled):
+        """Maintenance is optional. A missing sample must never disable supervision."""
+        tx = self.state.get('care')
+        flag = self.folder / SIGNAL
+        if tx:
+            self.continue_care(tx, active, rows, version, stop, flag)
+            return
+        if not sampled:
+            return
+        if (stop or self.manual or self.state.get('view') or self.state.get('drain') or
+                self.state.get('pending') or set(active) != set(self.targets) or
+                self.offer.exists() or self.journal.exists() or flag.exists() or
+                tuple(map(int, version.split('.'))) < (0, 4, 9)):
+            return
+        eligible = {n: self.targets[n] for n, pid in active.items()
+                    if pid and self.targets[n].get('background') and n not in self.state.get('interactive', [])
+                    and rows[n].get('online') is True and rows[n].get('hasActiveTask') is False
+                    and rows[n].get('state') == 'ready' and not rows[n].get('reason')
+                    and rows[n].get('extensionVersion') == version}
+        selected = self.resources.pick(eligible)
+        if not selected:
+            return
+        action, seq = selected
+        if not hidden(active[seq]) or stopped(self.root) or tree(self.folder) != self.state['verified']:
+            return
+        target = eligible[seq]
+        # Reuse the plugin's existing per-window receipt fence. Never pause peers.
+        self.resources.reserve(action, seq, self.now)
+        marker = dict(schema=1, phase='prepare', view='maintenance', ticket=secrets.token_hex(16),
+                      windows=[target['window']], until=self.now+90)
+        self.state['care'] = dict(action=action, seq=seq, owner=self.choices[seq]+':'+str(active[seq]), version=version, marker=marker)
+        write(self.record, self.state)
+        write(flag, marker)
+
+    def continue_care(self, tx, active, rows, version, stop, flag):
+        seq, marker = tx['seq'], tx['marker']
+        observed = json.loads(flag.read_bytes()) if flag.exists() else {}
+        if (observed != marker or marker['phase'] != 'prepare' or self.now >= marker['until'] or
+                self.now < marker['until']-90):
+            if observed.get('ticket') == marker['ticket'] and observed.get('view') == 'maintenance':
+                flag.unlink()
+            del self.state['care']
+            if marker['phase'] == 'prepare':
+                self.event('careUnknown' if tx.get('issued') else 'careSkipped', seq)
+            else:
+                write(self.record, self.state)
+            return
+        target, pid = self.targets.get(seq), active.get(seq)
+        r = rows.get(seq, {})
+        cancelled = (tx.get('issued') or not self.resources or stop or self.manual or not pid or not target or
+                     not target.get('background') or self.choices[seq]+':'+str(pid) != tx['owner']
+                     or self.offer.exists() or self.journal.exists() or version != tx['version']
+                     or r.get('online') is not True or r.get('hasActiveTask') is not False
+                     or r.get('state') not in ('ready', 'paused') or r.get('reason') == AUTH
+                     or self.now >= marker['until']-15)
+        if not cancelled and not ready(r, version, marker['ticket']):
+            return
+        reason, sizes = 'careUnknown' if tx.get('issued') else 'careSkipped', None
+        try:
+            if cancelled:
+                return
+            profile = target['profile']
+            port = bit('ports', {})[profile]
+            endpoint = page_endpoint(self.resources.home, profile, pid, port, request)
+            latest = status(self.root, self.targets)[seq]
+            config = json.loads((self.root/'bindings.json').read_bytes())
+            if (not ready(latest, version, marker['ticket']) or latest.get('reason') == AUTH
+                    or profiles(config).get(seq) != target or stopped(self.root)
+                    or self.offer.exists() or self.journal.exists() or self.folder.name != config['directory']
+                    or tree(self.folder, SIGNAL) != self.state['verified']
+                    or consumers(self.folder, self.targets).get(seq) != pid or not hidden(pid)
+                    or json.loads(flag.read_bytes()) != marker or not self.resources.needed(tx['action'])
+                    or time.time() >= marker['until']-8):
+                return
+            # An interrupted or indeterminate command is never repeated.
+            tx['issued'] = True
+            write(self.record, self.state)
+            reason = 'careUnknown'
+            sizes = self.resources.perform(tx['action'], profile, endpoint)
+            reason = tx['action']
+        except (OSError, KeyError, ValueError, subprocess.SubprocessError):
+            # Never retry a command with an unknown result.
+            pass
+        finally:
+            if json.loads(flag.read_bytes()) == marker:
+                marker.update(phase='activate', live=False)
+                write(flag, marker)
+            self.event(reason, seq, sizes)
+
     def cycle(self, exited):
         stop = stopped(self.root)
         version = application(self.folder)
@@ -386,6 +498,7 @@ class Collector:
         except urllib.error.URLError as exc:
             if not isinstance(exc.reason, ConnectionRefusedError):
                 raise
+            self.sample({})
             if not stop and not self.state.get('waitingBit'):
                 self.state['waitingBit'] = True
                 self.event('bitDown')
@@ -405,15 +518,24 @@ class Collector:
             if active.get(seq) or seq not in self.targets:
                 del pending[seq]
                 self.event('recovered' if seq in active else 'unbound', seq)
+        sampled = self.sample(active) if not self.state.get('care') else False
         rows = status(self.root, self.targets)
         self.reconcile_selection(active, rows)
+        try:
+            self.maintain(active, rows, version, stop, sampled)
+        except Exception:
+            # A sample, local browser or disk can be unavailable. The idle ticket
+            # expires in the plugin even if this process dies before releasing it.
+            self.resource_fault()
         label = ''
-        if self.state.get('view') or (not stop and not self.state.get('drain')):
+        if self.state.get('care'):
+            label = '正在核对空闲窗口'
+        elif self.state.get('view') or (not stop and not self.state.get('drain')):
             label = self.change_view(active, rows)
         if not self.state.get('view') and not label and not self.state.get('drain') and (
                 self.journal.exists() or (not stop and 0 not in active.values())):
             label = self.upgrade(active, rows)
-        if not self.journal.exists() and not self.state.get('view') and (stop or self.state.get('drain')):
+        if not self.journal.exists() and not self.state.get('view') and not self.state.get('care') and (stop or self.state.get('drain')):
             self.drain(active, rows, version, stop)
         if stop:
             return dict(pids=active, text=label or ('等待采集安全退出' if active else '已停止采集'), version=version)
@@ -426,7 +548,11 @@ class Collector:
             why = pending.setdefault(seq, dict(at=self.now, tries=0))
             if why['at'] > self.now or seq in consumers(self.folder, self.targets):
                 continue
-            require(tree(self.folder) == self.state['verified'])
+            care = self.state.get('care')
+            if care:
+                if seq == care['seq'] or json.loads((self.folder/SIGNAL).read_bytes()) != care['marker']:
+                    continue
+            require(tree(self.folder, SIGNAL if care else None) == self.state['verified'])
             if stopped(self.root):
                 break
             why.update(at=self.now + min(300, 30 * 2 ** min(why['tries'], 4)), tries=why['tries'] + 1)
@@ -457,7 +583,7 @@ def main():
         require(re.fullmatch('[0-9a-f-]{36}', config['directory']))
         folder = library / 'BitBrowser/BitExtensions' / config['directory']
         require(folder.resolve(strict=True) == folder)
-        c = Collector(root, folder, targets)
+        c = Collector(root, folder, targets, Resources(Path.home(), root / 'resources-v1.json'))
         if 'verified' not in c.state:
             require(tree(folder) == config['installed'])
             c.state['verified'] = config['installed']

@@ -3,7 +3,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import collector as c
@@ -206,6 +206,118 @@ class CollectorTests(unittest.TestCase):
         self.rows['10']['extensionVersion'] = '0.4.9'
         self.rows['53'] = self.rows['10'].copy()
         c.write(self.prog.record, self.prog.state)
+
+    def begin_maintenance(self, action='memory'):
+        self.three_windows()
+        self.rows['46']['hasActiveTask'] = True
+        self.rows['53'].update(state='setup', reason='waiting')
+        self.obj = self.prog.resources = Mock()
+        self.obj.sample.return_value = True
+        self.obj.pick.return_value = action,'10'
+        self.obj.perform.return_value = 2048,1024
+        self.obj.needed.return_value = True
+        self.obj.home = self.root
+        self.active_cmd = self.enter('bit', {'1'*32:'4040'})
+        self.enter('profiles', self.prog.targets)
+        self.enter('hidden', True)
+        self.enter('page_endpoint','ws://127.0.0.1:4040/devtools/page/'+'f'*32)
+        c.write(self.root/'bindings.json',dict(directory=self.live.name))
+        self.prog.poll({}, {})
+        self.obj.pick.assert_called_once_with({'10':self.prog.targets['10']})
+        marker=json.loads((self.live/c.SIGNAL).read_bytes())
+        self.assertEqual(marker['windows'],['a'*32])
+        self.assertEqual(marker['view'],'maintenance')
+        self.obj.sample.return_value = False
+        self.acknowledge('10','0.4.9')
+
+    def enter(self,name,value):
+        patched=patch.object(c,name,return_value=value)
+        self.addCleanup(patched.stop)
+        return patched.start()
+
+    def test_only_acknowledged_idle_profile_maintained_then_explicitly_released(self):
+        self.begin_maintenance()
+        self.prog.poll({}, {})
+        self.obj.perform.assert_called_once()
+        self.assertEqual(self.obj.perform.call_args.args[:2], ('memory','1'*32))
+        self.assertFalse(json.loads((self.live/c.SIGNAL).read_bytes())['live'])
+        self.assertEqual(self.prog.state['events'][-1]['after'],1024)
+        self.prog.poll({}, {})
+        self.assertFalse((self.live/c.SIGNAL).exists())
+        self.assertEqual([x.args[0] for x in self.active_cmd.call_args_list], ['ports'])
+
+    def test_receipt_pending_or_inflight_skips_maintenance(self):
+        self.begin_maintenance()
+        self.rows['10']['updateTicket']='b'*32
+        self.prog.poll({}, {})
+        self.rows['10']['hasActiveTask']=True
+        self.prog.poll({}, {})
+        self.obj.perform.assert_not_called()
+        self.assertFalse(json.loads((self.live/c.SIGNAL).read_bytes())['live'])
+
+    def test_login_challenge_wins_while_confirming(self):
+        self.begin_maintenance('cache')
+        later=dict(self.rows, **{'10':dict(self.rows['10'], reason=c.AUTH)})
+        with patch.object(c,'status',side_effect=[self.rows,later]):
+            self.prog.poll({}, {})
+        self.obj.perform.assert_not_called()
+        self.assertEqual(self.prog.state['events'][-1]['reason'],'careSkipped')
+
+    def test_expired_marker_does_not_block_update_or_close(self):
+        self.begin_maintenance()
+        self.prog.now += 91
+        self.prog.poll({}, {})
+        self.obj.perform.assert_not_called()
+        self.assertFalse((self.live/c.SIGNAL).exists())
+        self.assertNotIn('care',self.prog.state)
+
+    def test_restart_after_issue_is_not_a_replay(self):
+        self.begin_maintenance()
+        self.prog.state['care']['issued']=True
+        c.write(self.prog.record,self.prog.state)
+        fresh=c.Collector(self.root,self.live,self.prog.targets,self.obj)
+        fresh.poll({}, {})
+        self.obj.perform.assert_not_called()
+        self.assertEqual(fresh.state['events'][-1]['reason'],'careUnknown')
+
+    def test_release_on_error_no_restart_or_double_release(self):
+        self.begin_maintenance('cache')
+        self.obj.perform.side_effect=TimeoutError()
+        self.prog.poll({}, {})
+        self.prog.poll({}, {})
+        self.obj.perform.assert_called_once()
+        self.assertFalse((self.live/c.SIGNAL).exists())
+        self.assertIn('careUnknown',[x['reason'] for x in self.prog.state['events']])
+        self.assertEqual(self.active,{'10':100,'46':101,'53':102})
+
+    def test_last_moment_process_change(self):
+        self.begin_maintenance()
+        with patch.object(c,'consumers',side_effect=[self.active, dict(self.active, **{'10':800})]):
+            self.prog.poll({}, {})
+        self.obj.perform.assert_not_called()
+
+    def test_stop_and_menu_take_priority(self):
+        self.begin_maintenance()
+        self.prog.poll({}, {self.prog.choices['10']:0})
+        self.obj.perform.assert_not_called()
+        self.assertFalse(json.loads((self.live/c.SIGNAL).read_bytes())['live'])
+
+    def test_pressure_has_already_recovered(self):
+        self.begin_maintenance()
+        self.obj.needed.return_value=False
+        self.prog.poll({}, {})
+        self.obj.perform.assert_not_called()
+
+    def test_invalid_sample_never_disables_supervision(self):
+        self.three_windows()
+        self.prog.resources=Mock()
+        self.prog.resources.sample.side_effect=OSError()
+        self.active.pop('10')
+        self.rows['10']['online']=False
+        with patch.object(c,'hidden',return_value=True),patch.object(c,'bit') as api:
+            self.prog.poll({}, {})
+            self.assertEqual(api.call_args.args[0],'open')
+            self.assertEqual(api.call_args.args[1]['id'],'1'*32)
 
     def switch(self, pause):
         c.write(self.root/'run-v1.json', dict(schema=1, stopped=pause))

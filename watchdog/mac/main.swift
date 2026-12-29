@@ -66,7 +66,7 @@ private final class Agent: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func refresh() {
         let events = collector.recent()
         let rows = history.data.records.reversed().map(\.description)
-        text?.string=(events + rows).joined(separator:"\n\n")
+        text?.string=(collector.resourceLines() + events + rows).joined(separator:"\n\n")
         text?.scrollToBeginningOfDocument(nil)
     }
     @objc func logs() {
