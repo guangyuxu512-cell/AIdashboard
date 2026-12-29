@@ -82,6 +82,8 @@ export interface ReportingEvent {
 
 export interface OverviewReport {
   logsEnabled?: boolean
+  buckets?: Record<string, number[]>
+  verifiedPromotions?: number | null
   startDate: string
   endDate: string
   generatedAt: string
@@ -116,6 +118,7 @@ export interface ActorReport {
     group: { id: string | null; name: string | null } | null
     status: string
     detail: {
+      ledgerTaskId?: unknown
       completedCount?: unknown
       totalCount?: unknown
       reasonCode?: unknown

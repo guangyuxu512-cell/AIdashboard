@@ -12,8 +12,8 @@ from app.modules.access.contracts import HumanPrincipal
 from app.modules.reporting.api import get_reporting_principal
 from app.modules.reporting.database import ReportingBase, get_reporting_session
 from app.modules.reporting.exceptions import ReportingConflict
-from app.modules.reporting.models import ReportingSourceToken
-from app.modules.reporting.overview import read_overview
+from app.modules.reporting.models import LedgerDaily, ReportingEvent, ReportingSourceToken
+from app.modules.reporting.overview import read_flow, read_overview
 from app.modules.reporting.schemas import EventCreate
 from app.modules.reporting.service import ReportingService
 
@@ -68,6 +68,11 @@ def test_period_deduplicates_with_beijing_day_and_current_snapshot(store):
         assert today.groups[0].snapshot_id == "snapshot-2"
         assert today.groups[0].group_count == 2
         assert today.groups[0].product_count == 9
+        assert read_flow(session, now=now).groups == today.groups
+        assert today.buckets["candidates"] == [1, 0, 0, 0, 0, 0]
+        assert week.buckets["candidates"] == [0, 0, 0, 0, 0, 1, 0]
+        assert today.verified_promotions is None
+        assert all(item.accepted_at.tzinfo is not None for item in today.recent)
 
 
 def test_listing_tracks_outcomes_per_product_shop_and_ignores_closed_pending(store):
@@ -332,12 +337,14 @@ def test_overview_uses_human_reporting_auth_and_returns_no_store(store):
     app.dependency_overrides[get_reporting_session] = lambda: factory()
     live_path = "/api/v1/reporting/overview?view=listing-progress"
     system_path = "/api/v1/reporting/overview/system-activity"
+    flow_path = "/api/v1/reporting/overview?view=flow"
     proxied_system_path = "/api/v1/reporting/overview?view=system-activity"
     with TestClient(app) as client:
         assert client.get("/api/v1/reporting/overview").status_code == 401
         assert client.get(live_path).status_code == 401
         assert client.get(system_path).status_code == 401
         assert client.get(proxied_system_path).status_code == 401
+        assert client.get(flow_path).status_code == 401
         app.dependency_overrides[get_reporting_principal] = lambda: HumanPrincipal(
             user_id=uuid4(), display_name="test", api_token_id=token,
         )
@@ -345,6 +352,7 @@ def test_overview_uses_human_reporting_auth_and_returns_no_store(store):
         assert client.get(live_path).status_code == 403
         assert client.get(system_path).status_code == 403
         assert client.get(proxied_system_path).status_code == 403
+        assert client.get(flow_path).status_code == 403
         app.dependency_overrides[get_reporting_principal] = lambda: HumanPrincipal(
             user_id=uuid4(), display_name="test",
         )
@@ -374,6 +382,10 @@ def test_overview_uses_human_reporting_auth_and_returns_no_store(store):
         system_item, = client.get(proxied_system_path).json()['items']
         assert system_item['source'] == 'product-library' and system_item['groupId'] == 'group-a'
         assert system_item['counts']['product']['working'] == 1
+        flow = client.get(flow_path)
+        assert flow.status_code == 200 and flow.headers['Cache-Control'] == 'no-store'
+        assert set(flow.json()) == {'generatedAt', 'items', 'groups'}
+        assert flow.json()['items'] == [system_item]
         live = client.get(live_path)
         assert live.status_code == 200
         assert live.headers["Cache-Control"] == "no-store"
@@ -414,3 +426,80 @@ def test_ledger_day_ack_aggregates_without_item_or_heartbeat_side_effect(store):
             dict(kind="sourcing", state="completed", resultType="business", reason=None, outcome="rejected", count=22)]
         assert client.get(path, params={"date": data["date"], "kind": "listing"}).json() == []
         assert client.get("/api/v1/reporting/events").json()["total"] == 0
+
+
+
+def test_live_totals_keep_only_confirmed_promotions_and_latest_shop_outcomes(store):
+    factory, token = store
+    now = datetime(2026, 12, 4, 3, tzinfo=UTC)
+    with factory() as session:
+        for i, (state, outcome, count) in enumerate([
+            ("completed", "verified", 7), ("completed", "unknown", 5), ("review", "verified", 4),
+        ]):
+            session.add(LedgerDaily(event_id=uuid4(), day=now.date(), source="operations-center", kind="promotion",
+                                    state=state, result_type="executed", outcome=outcome, count=count,
+                                    digest=str(i)*64, accepted_at=now))
+        session.commit()
+        emit(session, token, "listing-tool", action="listing.published", shopId="jst:10")
+        emit(session, token, "listing-tool", action="listing.warehouse_saved", shopId="jst:10",
+             at="2026-12-04T02:01:00+08:00")
+        emit(session, token, "listing-tool", action="listing.published", shopId="jst:20")
+        result = read_overview(session, "today", now=now)
+        assert result.verified_promotions == 7
+        assert sum(result.buckets["published"]) == result.listing.published == 1
+        assert sum(result.buckets["warehouse"]) == result.listing.warehouse == 1
+        assert result.buckets["warehouse"][2] == 1
+
+
+def test_recent_top_results_remains_global_after_indexed_source_filter(store):
+    factory, token = store
+    now = datetime(2026, 12, 4, 3, tzinfo=UTC)
+    with factory() as session:
+        for n in range(22):
+            emit(session, token, "operations-center", product=str(n), action="candidate.created")
+        emit(session, token, "product-library", action="product.edit")
+        emit(session, token, "listing-tool", action="listing.published", shopId="jst:20")
+        rows = session.query(ReportingEvent).order_by(
+            ReportingEvent.accepted_at.desc(), ReportingEvent.source, ReportingEvent.event_id,
+        ).limit(16).all()
+        recent = read_overview(session, "month", now=now).recent
+        assert [row.id for row in recent] == [str(row.event_id) for row in rows]
+
+
+
+def test_live_browser_reads_real_group_and_actor_keys_without_merging_names(store):
+    factory, token = store
+    app = create_app()
+    app.dependency_overrides[get_reporting_session] = lambda: factory()
+    app.dependency_overrides[get_reporting_principal] = lambda: HumanPrincipal(user_id=uuid4(), display_name="test")
+    now = datetime.now(UTC) - timedelta(seconds=1)
+    groups = [("operations-center", "candidate-groups", "选品", 8),
+              ("product-library", "product-groups", "改图", 5)]
+    with factory() as session:
+        for source, collection, role, count in groups:
+            emit(session, token, source, at=now.isoformat(), eventType="group.snapshot", status="observed",
+                 subject={"type": "group_collection", "id": collection}, detail={
+                     "snapshotId": source, "snapshotSequence": 1, "partIndex": 0, "partCount": 1,
+                     "groups": [{"id": "g1", "name": "同名组", "productCount": count}],
+                 })
+            emit(session, token, source, at=now.isoformat(), eventType="group.status", status="working",
+                 subject={"type": "group", "id": "g1"}, group={"id": "g1"}, actor={"id": source, "name": role},
+                 detail={"stateSequence": 1, "leaseUntil": (now + timedelta(seconds=120)).isoformat(),
+                         "completedCount": 1, "totalCount": count})
+    with TestClient(app) as client:
+        base = "/api/v1/reporting/"
+        flow = client.get(base + "overview?view=flow").json()
+        actors = client.get(base + "group-actors?sortBy=identity&pageSize=100")
+        assert actors.headers["X-Reporting-Sort"] == "identity"
+        assert len(flow["groups"]) == actors.json()["total"] == 2
+        for group in flow["groups"]:
+            assert datetime.fromisoformat(group["observedAt"]).tzinfo is not None
+            assert datetime.fromisoformat(group["completedAt"]).tzinfo is not None
+        for source, collection, role, count in groups:
+            page = client.get(base + "groups", params={"source": source, "collection": collection}).json()
+            group, = page["items"]
+            report, = (row for row in actors.json()["items"] if row["event"]["source"] == source)
+            assert group["productCount"] == count and group["snapshotId"] == source
+            assert datetime.fromisoformat(group["observedAt"]).tzinfo is not None
+            assert report["event"]["actor"]["name"] == role and report["leaseState"] == "active"
+            assert report["event"]["group"]["id"] == group["id"]

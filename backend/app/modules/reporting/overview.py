@@ -4,15 +4,16 @@ from typing import Literal
 from zoneinfo import ZoneInfo
 
 from pydantic import ValidationError
-from sqlalchemy import and_, case, func, or_, select
+from sqlalchemy import Integer, and_, case, cast, extract, func, or_, select, union_all
 from sqlalchemy.orm import Session, aliased
 
 from app.modules.reporting.exceptions import ReportingCursorInvalid
-from app.modules.reporting.models import ReportingEvent, ReportingWorkCurrent
+from app.modules.reporting.models import LedgerDaily, ReportingEvent, ReportingWorkCurrent
 from app.modules.reporting.pagination import decode_cursor, encode_cursor
 from app.modules.reporting.schemas import (
-    LISTING_PROGRESS, LISTING_SOURCE, LISTING_TASK_PREFIX, Contract, ListingProgressDetail,
+    LISTING_PROGRESS, LISTING_SOURCE, LISTING_TASK_PREFIX, Contract, ListingProgressDetail, StoredTime,
 )
+from app.modules.reporting.system_activity import SystemActivityRead, read_system_activity
 from app.modules.reporting.snapshot_models import (
     GroupSnapshot, GroupSnapshotCurrent, GroupSnapshotEntry,
 )
@@ -44,8 +45,8 @@ class OverviewGroups(Contract):
     source: str
     collection: str
     snapshot_id: str
-    observed_at: datetime
-    completed_at: datetime
+    observed_at: StoredTime
+    completed_at: StoredTime
     group_count: int
     product_count: int
 
@@ -86,7 +87,7 @@ class OverviewEvent(Contract):
     source: str
     action: str | None
     status: str
-    accepted_at: datetime
+    accepted_at: StoredTime
     product_id: str
     shop_id: str | None
     group_id: str | None
@@ -101,6 +102,10 @@ class OverviewListingResults(Contract):
     next_cursor: str | None
 
 
+class FlowRead(SystemActivityRead):
+    groups: list[OverviewGroups]
+
+
 class OverviewRead(Contract):
     logs_enabled: bool = False
     start_date: date
@@ -112,6 +117,8 @@ class OverviewRead(Contract):
     listing_shops: list[OverviewListingShop]
     groups: list[OverviewGroups]
     recent: list[OverviewEvent]
+    buckets: dict[str, list[int]]
+    verified_promotions: int | None
 
 
 def _start_date(day: date, period: OverviewRange) -> date:
@@ -125,20 +132,30 @@ def _received(session: Session, source: str) -> bool:
     types = ("item.result", "work.status") if source == LISTING else ("item.result",)
     return session.scalar(select(event.event_id).where(
         event.source == source, event.event_type.in_(types),
-    ).limit(1)) is not None
+    ).order_by(event.occurred_at.desc(), event.event_id.desc()).limit(1)) is not None
 
 
-def _product_counts(session: Session, start: datetime, end: datetime):
+def _bucket(stamp, start, seconds):
+    # Keep the raw timestamp range in WHERE. Only bucket the deduplicated result.
+    return cast(func.floor((extract("epoch", stamp) - int(start.timestamp())) / seconds), Integer)
+
+
+def _product_counts(session: Session, start: datetime, end: datetime, seconds: int, buckets):
     event = ReportingEvent
     action = event.payload["action"].as_string()
     base = (event.event_type == "item.result", event.occurred_at >= start, event.occurred_at < end)
     operations = dict.fromkeys(OPERATIONS_ACTIONS.values(), 0) if _received(session, OPERATIONS) else None
     library = dict.fromkeys(("completed", "failed"), 0) if _received(session, LIBRARY) else None
     if operations is not None:
-        rows = session.execute(select(action, func.count(func.distinct(event.subject_id))).where(
+        first = select(action.label("action"), func.min(event.occurred_at).label("at")).where(
             *base, event.source == OPERATIONS, event.status == "completed", action.in_(OPERATIONS_ACTIONS),
-        ).group_by(action))
-        operations.update({OPERATIONS_ACTIONS[key]: count for key, count in rows})
+        ).group_by(action, event.subject_id).subquery()
+        slot = _bucket(first.c.at, start, seconds).label("slot")
+        for key, index, count in session.execute(select(first.c.action, slot, func.count()).group_by(
+                first.c.action, "slot")):
+            name = OPERATIONS_ACTIONS[key]
+            operations[name] += count
+            buckets[name][index] += count
     if library is not None:
         rows = session.execute(select(event.status, func.count(func.distinct(event.subject_id))).where(
             *base, event.source == LIBRARY, event.status.in_(library),
@@ -195,22 +212,24 @@ def read_listing_results(session: Session, start: datetime, end: datetime, *, re
                                   next_cursor=encode_cursor(rows[page_size - 1]) if len(rows) > page_size else None)
 
 
-def _listing_counts(session: Session, start: datetime, end: datetime, today_start: datetime):
+def _listing_counts(session: Session, start: datetime, end: datetime, today_start: datetime, seconds, buckets):
     if not _received(session, LISTING):
         return None, []
     latest = _listing_outcomes(start, end).c
     # All periods end now. The last result in the period is also the last
     # result today if it falls after Beijing midnight. Rank just once.
+    slot = _bucket(latest.occurred_at, start, seconds).label("slot")
     rows = session.execute(select(
-        latest.shop, latest.outcome, func.count(), func.count().filter(latest.occurred_at >= today_start),
-    ).group_by(latest.shop, latest.outcome).order_by(latest.shop))
+        latest.shop, latest.outcome, slot, func.count(), func.count().filter(latest.occurred_at >= today_start),
+    ).group_by(latest.shop, latest.outcome, "slot").order_by(latest.shop))
     total = OverviewListingCounts()
     shops: dict[str, OverviewListingShop] = {}
-    for shop_id, key, count, today_count in rows:
+    for shop_id, key, index, count, today_count in rows:
+        buckets[key][index] += count
         setattr(total, key, getattr(total, key) + count)
         if today_count:
             card = shops.setdefault(shop_id, OverviewListingShop(id=shop_id))
-            setattr(card, key, today_count)
+            setattr(card, key, getattr(card, key) + today_count)
     for batch in read_listing_progress(session, now=end).shops:
         card = shops.setdefault(batch.id, OverviewListingShop(id=batch.id))
         card.name, card.progress = batch.name, batch.progress
@@ -332,10 +351,22 @@ def _group_counts(session: Session) -> list[OverviewGroups]:
 
 def _recent_results(session: Session, start: datetime, end: datetime) -> list[OverviewEvent]:
     event = ReportingEvent
-    rows = session.scalars(select(event).where(
-        event.source.in_(SOURCES), event.event_type == "item.result",
-        event.occurred_at >= start, event.occurred_at < end,
-    ).order_by(event.accepted_at.desc(), event.source, event.event_id).limit(16))
+    # Each source has a (source, occurred_at, event_id) range index. Rank
+    # narrow keys, then fetch at most 16 full payloads across all sources.
+    branches = []
+    for source in SOURCES:
+        keys = select(event.source, event.event_id, event.accepted_at).where(
+            event.source == source, event.event_type == "item.result",
+            event.occurred_at >= start, event.occurred_at < end,
+        ).order_by(event.accepted_at.desc(), event.event_id).limit(16).subquery()
+        branches.append(select(keys))
+    recent = union_all(*branches).subquery()
+    winners = select(recent).order_by(
+        recent.c.accepted_at.desc(), recent.c.source, recent.c.event_id,
+    ).limit(16).subquery()
+    rows = session.scalars(select(event).join(winners, and_(
+        event.source == winners.c.source, event.event_id == winners.c.event_id,
+    )).order_by(winners.c.accepted_at.desc(), winners.c.source, winners.c.event_id))
     return [overview_event(row) for row in rows]
 
 
@@ -355,16 +386,35 @@ def overview_event(row: ReportingEvent) -> OverviewEvent:
     )
 
 
+def read_flow(session: Session, *, now: datetime | None = None) -> FlowRead:
+    now = now or datetime.now(UTC)
+    activity = read_system_activity(session, now=now, since=now - timedelta(hours=1))
+    return FlowRead(generated_at=now, items=activity.items, groups=_group_counts(session))
+
+
+def _verified_promotions(session: Session, first_day: date, today: date) -> int | None:
+    # The daily ledger contains no shop key. Only report confirmed outcomes across all shops.
+    daily = LedgerDaily
+    return session.scalar(select(func.sum(daily.count)).where(
+        daily.source == OPERATIONS, daily.day.between(first_day, today), daily.kind == "promotion",
+        daily.state == "completed", daily.outcome == "verified",
+    ))
+
+
 def read_overview(session: Session, period: OverviewRange, *, now: datetime | None = None) -> OverviewRead:
     end = now or datetime.now(UTC)
     today = end.astimezone(BUSINESS_TIMEZONE).date()
     first_day = _start_date(today, period)
     start = datetime.combine(first_day, time.min, tzinfo=BUSINESS_TIMEZONE).astimezone(UTC)
-    operations, library = _product_counts(session, start, end)
+    seconds = 3600 if period == "today" else 86400
+    length = int((end - start).total_seconds() // seconds) + 1
+    buckets = {key: [0] * length for key in (*OPERATIONS_ACTIONS.values(), *LISTING_ACTIONS.values())}
+    operations, library = _product_counts(session, start, end, seconds, buckets)
     today_start = datetime.combine(today, time.min, tzinfo=BUSINESS_TIMEZONE).astimezone(UTC)
-    listing, shops = _listing_counts(session, start, end, today_start)
+    listing, shops = _listing_counts(session, start, end, today_start, seconds, buckets)
     return OverviewRead(
         start_date=first_day, end_date=today, generated_at=end, operations=operations, library=library,
         listing=listing, listing_shops=shops,
         groups=_group_counts(session), recent=_recent_results(session, start, end),
+        buckets=buckets, verified_promotions=_verified_promotions(session, first_day, today),
     )

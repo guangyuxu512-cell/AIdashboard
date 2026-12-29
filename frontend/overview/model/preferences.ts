@@ -10,7 +10,7 @@ import {
   type PreferenceArea,
 } from './display'
 
-type Preferences = Record<PreferenceArea, DisplayPreference>
+export type Preferences = Record<PreferenceArea, DisplayPreference>
 const ids = z.array(z.string().min(1).max(200)).max(500)
 const area = z.object({ order: ids, hidden: ids, trackHidden: ids, pinned: ids }).strict()
 const snapshot = z.object({
