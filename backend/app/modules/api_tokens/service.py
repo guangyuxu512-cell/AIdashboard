@@ -149,6 +149,9 @@ class ApiTokenService:
             self.session.commit()
 
     def authenticate(self, raw: str) -> HumanPrincipal:
+        if raw.startswith("syai_"):
+            from app.modules.token_management.unified import centre_principal
+            return centre_principal(self.session, raw)
         if not raw.startswith(TOKEN_PREFIX) or len(raw) > 128:
             raise ApiTokenInvalidError()
         record = self.repository.by_hash(self._hash(raw))

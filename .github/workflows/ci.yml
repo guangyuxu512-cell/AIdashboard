@@ -43,6 +43,7 @@ jobs:
           export BACKEND_ENCRYPTION_KEY="$(python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())')"
           python -m alembic upgrade head
           python -m pytest -q
+          UNIFIED_TEST_URL="$BACKEND_DATABASE_URL" python -m pytest -q -o addopts='' -m integration tests/test_unified_access.py
       - name: Run Worker precheck tests in a separate disposable PostgreSQL database
         working-directory: backend
         run: |
