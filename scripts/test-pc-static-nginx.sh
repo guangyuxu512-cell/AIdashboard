@@ -23,6 +23,9 @@ sed \
     -e 's|proxy_pass https://\$token_admin_product_host|proxy_pass http://$token_admin_product_host|' \
     -e 's|proxy_pass http://127.0.0.1:18327|proxy_pass http://127.0.0.1:18081|' \
     -e 's|proxy_pass http://127.0.0.1:18521|proxy_pass http://127.0.0.1:18081|' \
+    -e 's|proxy_pass http://127.0.0.1:18328|proxy_pass http://127.0.0.1:18081|' \
+    -e 's|proxy_pass http://127.0.0.1:25492|proxy_pass http://127.0.0.1:18081|' \
+    -e 's|proxy_pass http://127.0.0.1:${BACKEND_BIND_PORT}/api/v1/|proxy_pass http://127.0.0.1:18081/api/v1/|' \
     "$repository_root/frontend/deploy/default.conf.template" > "$test_root/proxy.template"
 container="$(docker run -d --read-only -p 127.0.0.1::18080 \
     --tmpfs /etc/nginx/conf.d --tmpfs /var/cache/nginx --tmpfs /var/run --tmpfs /tmp \
@@ -68,6 +71,20 @@ test "$(curl -fsS -X POST -H 'Authorization: Bearer fixture' -H 'Cookie: private
     'POST|/collector-api/v1/admin/browsers/0123456789abcdef0123456789abcdef/submit-token/reveal||Bearer fixture|'
 test "$(curl -sS -o /dev/null -w '%{http_code}' "$origin/token-admin/_product/api/v1/products")" = 404
 test "$(curl -sS -o /dev/null -w '%{http_code}' "$origin/token-admin/_collector/collector-api/v1/tasks")" = 404
+test_key="syai_$(printf 'a%.0s' {1..43})"
+for area in centre operations product listing; do
+    endpoint=devices
+    prefix=api/v1
+    case "$area" in
+      operations|product) endpoint=product-groups ;;
+      listing) endpoint=windows; prefix=listing-api/v1 ;;
+    esac
+    test "$(curl -fsS -H "Authorization: Bearer $test_key" -H 'Cookie: private=discard' "$origin/api/v1/ai/$area/$endpoint?p=1")" = \
+         "GET|/$prefix/$endpoint|p=1|Bearer $test_key|"
+    test "$(curl -sS -o /dev/null -w '%{http_code}' "$origin/api/v1/ai/$area/$endpoint")" = 401
+    test "$(curl -sS -H "Authorization: Bearer $test_key" -o /dev/null -w '%{http_code}' "$origin/api/v1/ai/$area/tokens")" = 404
+done
+unset test_key
 test "$(curl -fsS -H 'Authorization: Bearer fixture' -H 'Cookie: private=discard' "$origin/token-admin/_operations/api/v1/tokens?fixture=1")" = \
     'GET|/api/v1/tokens|fixture=1|Bearer fixture|'
 test "$(curl -sS -o /dev/null -w '%{http_code}' "$origin/token-admin/_operations/api/v1/candidates")" = 404
