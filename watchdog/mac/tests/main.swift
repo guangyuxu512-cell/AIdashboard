@@ -38,6 +38,12 @@ func until(_ message:String,_ ok:()->Bool) {
     for t in Tool.allCases { _=proc(t)?.terminate() }
     exit(2)
 }
+// LaunchServices lists an app before AppKit is ready to accept a normal quit.
+// Observe readiness for each specific fixture instead of sleeping or force-quitting.
+func quitFixture(_ tool: Tool) {
+    until("fixture ready for normal exit: " + tool.rawValue) { proc(tool)?.isFinishedLaunching == true }
+    precondition(proc(tool)!.terminate())
+}
 until("launched two independent fixtures") { monitors.allSatisfy{$0.status=="运行中"} }
 let other=proc(.workstation)!.processIdentifier
 // These are purpose-built no-data fixtures with distinct bundle identifiers under the temporary test root.
@@ -49,7 +55,7 @@ for count in 1...3 {
         && monitors[1].status=="运行中" && j.data.records.filter({$0.code == -9}).count==count
     }
 }
-precondition(proc(.workstation)!.terminate())
+quitFixture(.workstation)
 until("clean exit held") { j.data.stopped.contains(.workstation) && proc(.workstation)==nil }
 precondition(Journal().data.stopped.contains(.workstation))
 let other2=proc(.listing)!.processIdentifier
@@ -58,7 +64,7 @@ monitors.forEach { $0.poll() }
 precondition(monitors[0].status=="已退出" && proc(.listing)?.processIdentifier==other2)
 monitors[0].open(user:true)
 until("reopened and monitored") { monitors[0].status=="运行中" }
-for tool in Tool.allCases { precondition(proc(tool)!.terminate()) }
+for tool in Tool.allCases { quitFixture(tool) }
 until("both user exits held") { monitors.allSatisfy{$0.status=="已退出"} }
 let sent=try fm.contentsOfDirectory(atPath:dir.appendingPathComponent(id+"/manager-v1").path)
 precondition(sent.count >= 7 && Set(sent).count==sent.count)
@@ -76,7 +82,7 @@ monitors = Tool.allCases.map { Supervisor($0,afterLogin) }
 until("both managed fixtures start after a simulated boot change") {
     monitors.allSatisfy { $0.status=="运行中" }
 }
-for tool in Tool.allCases { precondition(proc(tool)!.terminate()) }
+for tool in Tool.allCases { quitFixture(tool) }
 until("both fixtures closed before browser test") { monitors.allSatisfy { $0.status=="已退出" } }
 // Reuse the signed, isolated fixture only after the ordinary supervisor stopped.
 monitors.removeAll()
@@ -111,9 +117,9 @@ for _ in 1...3 {
 }
 until("missing browser launched once") { launches == 1 && proc(.workstation) != nil }
 precondition(host.ensureRunning { _ in preconditionFailure() } == "等待比特接口")
-precondition(proc(.workstation)!.terminate())
+quitFixture(.workstation)
 until("browser exited without a crash signal") { proc(.workstation) == nil }
 _ = host.ensureRunning { ok in precondition(ok); launches += 1 }
 until("browser restored after clean exit") { launches == 2 && proc(.workstation) != nil }
-precondition(proc(.workstation)!.terminate())
+quitFixture(.workstation)
 until("browser fixture closed") { proc(.workstation) == nil }
