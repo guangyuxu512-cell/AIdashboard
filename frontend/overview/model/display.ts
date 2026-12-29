@@ -54,7 +54,6 @@ const actions: Record<string, string> = {
   'listing.draft_failed': '保存草稿失败',
   'listing.run': '待平台确认',
 }
-const order = ['待采集', '找货源', '待人工', '已淘汰']
 const businessTimeZone = 'Asia/Shanghai'
 const time = new Intl.DateTimeFormat('zh-CN', {
   timeZone: businessTimeZone,
@@ -124,28 +123,14 @@ function groups(
   source: string,
   states: ReadonlyMap<string, NonNullable<TrackCard['activity']>>,
 ): TrackCard[] {
-  const priority = (row: GroupRecord) => {
-    const index = order.indexOf(row.name ?? '')
-    return index < 0 ? order.length : index
-  }
-  return [...rows]
-    .sort((left, right) => {
-      return (
-        (source === 'operations-center'
-          ? priority(left) - priority(right)
-          : 0) ||
-        right.productCount - left.productCount ||
-        (left.name ?? '').localeCompare(right.name ?? '', 'zh-CN')
-      )
-    })
-    .map((row) => ({
-      id: row.id,
-      label: row.name ?? '未命名分组',
-      detail: '当前商品 ' + displayCount(row.productCount),
-      snapshotGroup: true,
-      productCount: row.productCount,
-      activity: states.get(source + ':' + row.id),
-    }))
+  return rows.map((row) => ({
+    id: row.id,
+    label: row.name ?? '未命名分组',
+    detail: '当前商品 ' + displayCount(row.productCount),
+    snapshotGroup: true,
+    productCount: row.productCount,
+    activity: states.get(source + ':' + row.id),
+  }))
 }
 
 export function activeFirst<T>(items: readonly T[], isActive: (item: T) => boolean) {
@@ -373,7 +358,6 @@ export function createBoards(
   ]
 }
 
-const roleLabels = ['选品 AI', '找货源 AI', '商品完善 AI', '上架 AI']
 const roleStates: Record<string, { label: string; tone: MetricTone }> = {
   working: { label: '处理中', tone: 'info' },
   waiting: { label: '等待', tone: 'neutral' },
@@ -425,7 +409,7 @@ function activityPriority(item: ActorReport, now: number) {
   return item.event.status === 'failed' ? 1 : 2
 }
 
-function latestGroupActorReports(reports: ActorReport[]) {
+export function latestGroupActorReports(reports: ActorReport[]) {
   const actorReports = new Map<
     string,
     {
@@ -481,7 +465,7 @@ const systemNames: Record<string, string> = {
   attributes: '补属性', sourcing: '找货源', product: '商品处理',
 }
 
-function systemActivity(item: SystemActivityItem, now: number): NonNullable<TrackCard['activity']> | undefined {
+export function systemActivity(item: SystemActivityItem, now: number): NonNullable<TrackCard['activity']> | undefined {
   const workingUntil = Date.parse(item.workingUntil ?? '')
   const waitingUntil = Date.parse(item.waitingUntil ?? '')
   const workingFresh = Number.isFinite(workingUntil) && workingUntil > now
@@ -552,6 +536,8 @@ export interface ActorCard {
   name: string
   source?: string
   group?: string | null
+  groupId?: string
+  ledgerTaskId?: string
   label: string
   tone: MetricTone
   active: boolean
@@ -572,9 +558,7 @@ export function createActorCards(
   const selected = new Map<string, ActorReport>()
   const workingGroups = new Map<string, string>()
   const groupReports = latestGroupActorReports(reports)
-  const sorted = [...reports].sort(
-    (a, b) => Date.parse(b.acceptedAt) - Date.parse(a.acceptedAt),
-  )
+  const sorted = [...reports].sort((a, b) => Date.parse(b.acceptedAt) - Date.parse(a.acceptedAt))
   for (const item of sorted) {
     const { source, actor, group } = item.event
     if (!actor || !group?.id || !group.name) continue
@@ -598,51 +582,73 @@ export function createActorCards(
     if (!previous || activityPriority(item, now) > activityPriority(previous, now))
       selected.set(id, item)
   }
-  if (!selected.size) {
-    return roleLabels.map((name, i) => ({
-      id: 'expected:' + i,
-      name,
-      label: unavailable ? '状态暂不可读' : '待上报',
-      tone: 'neutral',
-      active: false,
-    }))
-  }
   return [...selected].map(([id, item]) => {
-    const { detail, actor, source, group } = item.event
-    const state = reportedActivity(item, now)
-    const groupKey = group?.id && actor ? JSON.stringify([source + ':' + group.id, actor.id]) : null
-    const groupEvidence = groupKey ? groupReports.get(groupKey) : undefined
-    const endedGroup = item.event.eventType === 'actor.status' && groupEvidence?.groupReport &&
-      !reportedActivity(groupEvidence.item, now).active
-    const completed = detail.completedCount,
-      total = detail.totalCount
-    const verifiedProgress =
-      typeof completed === 'number' &&
-      typeof total === 'number' &&
-      Number.isSafeInteger(completed) &&
-      Number.isSafeInteger(total) &&
-      total > 0 &&
-      completed >= 0 &&
-      completed <= total
-    const progressAt = typeof detail.progressAt === 'string' ? Date.parse(detail.progressAt) : NaN
-    const occurredAt = Date.parse(item.event.occurredAt ?? item.acceptedAt)
-    return {
-      id,
-      name: actor?.name ?? actor?.id ?? id,
-      actorId: actor?.id,
-      source,
-      group: (endedGroup ? undefined : group?.name) ?? (state.active ? workingGroups.get(id) : undefined),
-      ...state,
-      statusPriority: activityPriority(item, now),
-      acceptedAt: item.acceptedAt,
-      reportedAt: Number.isFinite(Date.parse(item.event.occurredAt ?? '')) ? item.event.occurredAt : undefined,
-      activity: typeof detail.activity === 'string' && detail.activity.length <= 100 ? detail.activity : undefined,
-      progressAt: Number.isFinite(progressAt) && progressAt <= occurredAt ? detail.progressAt as string : undefined,
-      reasonCode: typeof detail.reasonCode === 'string' && /^[A-Za-z0-9._:-]{1,64}$/.test(detail.reasonCode)
-        ? detail.reasonCode : undefined,
-      progress: verifiedProgress ? { completed, total } : undefined,
-    }
+    const { actor, source, group } = item.event
+    const key = group?.id && actor ? JSON.stringify([source + ':' + group.id, actor.id]) : null
+    const evidence = key ? groupReports.get(key) : undefined
+    const ended =
+      item.event.eventType === 'actor.status' &&
+      evidence?.groupReport &&
+      !reportedActivity(evidence.item, now).active
+    return projectActor(item, now, unavailable, ended, workingGroups.get(id))
   })
+}
+
+export function isLedgerTaskId(value: unknown): value is string {
+  return typeof value === 'string' && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value)
+}
+
+export function projectActor(
+  item: ActorReport,
+  now: number,
+  unavailable = false,
+  endedGroup = false,
+  fallbackGroup?: string,
+): ActorCard {
+  const { detail, actor, source, group } = item.event
+  const id = source + ':' + actor?.id
+  const state =
+    unavailable && item.event.status === 'working' && !detail.leaseUntil
+      ? workActivity('unknown', false)
+      : reportedActivity(item, now)
+  const completed = detail.completedCount,
+    total = detail.totalCount
+  const verifiedProgress =
+    typeof completed === 'number' &&
+    typeof total === 'number' &&
+    Number.isSafeInteger(completed) &&
+    Number.isSafeInteger(total) &&
+    total > 0 &&
+    completed >= 0 &&
+    completed <= total
+  const progressAt = typeof detail.progressAt === 'string' ? Date.parse(detail.progressAt) : NaN
+  const occurredAt = Date.parse(item.event.occurredAt ?? item.acceptedAt)
+  return {
+    id,
+    name: actor?.name ?? actor?.id ?? id,
+    actorId: actor?.id,
+    groupId: !endedGroup && group?.id ? group.id : undefined,
+    ledgerTaskId: isLedgerTaskId(detail.ledgerTaskId) ? detail.ledgerTaskId : undefined,
+    source,
+    group: (endedGroup ? undefined : group?.name) ?? (state.active ? fallbackGroup : undefined),
+    ...state,
+    statusPriority: activityPriority(item, now),
+    acceptedAt: item.acceptedAt,
+    reportedAt: Number.isFinite(Date.parse(item.event.occurredAt ?? ''))
+      ? item.event.occurredAt
+      : undefined,
+    activity:
+      typeof detail.activity === 'string' && detail.activity.length <= 100 ? detail.activity : undefined,
+    progressAt:
+      Number.isFinite(progressAt) && progressAt <= occurredAt
+        ? (detail.progressAt as string)
+        : undefined,
+    reasonCode:
+      typeof detail.reasonCode === 'string' && /^[A-Za-z0-9._:-]{1,64}$/.test(detail.reasonCode)
+        ? detail.reasonCode
+        : undefined,
+    progress: verifiedProgress ? { completed, total } : undefined,
+  }
 }
 
 export type PreferenceArea = BoardId | 'actors'

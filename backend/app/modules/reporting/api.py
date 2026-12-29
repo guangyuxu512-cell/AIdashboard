@@ -24,7 +24,7 @@ from app.modules.reporting.exceptions import ReportingCursorInvalid, ReportingFo
 from app.modules.reporting.models import ReportingSourceToken, ReportingSourceTokenAudit
 from app.modules.reporting.overview import (
     ListingOutcome, OverviewListingProgressRead, OverviewListingResults, OverviewRange, OverviewRead,
-    read_listing_progress, read_listing_results, read_overview,
+    FlowRead, read_flow, read_listing_progress, read_listing_results, read_overview,
 )
 from app.modules.reporting.system_activity import SystemActivityRead, read_system_activity
 from app.modules.reporting.pagination import decode_cursor, encode_cursor
@@ -275,7 +275,7 @@ def get_daily_summary(response: Response,
         total=total, page=page, page_size=page_size)
 
 
-OverviewResponse = OverviewRead | OverviewListingProgressRead | OverviewListingResults | SystemActivityRead
+OverviewResponse = OverviewRead | OverviewListingProgressRead | OverviewListingResults | FlowRead | SystemActivityRead
 
 
 @router.get("/overview", tags=["reporting"], response_model=OverviewResponse)
@@ -283,7 +283,7 @@ def get_overview(response: Response,
                  principal: Annotated[HumanPrincipal, Depends(get_reporting_principal)],
                  service: Annotated[ReportingService, Depends(get_service)],
                  period: OverviewRange = "today",
-                 view: Literal["full", "listing-progress", "listing-results", "system-activity"] = "full",
+                 view: Literal["full", "listing-progress", "listing-results", "system-activity", "flow"] = "full",
                  start: AwareDatetime | None = None, end: AwareDatetime | None = None,
                  result: ListingOutcome | None = None,
                  shop_id: str | None = Query(default=None, alias="shopId", max_length=200),
@@ -302,6 +302,8 @@ def get_overview(response: Response,
     if view == "system-activity":
         return read_system_activity(service.session)
     _consistent_snapshot_read(service.session)
+    if view == "flow":
+        return read_flow(service.session)
     overview = read_overview(service.session, period)
     overview.logs_enabled = get_settings().reporting_logs_enabled
     return overview

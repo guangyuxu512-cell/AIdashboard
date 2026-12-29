@@ -62,6 +62,28 @@ const systemActivityResponse = z.object({
   })),
 })
 
+const flowResponse = systemActivityResponse.extend({
+  groups: z.array(
+    z.object({
+      source: z.string(),
+      collection: z.string(),
+      snapshotId: z.string(),
+      observedAt: activityTime,
+      completedAt: activityTime,
+      groupCount: z.number().int().nonnegative(),
+      productCount: z.number().int().nonnegative(),
+    }),
+  ),
+})
+
+export async function getFlow(signal?: AbortSignal) {
+  const response = await httpClient.get<unknown>(path + '/overview', {
+    params: { view: 'flow' },
+    signal,
+  })
+  return flowResponse.parse(response.data)
+}
+
 export async function getSystemActivity(signal?: AbortSignal): Promise<SystemActivitySnapshot> {
   const result = systemActivityResponse.safeParse((await httpClient.get<unknown>(
     path + '/overview', { params: { view: 'system-activity' }, signal },
@@ -70,36 +92,44 @@ export async function getSystemActivity(signal?: AbortSignal): Promise<SystemAct
   return result.data
 }
 
+function changedSnapshot() {
+  return new ApiError({ message: '分组快照正在更新', code: 'OVERVIEW_SNAPSHOT_CHANGED' })
+}
+
 export async function readGroupCards(
   snapshot: GroupSnapshot,
   signal?: AbortSignal,
 ): Promise<GroupRecord[]> {
   const items: GroupRecord[] = []
+  const identities = new Set<string>()
   for (let page = 1; items.length < snapshot.groupCount; page++) {
-    const { data } = await httpClient.get<ReportPage<GroupRecord>>(
-      path + '/groups',
-      {
-        params: {
-          source: snapshot.source,
-          collection: snapshot.collection,
-          page,
-          pageSize,
-        },
-        signal,
+    const { data } = await httpClient.get<ReportPage<GroupRecord>>(path + '/groups', {
+      params: {
+        source: snapshot.source,
+        collection: snapshot.collection,
+        page,
+        pageSize,
       },
-    )
+      signal,
+    })
     if (
       data.total !== snapshot.groupCount ||
       !data.items.length ||
       data.items.some((item) => item.snapshotId !== snapshot.snapshotId)
     ) {
-      throw new ApiError({
-        message: '分组快照正在更新',
-        code: 'OVERVIEW_SNAPSHOT_CHANGED',
-      })
+      throw changedSnapshot()
     }
-    items.push(...data.items)
+    for (const item of data.items) {
+      if (identities.has(item.id)) throw changedSnapshot()
+      identities.add(item.id)
+      items.push(item)
+    }
   }
+  if (
+    items.length !== snapshot.groupCount ||
+    items.reduce((sum, row) => sum + row.productCount, 0) !== snapshot.productCount
+  )
+    throw changedSnapshot()
   return items
 }
 
@@ -208,4 +238,56 @@ export async function readEventDetails(
     }
   })
   return { items, nextCursor: data.nextCursor }
+}
+
+
+const ledgerPage = z.object({
+  coverage: z.enum(['complete', 'partial']),
+  ledger: z
+    .object({
+      asOf: z.number(),
+      nextCursor: z.string().nullish(),
+      items: z.array(
+        z.object({
+          ledgerTaskId: z.string().uuid(),
+          kind: z.string(),
+          source: z.string(),
+          objectId: z.string(),
+          objectType: z.string(),
+          groupId: z.string().nullish(),
+          shopId: z.string().nullish(),
+          state: z.enum(['pending', 'running', 'retry', 'review', 'completed', 'failed']),
+          step: z.string(),
+          reason: z.string().nullish(),
+          outcome: z.string().nullish(),
+          createdAt: z.number(),
+          lastProgressAt: z.number().nullish(),
+          closedAt: z.number().nullish(),
+          history: z
+            .array(
+              z.object({
+                at: z.number().nullish(),
+                state: z.string().nullish(),
+                step: z.string().nullish(),
+                reason: z.string().nullish(),
+              }),
+            )
+            .nullish(),
+        }),
+      ),
+    })
+    .nullish(),
+})
+
+export async function readLedger(
+  ledgerTaskId?: string,
+  cursor?: string,
+  signal?: AbortSignal,
+  kind?: string,
+) {
+  const { data } = await httpClient.get<unknown>(path + '/inspection', {
+    params: { view: 'ledger', ledgerTaskId, cursor, kind, limit: 50 },
+    signal,
+  })
+  return ledgerPage.parse(data)
 }
