@@ -377,6 +377,143 @@ class CollectorTests(unittest.TestCase):
             self.prog.targets['46']['window']='b'*32
         bit.assert_not_called()
 
+    def menu(self, selected=None):
+        # AppKit launches one child per heartbeat. No shared Python object between polls.
+        self.prog = c.Collector(self.root, self.live, self.prog.targets)
+        return self.prog.poll({}, selected or {})
+
+    @patch.object(c,'hidden',return_value=True)
+    @patch.object(c,'bit')
+    def test_manual_open_one_busy_window_and_return_after_user_close(self, bit, hidden):
+        self.three_windows()
+        choices = self.menu()['choices']
+        self.assertCountEqual(choices, ['10','46','53'])
+        key = choices['46']
+        click = {key:0}
+        self.rows['46']['hasActiveTask'] = True
+        self.assertEqual(self.menu(click)['selected'], click)
+        self.assertFalse((self.live/c.SIGNAL).exists())
+        self.rows['46']['hasActiveTask'] = False
+        self.menu(click)
+        marker = json.loads((self.live/c.SIGNAL).read_bytes())
+        self.assertEqual(marker['windows'], ['b'*32])
+        self.acknowledge('46','0.4.9')
+        self.rows['46']['updateTicket'] = '0'*32
+        self.menu(click)
+        bit.assert_not_called()
+        self.acknowledge('46','0.4.9')
+        self.menu(click)
+        self.menu(click)
+        bit.assert_called_once_with('close',dict(id='2'*32))
+        del self.active['46']
+        self.menu(click)
+        self.assertEqual(bit.call_count, 1)  # No open over a live old connection.
+        self.rows['46'].update(online=False)
+        self.menu(click)
+        self.menu(click)
+        self.assertEqual(bit.call_count,2)
+        self.assertEqual(bit.call_args.args[1]['id'],'2'*32)
+        self.assertNotIn('--headless',bit.call_args.args[1]['args'])
+        self.rows['46'].update(state='ready', online=True)
+        self.active['46'] = 210
+        hidden.side_effect = lambda pid: pid != 210
+        shown = self.menu(click)
+        self.assertEqual(shown['focus'],{'46':210})
+        self.assertEqual(shown['selected'],{key:210})
+        self.assertFalse(self.menu(shown['selected'])['focus'])
+        self.assertEqual(self.menu(click)['focus'],{'46':210})
+        self.assertFalse((self.live/c.SIGNAL).exists())
+        del self.active['46']
+        self.rows['46'].update(online=False)
+        self.assertFalse(self.menu(shown['selected'])['selected'])
+        self.assertEqual(bit.call_count,3)
+        self.assertIn('--headless',bit.call_args.args[1]['args'])
+
+    @patch.object(c,'hidden',return_value=True)
+    @patch.object(c,'bit')
+    def test_manual_open_rebind_stop_and_crash_do_not_replay(self, bit, _):
+        self.three_windows()
+        key = self.menu()['choices']['10']
+        self.menu({key:0})
+        self.acknowledge('10','0.4.9')
+        self.menu()  # Manager restarted; no surviving click.
+        self.assertFalse((self.live/c.SIGNAL).exists())
+        self.prog.targets['10']['profile'] = '7'*32
+        self.assertFalse(self.menu({key:0})['selected'])
+        self.assertFalse((self.live/c.SIGNAL).exists())
+        key = self.menu()['choices']['10']
+        self.menu({key:0})
+        self.switch(True)
+        self.assertFalse(self.menu({key:0})['selected'])
+        bit.assert_not_called()
+
+    @patch.object(c,'hidden',side_effect=lambda pid: pid != 100)
+    @patch.object(c,'bit')
+    def test_manual_open_never_hides_a_challenge_and_releases_after_login(self, bit, _):
+        self.three_windows()
+        self.rows['10'].update(state='busy')
+        key = self.menu()['choices']['10']
+        shown = self.menu({key:0})
+        self.assertEqual(shown['focus'],{'10':100})
+        self.rows['10'].update(state='setup',reason=c.AUTH)
+        self.assertFalse(self.menu(shown['selected'])['selected'])
+        self.assertFalse((self.live/c.SIGNAL).exists())
+        self.rows['10'].update(state='ready',reason='')
+        self.menu()
+        self.assertEqual(json.loads((self.live/c.SIGNAL).read_bytes())['view'],'background')
+        self.acknowledge('10','0.4.9')
+        self.menu()
+        bit.assert_called_once_with('close',dict(id='1'*32))
+
+    @patch.object(c,'hidden',return_value=True)
+    @patch.object(c,'bit')
+    def test_concurrent_clicks_follow_their_own_bindings_and_do_not_block_an_idle_peer(self, bit, hidden):
+        self.three_windows()
+        choices = self.menu()['choices']
+        clicks = {choices['10']:0, choices['53']:0}
+        self.rows['10']['hasActiveTask'] = True
+        self.menu(clicks)
+        marker = json.loads((self.live/c.SIGNAL).read_bytes())
+        self.assertEqual(marker['windows'],['c'*32])
+        self.acknowledge('53','0.4.9')
+        self.menu(clicks)
+        bit.assert_called_once_with('close',dict(id='3'*32))
+        self.active.pop('53')
+        self.rows['53']['online'] = False
+        self.menu(clicks)
+        self.assertEqual(bit.call_args.args[1]['id'],'3'*32)
+        self.assertNotIn('--headless',bit.call_args.args[1]['args'])
+        self.active['53'] = 311
+        hidden.side_effect = lambda pid: pid != 311
+        self.rows['53'].update(online=True,state='ready')
+        shown = self.menu(clicks)
+        self.assertEqual(shown['focus'],{'53':311})
+        self.assertEqual(shown['selected'],{choices['10']:0,choices['53']:311})
+        self.rows['10']['hasActiveTask'] = False
+        self.menu(shown['selected'])
+        self.assertEqual(json.loads((self.live/c.SIGNAL).read_bytes())['windows'],['a'*32])
+        self.assertEqual(bit.call_count,2)
+
+    @patch.object(c,'hidden',return_value=True)
+    @patch.object(c,'bit')
+    def test_missing_window_and_two_requests_do_not_overwrite_an_update_or_each_other(self, bit, _):
+        self.three_windows()
+        choices = self.menu()['choices']
+        keys = {choices['53']:0,choices['10']:0}
+        with patch.object(c,'consumers',side_effect=c.urllib.error.URLError(ConnectionRefusedError())):
+            self.assertEqual(self.menu(keys)['selected'],keys)
+        self.active.pop('53')
+        self.rows['53'].update(online=False)
+        (self.root/'backup').rename(self.root/'offer')
+        self.req.update(previous=self.prog.state['verified'])
+        c.write(self.stage/'manifest.json',dict(manifest_version=3,version='0.5.0',
+                                               background=dict(service_worker='background.js?v=0.5.0')))
+        self.req.update(next=c.tree(self.stage))
+        self.assertEqual(self.menu(keys)['selected'],keys)
+        self.assertNotIn('view',self.prog.state)
+        self.assertEqual(json.loads((self.live/c.SIGNAL).read_bytes())['target'],'0.5.0')
+        bit.assert_not_called()
+
     @patch.object(c,'hardware',return_value='local')
     def test_refuse_ambiguous_binding(self, _):
         config = dict(schema=1, device='local', windows=list(self.prog.targets.values()))

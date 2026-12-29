@@ -1,4 +1,5 @@
 """Mac Bit collector supervisor. Only locally enrolled profiles; no access to shop sessions."""
+import hashlib
 import json
 import os
 import plistlib
@@ -134,6 +135,33 @@ class Collector:
         self.state = json.loads(self.record.read_bytes()) if self.record.exists() else dict(schema=1, events=[], pending={})
         require(self.state['schema'] == 1)
         self.now = int(time.time())
+        self.manual = {}
+
+    def poll(self, exited, selected):
+        # A menu item can outlive its binding. Only pass an opaque handle to AppKit.
+        self.focus = {}
+        choices = {n: hashlib.sha256(f"{n}:{t['profile']}:{t['window']}".encode()).hexdigest()
+                   for n, t in self.targets.items()}
+        self.manual = {n: selected[k] for n, k in choices.items() if k in selected}
+        result = self.cycle(exited)
+        return dict(result, choices=choices, focus=self.focus,
+                    selected={choices[n]: pid for n, pid in self.manual.items()})
+
+    def reconcile_selection(self, active, rows):
+        # Keep a manual inspection visible for this process only. A real sign-in
+        # prompt takes over so that its normal return to background still works.
+        for seq, previous in list(self.manual.items()):
+            pid = active.get(seq)
+            if previous and pid != previous:
+                del self.manual[seq]
+                continue
+            auth = rows[seq].get('reason') == AUTH
+            if pid and not previous and not hidden(pid):
+                self.focus[seq] = pid
+                self.manual[seq] = pid
+                self.event('manual', seq)
+            if auth or seq in self.state.get('interactive', []):
+                del self.manual[seq]
 
     def event(self, reason, seq=None):
         self.state['events'] = (self.state['events'] + [dict(at=self.now, reason=reason, seq=seq)])[-500:]
@@ -227,7 +255,7 @@ class Collector:
 
     def open_window(self, seq):
         args = ['--load-extension=' + str(self.folder)]
-        if self.targets[seq].get('background') and seq not in self.state.get('interactive', []):
+        if self.targets[seq].get('background') and seq not in self.state.get('interactive', []) and seq not in self.manual:
             args.append('--headless')
         bit('open', dict(id=self.targets[seq]['profile'], queue=True, loadExtensions=True,
                          newPageUrl='https://www.douyin.com/', args=args))
@@ -241,13 +269,14 @@ class Collector:
         if reopen:
             self.state['pending'][seq] = dict(tries=0, at=self.now, switching=True)
             visible = set(self.state.get('interactive', []))
-            if change['view'] == 'interactive':
+            if change['view'] == 'interactive' and not change.get('manual'):
                 visible.add(seq)
             else:
                 visible.discard(seq)
             self.state['interactive'] = sorted(visible)
         del self.state['view']
-        self.event(change['view'] if reopen else 'cancel', seq)
+        reason = 'opening' if change.get('manual') else change['view']
+        self.event(reason if reopen else 'cancel', seq)
 
     def change_view(self, active, rows):
         # Reuse the per-window idle acknowledgement. Never close on a page guess alone.
@@ -263,7 +292,10 @@ class Collector:
                 version = application(self.folder)
                 if r.get('extensionVersion') != version or tuple(map(int,version.split('.'))) < (0,4,9):
                     continue
-                interactive = r['state'] == 'setup' and r.get('reason') == AUTH
+                manual = seq in self.manual
+                interactive = manual or (r['state'] == 'setup' and r.get('reason') == AUTH)
+                if manual and (self.manual[seq] or r['state'] not in ('ready', 'setup', 'paused')):
+                    continue
                 if not interactive and r['state'] != 'ready':
                     continue
                 if hidden(pid) != interactive:
@@ -294,12 +326,13 @@ class Collector:
             return '等待窗口空闲'
         data = json.loads(flag.read_bytes())
         require(data['ticket']==change['ticket'] and data['windows']==[target['window']])
-        if (rows[seq].get('reason')==AUTH) != (change['view']=='interactive'):
+        wants_window = seq in self.manual or rows[seq].get('reason') == AUTH
+        if wants_window != (change['view'] == 'interactive'):
             self.finish_view(change, False)
             return ''
         require(tree(self.folder,SIGNAL)==self.state['verified'])
         require(consumers(self.folder,self.targets).get(seq)==change['pid'])
-        change['closing'] = True
+        change.update(closing=True, manual=seq in self.manual)
         write(self.record,self.state)
         bit('close',dict(id=target['profile']))
         return '正在切换显示'
@@ -342,6 +375,8 @@ class Collector:
     def cycle(self, exited):
         stop = stopped(self.root)
         version = application(self.folder)
+        if stop:
+            self.manual.clear()
         if self.state.get('stopped', False) != stop:
             self.state['stopped'] = stop
             self.state['pending'].clear()
@@ -371,6 +406,7 @@ class Collector:
                 del pending[seq]
                 self.event('recovered' if seq in active else 'unbound', seq)
         rows = status(self.root, self.targets)
+        self.reconcile_selection(active, rows)
         label = ''
         if self.state.get('view') or (not stop and not self.state.get('drain')):
             label = self.change_view(active, rows)
@@ -402,6 +438,9 @@ class Collector:
                 self.event('openFailed', seq)
                 label = '窗口打开失败，自动复查'
         online = sum(bool(active[n]) and rows[n]['online'] and rows[n].get('extensionVersion') == version for n in active)
+        waiting = [n for n, pid in self.manual.items() if not pid]
+        if waiting and not label:
+            label = f'等待 {waiting[0]} 号窗口空闲' if waiting[0] in active else f'正在打开 {waiting[0]} 号窗口'
         return dict(pids=active, text=label or ('恢复中' if pending else f'在线 {online}/{len(rows)}'), version=version)
 
 
@@ -423,7 +462,8 @@ def main():
             require(tree(folder) == config['installed'])
             c.state['verified'] = config['installed']
             c.event('enrolled')
-        print(json.dumps(c.cycle(json.loads(sys.argv[1]))))
+        selected = json.loads(sys.argv[2]) if len(sys.argv) > 2 else {}
+        print(json.dumps(c.poll(json.loads(sys.argv[1]), selected)))
 
 
 if __name__ == '__main__':

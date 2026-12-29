@@ -63,12 +63,44 @@ until("both user exits held") { monitors.allSatisfy{$0.status=="已退出"} }
 let sent=try fm.contentsOfDirectory(atPath:dir.appendingPathComponent(id+"/manager-v1").path)
 precondition(sent.count >= 7 && Set(sent).count==sent.count)
 print("unique queued events",sent.count)
+// Restore from an earlier boot. The old PIDs must not suppress a fresh launch.
+let historyFile = support.appendingPathComponent("history-v1.json")
+var previousBoot = j.data
+previousBoot.boot = UUID().uuidString
+previousBoot.stopped = []
+previousBoot.observed = ["listing":other2,"workstation":other]
+try JSONEncoder().encode(previousBoot).write(to:historyFile,options:.atomic)
+let afterLogin = Journal()
+precondition(afterLogin.writable && afterLogin.data.observed.isEmpty)
+monitors = Tool.allCases.map { Supervisor($0,afterLogin) }
+until("both managed fixtures start after a simulated boot change") {
+    monitors.allSatisfy { $0.status=="运行中" }
+}
+for tool in Tool.allCases { precondition(proc(tool)!.terminate()) }
+until("both fixtures closed before browser test") { monitors.allSatisfy { $0.status=="已退出" } }
 // Reuse the signed, isolated fixture only after the ordinary supervisor stopped.
 monitors.removeAll()
 let host = BitHost()
 let initial = CollectorMonitor()
 precondition(initial.stopped == false)
+initial.reconcile(choices:["46":"b","10":"a","53":"c","7":"d"], sent:[:], result:[:])
+let windows = initial.windowMenu()!
+precondition(windows.items.map { $0.title } == ["7","10","46","53"].map { "打开 \($0) 号比特窗口" })
+windows.performActionForItem(at:2)
+windows.performActionForItem(at:2)
+precondition(initial.selected == ["b":0])
+let sentClicks = initial.selected
+windows.performActionForItem(at:1)
+initial.reconcile(choices:["46":"b","10":"a"],sent:sentClicks,result:["b":320])
+precondition(initial.selected == ["a":0,"b":320])
+initial.reconcile(choices:["46":"new"],sent:initial.selected,result:["b":320])
+windows.performActionForItem(at:2)
+precondition(initial.selected.isEmpty)
+initial.windowMenu()!.performActionForItem(at:0)
+precondition(initial.selected == ["new":0])
+print("menu opens only the selected binding; repeated, stale and overlapping clicks checked")
 initial.setStopped(true)
+precondition(initial.windowMenu() == nil && initial.selected.isEmpty)
 let restored = CollectorMonitor()
 precondition(restored.stopped == true)
 restored.setStopped(false)
