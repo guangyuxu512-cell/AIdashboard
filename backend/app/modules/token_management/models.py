@@ -2,11 +2,24 @@
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, String, Uuid, func
+from sqlalchemy import JSON, Boolean, CheckConstraint, DateTime, ForeignKey, Integer, String, Text, Uuid, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
 from app.shared.identifiers import generate_id
+
+
+class ManualRevision(Base):
+    __tablename__ = "ai_manual_revisions"
+    __table_args__ = (CheckConstraint("version > 0", name="positive_version"),)
+
+    slug: Mapped[str] = mapped_column(String(64), primary_key=True)
+    version: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    title: Mapped[str] = mapped_column(String(128))
+    audience: Mapped[str] = mapped_column(String(32))
+    body: Mapped[str] = mapped_column(Text)
+    editor_id: Mapped[UUID | None] = mapped_column(Uuid(), ForeignKey("users.user_id", ondelete="RESTRICT"))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class AiOwner(Base):
