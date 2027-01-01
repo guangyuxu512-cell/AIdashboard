@@ -72,7 +72,9 @@ def install_exception_handlers(application: FastAPI) -> None:
         request_id = _request_id(request)
         set_request_error_code(request, "VALIDATION_ERROR")
         errors = error.errors()
-        if request.url.path == "/api/v1/worker/execution-logs":
+        if request.url.path.startswith("/api/v1/token-management/manuals/"):
+            errors = [{"type": "invalid_manual"}]
+        elif request.url.path == "/api/v1/worker/execution-logs":
             # Extra-field names may themselves contain sensitive input.
             errors = [{"type": "invalid_execution_log"}]
         elif request.url.path.startswith("/api/v1/reporting/"):
