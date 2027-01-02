@@ -19,6 +19,42 @@ SKILL_ID = 'douyin.marketing'
 ProductId = Annotated[str, Field(pattern=r'^[0-9]{1,32}$', strict=True)]
 
 
+Positive = Annotated[int, Field(strict=True, gt=0)]
+
+
+class CouponTerms(BaseModel):
+    """Only the business terms of an ordinary, specified-product coupon."""
+    model_config = ConfigDict(extra='forbid', strict=True, str_strip_whitespace=True)
+
+    name: str = Field(min_length=1)
+    kind: Literal['discount', 'threshold', 'instant']
+    discountTenths: int | None = Field(default=None, ge=1, le=99)
+    thresholdFen: Positive | None = None
+    creditFen: Positive | None = None
+    claimStart: Positive
+    claimEnd: Positive
+    useStart: Positive | None = None
+    useEnd: Positive | None = None
+    validPeriod: Positive | None = None
+    totalAmount: Positive | None
+    maxApplyTimes: Positive | None
+    renewSwitchOn: bool = False
+
+    @model_validator(mode='after')
+    def consistent(self):
+        supplied = (self.discountTenths is not None, self.thresholdFen is not None, self.creditFen is not None)
+        if supplied != (self.kind == 'discount', self.kind == 'threshold', self.kind != 'discount'):
+            raise ValueError('折扣券填折扣，满减券填门槛和减免，立减券只填减免')
+        if self.claimStart >= self.claimEnd:
+            raise ValueError('请核对领券时间')
+        if self.validPeriod is None:
+            if not self.useStart or not self.useEnd or self.useStart >= self.useEnd:
+                raise ValueError('请核对用券时间')
+        elif self.useStart is not None or self.useEnd is not None:
+            raise ValueError('相对有效期与指定用券时间不能混用')
+        return self
+
+
 class GiftProduct(BaseModel):
     model_config = ConfigDict(extra='forbid')
     product_id: ProductId
@@ -59,12 +95,13 @@ class MarketingInput(BusinessSkillInput):
     preserved_sha256: str | None = Field(default=None, pattern=r'^[0-9a-f]{64}$')
     claimed_at: int | None = Field(default=None, ge=1, strict=True)
     stopped_at: int | None = Field(default=None, ge=1, strict=True)
-    promotion_type: Literal['full_discount', 'newcomer_gift', 'single_discount'] = 'full_discount'
+    promotion_type: Literal['full_discount', 'newcomer_gift', 'single_discount', 'product_coupon'] = 'full_discount'
     page: int = Field(default=1, ge=1, le=100, strict=True)
     page_size: int = Field(default=20, ge=1, le=100, strict=True)
     activity_id: ProductId | None = None
     discount_tenths: int | None = Field(default=None, ge=1, le=99, strict=True)
-    product_ids: list[ProductId] = Field(default_factory=list, max_length=50)
+    coupon: CouponTerms | None = None
+    product_ids: list[ProductId] = Field(default_factory=list)
     gift_products: list[GiftProduct] = Field(default_factory=list, max_length=50)
     discount_products: list[DiscountProduct] = Field(default_factory=list, max_length=50)
     title: str | None = Field(default=None, min_length=1, max_length=25)
@@ -98,6 +135,21 @@ class MarketingInput(BusinessSkillInput):
             return self
         if self.check_operation or self.claimed_at is not None or self.stopped_at is not None or self.preserved_sha256:
             raise ValueError('unexpected verification fields')
+        if self.promotion_type == 'product_coupon':
+            if (self.gift_products or self.discount_products or self.discount_tenths is not None
+                    or self.renew_switch_on or self.duration_days is not None or self.title is not None):
+                raise ValueError('商品券只接受商品券参数')
+            if self.operation == 'list':
+                if self.coupon or self.product_ids:
+                    raise ValueError('查询商品券不接受写入参数')
+            elif self.operation == 'create':
+                if not self.coupon or not self.product_ids or self.activity_id:
+                    raise ValueError('新建商品券需要券规则和商品')
+            elif self.operation != 'add' or not self.product_ids or not self.activity_id or self.coupon:
+                raise ValueError('追加只需券编号和商品，沿用原券规则')
+            return self
+        if self.coupon is not None or len(self.product_ids) > 50:
+            raise ValueError('请核对活动参数')
         if self.promotion_type == 'single_discount':
             self._single_discount_fields()
         elif self.operation == 'create' and self.promotion_type == 'newcomer_gift':
@@ -162,10 +214,10 @@ INPUT_SCHEMA = MarketingInput.model_json_schema(mode='validation')
 _PROJECTED = ('product_id', 'name', 'img', 'stock_num', 'max_price', 'min_price', 'channel_id', 'channel_type')
 _STABLE = ('activity_id', 'activity_type', 'activity_name', 'start_time', 'end_time', 'discount_type',
            'enable_use_coupon', 'discounts')
-_SD_WRITES = {'sd_create', 'sd_update', 'gift_create'}
+_SD_WRITES = {'coupon_create', 'coupon_append', 'sd_create', 'sd_update', 'gift_create'}
 _WRITES = _SD_WRITES | {'update', 'gift_update'}
 _RETRY_DELAYS = (1, 3)
-_SD_PREFLIGHT = {'sd_check', 'sd_validate', 'sd_price_check', 'gift_validate'}
+_SD_PREFLIGHT = {'coupon_check', 'coupon_validate', 'sd_check', 'sd_validate', 'sd_price_check', 'gift_validate'}
 # Platform refusals that prove the write was not committed (begin time locked,
 # empty goods list). Any other write failure stays result-unknown.
 _SD_DETERMINISTIC_REFUSALS = {'520200021', '520100001'}
@@ -227,6 +279,8 @@ async def _request(host, local_session, operation, data):
               else 'PREFLIGHT_REJECTED' if operation in {'check', 'gift_check'} | _SD_PREFLIGHT
               else 'PLATFORM_READ_FAILED',
               '店铺营销操作未完成' + detail)
+    if operation == 'coupon_list':
+        return payload.get('data'), _number(payload.get('total'))
     return payload.get('data')
 
 
@@ -262,6 +316,216 @@ async def _confirm(verify, activity_id, written=None, *, preservation=None):
     # The failure envelope of older Operations releases permits no result.
     suffix = f' [v1:{_preserved_digest(*preservation)}]' if preservation else ''
     _fail('MARKETING_RESULT_UNKNOWN', f'活动 {activity_id} 的提交结果待核实，不重复提交{suffix}')
+
+
+# Coupon terms use the same units on both sides of the signed task.
+_COUPON_TYPES = {'discount': (41, 4), 'threshold': (43, 3), 'instant': (42, 1)}
+
+
+def _coupon_kind(row):
+    if _number(row.get('support_type')) == 1 and _number(row.get('channel')) == 0:
+        return next((key for key, (code, _) in _COUPON_TYPES.items()
+                     if code == _number(row.get('favoured_type'))), None)
+
+
+def _coupon_terms(row):
+    kind = _coupon_kind(row)
+    if not kind:
+        _fail('ACTIVITY_MISMATCH', '该券不是普通指定商品券')
+    relative = _number(row['period_type']) == 2
+    if _number(row['period_type']) not in (1, 2):
+        _fail('ACTIVITY_MISMATCH', '无法核实用券时间')
+    for key in ('unlimited_stock', 'unlimited_user_apply_number'):
+        if not isinstance(row[key], bool):
+            raise ValueError('invalid stock rule')
+    return CouponTerms(
+        name=row['coupon_name'], kind=kind, claimStart=_number(row['start_apply_time']),
+        claimEnd=_number(row['end_apply_time']), renewSwitchOn=row['renew_result']['renew_switch_on'],
+        useStart=None if relative else _number(row['start_time']),
+        useEnd=None if relative else _number(row['expire_time']),
+        validPeriod=_number(row['valid_period']) if relative else None,
+        totalAmount=None if row['unlimited_stock'] else int(row['total_amount']),
+        maxApplyTimes=None if row['unlimited_user_apply_number'] else int(row['max_apply_times']),
+        discountTenths=_number(row['discount']) if kind == 'discount' else None,
+        thresholdFen=_number(row['threshold']) if kind == 'threshold' else None,
+        creditFen=_number(row['credit']) if kind != 'discount' else None)
+
+
+async def _coupon_detail(host, session, key, shop_id):
+    row = await _request(host, session, 'coupon_detail', {'coupon_meta_id': key})
+    try:
+        if _id(row['shop_id']) != shop_id:
+            _fail('SHOP_MISMATCH')
+        if _id(row['coupon_meta_id']) != key:
+            _fail('ACTIVITY_MISMATCH')
+        goods = row['goods']
+        ids = {_id(item['product_id']) for item in goods}
+        if len(ids) != len(goods) or _number(row['status']) is None:
+            raise ValueError('incomplete detail')
+        return _coupon_terms(row), ids, row
+    except (KeyError, TypeError, ValueError, AttributeError):
+        _fail('PLATFORM_READ_FAILED', '券详情不完整，无法核实原规则与商品')
+
+
+async def _coupon_list(host, session, params, shop_id):
+    start = (params.page - 1) * params.page_size
+    if params.activity_id:
+        terms, ids, row = await _coupon_detail(host, session, params.activity_id, shop_id)
+        subset = sorted(ids)[start:start + params.page_size]
+        return dict(activity_id=params.activity_id, coupon=terms.model_dump(), activity_status=int(row['status']),
+                    items=subset, total=len(ids), page=params.page, page_size=params.page_size)
+    rows, total = await _request(host, session, 'coupon_list', {'page': params.page, 'page_size': params.page_size})
+    if not isinstance(rows, list) or total is None:
+        _fail('PLATFORM_READ_FAILED')
+    # The platform paginates all coupons. Never report goods_count as the actual membership.
+    try:
+        items = [dict(activity_id=_id(row['coupon_meta_id']), name=row['coupon_name'],
+                      activity_status=int(row['status']), kind=_coupon_kind(row))
+                 for row in rows if _coupon_kind(row)]
+    except (KeyError, TypeError, ValueError, AttributeError):
+        _fail('PLATFORM_READ_FAILED')
+    return dict(page=params.page, page_size=params.page_size, items=items, total=total)
+
+
+def _coupon_payload(terms, ids, original):
+    params = dict(ignore=False, coupon_name=terms.name, goodsScope=1, goods=ids, channel=0,
+                  start_apply_time=terms.claimStart, end_apply_time=terms.claimEnd,
+                  favoured_type=_COUPON_TYPES[terms.kind][0], support_type=1,
+                  renew_switch_on=terms.renewSwitchOn, unlimited_stock=terms.totalAmount is None,
+                  unlimited_user_apply_number=terms.maxApplyTimes is None,
+                  total_amount=terms.totalAmount or original.get('total_amount', 0),
+                  max_apply_times=terms.maxApplyTimes or original.get('max_apply_times', 0),
+                  jump_type=2 if len(ids) == 1 else 4, from_page='marketing_tool_page_create',
+                  sync_create_activity_infos=[])
+    if terms.validPeriod is None:
+        params.update(period_type=1, start_time=terms.useStart, expire_time=terms.useEnd)
+    else:
+        params.update(period_type=2, valid_period=terms.validPeriod)
+    if original:
+        params.update(action=3, use_channel_products=original['use_channel_products'])
+    for key, value in (('discount', terms.discountTenths), ('threshold', terms.thresholdFen),
+                       ('credit', terms.creditFen)):
+        if value is not None:
+            params[key] = value
+    return params
+
+
+async def _coupon_check(host, session, terms, body, original):
+    amounts = {k: body[k] for k in ('discount', 'credit', 'threshold') if k in body}
+    window = dict(start_time=terms.claimStart, end_time=terms.claimEnd,
+                  activity_tool_discount_type=_COUPON_TYPES[terms.kind][1])
+    base = dict(window, activity_tool_type=7, participate_type=1, support_type=1)
+
+    async def validate(level, products=None):
+        query = dict(base, validate_type=level)
+        if products:
+            query['product_infos'] = products
+        if level != 1:
+            query.update(amounts)
+        if level == 3:
+            period = dict(coupon_validity_type=body['period_type'])
+            if terms.validPeriod is None:
+                period.update(use_start_time=terms.useStart, use_end_time=terms.useEnd)
+            else:
+                period.update(valid_period=terms.validPeriod)
+            query['coupon_price_governance_param'] = period
+        result = await _request(host, session, 'coupon_validate', query)
+        if not isinstance(result, dict) or 'activity_check_info' not in result:
+            _fail('PLATFORM_READ_FAILED')
+        if result['activity_check_info'] not in (None, {}, []):
+            _fail('PREFLIGHT_REJECTED', '商品券平台校验未通过')
+
+    await validate(2)
+    entries = []
+    lookup = dict(window, **amounts, page=1, pageSize=50, activityToolType=7, activitySubType={'coupon_sub_type': 1})
+    if original:
+        key = _id(original['coupon_meta_id'])
+        lookup.update(activity_id=key, campaign_id=key, is_large_activity=False)
+    for pid in body['goods']:
+        rows = await _request(host, session, 'coupon_available', dict(lookup, product_id=pid))
+        if not isinstance(rows, list):
+            _fail('PLATFORM_READ_FAILED')
+        row = next((r for r in rows if isinstance(r, dict) and str(r.get('product_id')) == pid), None)
+        if not row or not _sd_flag(row.get('allow')):
+            _fail('PRODUCT_INELIGIBLE', f'平台未允许商品 {pid} 参加该券')
+        entries.append(dict(product_id=pid, channel_type=int(row['channel_type']), channel_id=_id(row['channel_id'])))
+    for level in (1, 2, 3):
+        await validate(level, entries)
+    checked = await _request(host, session, 'coupon_check', body)
+    if not isinstance(checked, dict) or any(checked.get(k) not in (None, {}, []) for k in _SD_CHECK_KEYS):
+        _fail('PREFLIGHT_REJECTED', '平台商品券校验未通过')
+
+
+async def _coupon_verify(host, session, params, shop_id):
+    key = params.activity_id
+    if not key:
+        # An explicit claim window need not match the execution time. Never attribute
+        # a pre-existing coupon to a timed-out creation by matching its name alone.
+        _fail('MARKETING_RESULT_UNKNOWN', '未取得券编号，需核实原请求')
+    detail = await _coupon_detail(host, session, key, shop_id)
+    terms, ids, row = detail
+    result = dict(correlation_id=params.correlation_id, check_operation=params.check_operation,
+                  promotion_type=params.promotion_type, activity_id=key, product_ids=params.product_ids)
+    if int(row['status']) == 2 or not ids.issuperset(params.product_ids):
+        _fail('ACTIVITY_MISMATCH')
+    if params.check_operation == 'create':
+        if terms != params.coupon or ids != set(params.product_ids):
+            _fail('ACTIVITY_MISMATCH')
+        result['coupon'] = terms.model_dump()
+    else:
+        digest = _preserved_digest(params, detail)
+        if digest != params.preserved_sha256:
+            _fail('ACTIVITY_MISMATCH')
+        result['preserved_sha256'] = digest
+    return result
+
+
+async def _coupon(host, session, params, shop_id):
+    if params.operation == 'list':
+        return await _coupon_list(host, session, params, shop_id)
+    if params.operation == 'verify':
+        return await _coupon_verify(host, session, params, shop_id)
+    key = params.activity_id
+    requested = params.product_ids
+    before = await _coupon_detail(host, session, key, shop_id) if key else None
+    terms, ids, original = before or (params.coupon, set(), {})
+    if original and int(original['status']) == 2:
+        _fail('ACTIVITY_MISMATCH', '商品券已作废')
+    added = [pid for pid in requested if pid not in ids]
+    already = [pid for pid in requested if pid in ids]
+
+    def receipt():
+        return dict(activity_id=key, coupon=terms.model_dump(), requested_product_ids=requested,
+                    added_product_ids=added, already_product_ids=already, before_count=len(ids),
+                    after_count=len(ids) + len(added), preserved_originals=True)
+
+    if not added:
+        return receipt()
+    try:
+        body = _coupon_payload(terms, added, original)
+        await _coupon_check(host, session, terms, body, original)
+    except (KeyError, TypeError, ValueError):
+        _fail('PLATFORM_READ_FAILED', '无法核实平台商品券校验信息')
+    if before:
+        # Eligibility checks may span several requests. Do not overwrite a concurrent edit.
+        current = await _coupon_detail(host, session, key, shop_id)
+        if current[:2] != before[:2] or int(current[2]['status']) == 2:
+            _fail('ACTIVITY_MISMATCH', '券规则或商品已经变化，请重新查询')
+        written = await _update_once(host, session, 'coupon_append', dict(body, coupon_meta_id=key))
+    else:
+        written = await _request(host, session, 'coupon_create', body)
+        try:
+            key = _id(written['coupon_meta_id'])
+        except (KeyError, TypeError, ValueError):
+            _fail('MARKETING_RESULT_UNKNOWN', '创建回执未取得券编号，先核对列表，不重复提交')
+
+    async def verify():
+        after, products, row = await _coupon_detail(host, session, key, shop_id)
+        if after != terms or products != ids.union(added) or int(row['status']) == 2:
+            _fail('ACTIVITY_MISMATCH')
+        return receipt()
+
+    return await _confirm(verify, key, written, preservation=(params, before) if before else None)
 
 
 async def _activity(host, local_session, activity_id):
@@ -1281,7 +1545,10 @@ async def _sd_remove(host, session, params):
 def _preserved_digest(params, detail):
     # Keep the original preservation check across delayed readbacks, without
     # uploading or persisting the store's other products.
-    if params.promotion_type == 'newcomer_gift':
+    if params.promotion_type == 'product_coupon':
+        terms, products, _ = detail
+        stable = [terms.model_dump(), sorted(products.difference(params.product_ids))]
+    elif params.promotion_type == 'newcomer_gift':
         touched = {item.product_id for item in params.gift_products}
         rows = {_id(row['product_id']): row['allowance_info'] for row in detail['apply_products']
                 if _id(row['product_id']) not in touched}
@@ -1406,7 +1673,9 @@ async def execute(host, task):
             raise
         except Exception:
             _fail('PLATFORM_READ_FAILED', '店铺身份暂不可用')
-        if params.operation == 'verify':
+        if params.promotion_type == 'product_coupon':
+            result = await _coupon(host, session, params, shop.platform_shop_id)
+        elif params.operation == 'verify':
             result = await _verify_target(host, session, params)
         elif params.promotion_type == 'single_discount':
             result = await {'list': _sd_list, 'create': _sd_create, 'add': _sd_add,

@@ -16,6 +16,13 @@ from app.shop_session_health import _check_identity
 
 _BASE = 'https://fxg.jinritemai.com'
 _ROUTES = {
+    'coupon_list': ('GET', '/marketing/coupons/v1/list'),
+    'coupon_detail': ('GET', '/marketing/coupons/v1/shopcoupons/{id}'),
+    'coupon_available': ('POST', '/marketing/activity/v1/query_available_product_v2'),
+    'coupon_validate': ('POST', '/marketing/promotion/v1/check_promotion_validation'),
+    'coupon_check': ('POST', '/marketing/coupons/v1/check'),
+    'coupon_create': ('POST', '/marketing/coupons/v1/shopcoupons'),
+    'coupon_append': ('POST', '/marketing/coupons/v1/shopcoupons/{id}'),
     'list': ('GET', '/marketing/activity/v1/query_full_discount_activity'),
     'detail': ('GET', '/marketing/activity/v1/get_full_discount_activity'),
     'product': ('GET', '/marketing/activity/v1/query_product'),
@@ -41,7 +48,7 @@ _ROUTES = {
     'sd_create': ('POST', '/marketing/promotion/v1/createFlashAndGoods'),
     'sd_update': ('POST', '/marketing/promotion/v1/editFlashAndGoods'),
 }
-_SD_WRITES = {'update', 'gift_update', 'sd_create', 'sd_update', 'gift_create'}
+_SD_WRITES = {'coupon_create', 'coupon_append', 'update', 'gift_update', 'sd_create', 'sd_update', 'gift_create'}
 # Newcomer-gift create routes use the allowance pages as Referer (captured
 # 2026-12-16); existing gift list/add routes keep the moneyoff Referer.
 _GIFT_CREATE_ROUTES = {'gift_template', 'gift_available', 'gift_validate', 'gift_create'}
@@ -75,9 +82,13 @@ async def verify_identity(session: LocalSession, expected_shop_id: str, *, trans
 
 
 def _pairs(operation: str, data: dict[str, Any]) -> list[tuple[str, str]]:
-    if operation in {'list', 'gift_list'} and set(data) == {'page', 'page_size'}:
+    if operation == 'coupon_detail' and not data:
+        return []
+    if operation in {'list', 'gift_list', 'coupon_list'} and set(data) == {'page', 'page_size'}:
         page, size = data['page'], data['page_size']
         if type(page) is int and type(size) is int and 1 <= page <= 100 and 1 <= size <= 100:
+            if operation == 'coupon_list':
+                return [('page', str(page)), ('size', str(size))]
             if operation == 'gift_list':
                 return [('page', str(page)), ('page_size', str(size))]
             return [('page', str(page)), ('pageSize', str(size)), ('activity_status', '0')]
@@ -317,12 +328,47 @@ def _validate_gift_create_body(operation: str, data: dict[str, Any]) -> None:
         seen.add(item['product_id'])
 
 
+def _coupon_post(operation, data):
+    if operation == 'coupon_available':
+        if data.get('activityToolType') != 7 or data.get('activitySubType') != {'coupon_sub_type': 1}:
+            raise ValueError('invalid coupon lookup')
+    elif operation == 'coupon_validate':
+        if (data.get('activity_tool_type') != 7 or data.get('support_type') != 1
+                or data.get('validate_type') not in (1, 2, 3)):
+            raise ValueError('invalid coupon validation')
+    else:
+        keys = {'ignore', 'coupon_name', 'period_type', 'renew_switch_on', 'max_apply_times', 'goodsScope',
+                'goods', 'favoured_type', 'discount', 'threshold', 'credit', 'start_apply_time', 'end_apply_time',
+                'start_time', 'expire_time', 'valid_period', 'unlimited_user_apply_number', 'unlimited_stock',
+                'total_amount', 'support_type', 'jump_type', 'channel', 'from_page', 'sync_create_activity_infos',
+                'action', 'use_channel_products'}
+        goods = data.get('goods')
+        # Both append and cancellation share a URL. Only an append may reach it.
+        append = operation == 'coupon_append' or (operation == 'coupon_check' and 'action' in data)
+        if (set(data) - keys or (data.get('action') != 3 if append else 'action' in data)
+                or data.get('support_type') != 1 or data.get('goodsScope') != 1 or data.get('channel') != 0
+                or data.get('favoured_type') not in (41, 42, 43) or data.get('ignore') is not False
+                or data.get('sync_create_activity_infos') != []
+                or not isinstance(goods, list) or not goods
+                or not all(isinstance(pid, str) and _ID.fullmatch(pid) for pid in goods)
+                or len(goods) != len(set(goods))):
+            raise ValueError('invalid product coupon')
+
+
 async def exchange(session: LocalSession, signer, operation: str, data: dict[str, Any], *, transport=None):
     if operation not in _ROUTES or not isinstance(data, dict):
         raise ValueError('invalid marketing operation')
     method, path = _ROUTES[operation]
+    if operation in {'coupon_detail', 'coupon_append'}:
+        data = dict(data)
+        key = data.pop('coupon_meta_id', None)
+        if not isinstance(key, str) or not _ID.fullmatch(key):
+            raise ValueError('invalid coupon id')
+        path = path.format(id=key)
     if method == 'POST':
-        if operation == 'sd_product':
+        if operation.startswith('coupon_'):
+            _coupon_post(operation, data)
+        elif operation == 'sd_product':
             if set(data) not in ({'start_time', 'end_time', 'page'},
                                  {'start_time', 'end_time', 'page', 'campaign_id'}):
                 raise ValueError('invalid marketing body')
@@ -409,7 +455,10 @@ async def exchange(session: LocalSession, signer, operation: str, data: dict[str
     url = unsigned.copy_add_param('a_bogus', signature)
     headers = {'accept': 'application/json, text/plain, */*', 'user-agent': session.user_agent,
                'cookie': cookie, 'referer': 'https://fxg.jinritemai.com/ffa/marketing/tools/moneyoff'}
-    if operation.startswith('sd_'):
+    if operation.startswith('coupon_'):
+        page = 'home' if operation == 'coupon_list' else 'detail'
+        headers['referer'] = f'{_BASE}/ffa/marketing/coupon/{page}'
+    elif operation.startswith('sd_'):
         headers['referer'] = 'https://fxg.jinritemai.com/ffa/marketing/tools/limitsales'
         headers['x-price-warning-uuid'] = str(uuid.uuid4())
     elif operation in _GIFT_CREATE_ROUTES or (operation == 'gift_check' and 'create_source' in data):

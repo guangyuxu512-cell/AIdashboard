@@ -374,3 +374,22 @@ def test_gift_create_timeout_is_unknown_and_never_repeated():
         asyncio.run(exchange(fixture_session(), Signer(), 'gift_create', body,
                              transport=httpx.MockTransport(lost)))
     assert len(seen) == 1
+
+
+def test_coupon_routes_are_bound_to_the_id_and_send_only_new_goods():
+    requests = []
+    transport = httpx.MockTransport(lambda r: (requests.append(r), httpx.Response(200, json={'code': 0}))[1])
+    key = '1234567890123456789'
+    data = {'coupon_meta_id': key, 'action': 3, 'support_type': 1, 'channel': 0, 'goodsScope': 1,
+            'ignore': False, 'goods': ['1005'], 'favoured_type': 42, 'sync_create_activity_infos': []}
+    for op, payload in [('coupon_list', {'page': 1, 'page_size': 5}),
+                        ('coupon_detail', {'coupon_meta_id': key}), ('coupon_append', data)]:
+        asyncio.run(exchange(fixture_session(), Signer(), op, payload, transport=transport))
+    assert [r.method for r in requests] == ['GET', 'GET', 'POST']
+    assert requests[0].url.params['size'] == '5'
+    assert requests[1].url.path == requests[2].url.path == '/marketing/coupons/v1/shopcoupons/' + key
+    assert 'coupon_meta_id' not in json.loads(requests[2].content)
+    for invalid in (dict(data, action=2), dict(data, ignore=True), dict(data, support_type=5)):
+        with pytest.raises(ValueError):
+            asyncio.run(exchange(fixture_session(), Signer(), 'coupon_append', invalid, transport=transport))
+    assert len(requests) == 3
