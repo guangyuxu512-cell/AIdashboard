@@ -4,9 +4,13 @@ from fastapi import HTTPException
 from sqlalchemy.exc import IntegrityError
 
 from app.modules.audit.models import AuditLog
+from app.modules.users.repository import UserRepository
 
 from .manual_catalog import AI_PATH, TOPICS, ManualEdit, ManualSeed, visible_topics
 from .manual_repository import ManualRepository
+
+SERVER_EDITOR_ID = uuid5(NAMESPACE_URL, "urn:siyu:manual-maintenance")
+SERVER_EDITOR_NAME = "手册维护（服务器）"
 
 
 def summary(row, full, admin):
@@ -46,14 +50,25 @@ class ManualService:
             {"version": v, "updatedAt": at} for v, at in self.repo.history(slug)
         ]}
 
-    def edit(self, slug, cmd: ManualEdit, actor, request_id):
+    def check_edit(self, slug, cmd: ManualEdit):
         current = self.repo.get(slug)
         if not current:
             raise HTTPException(404, "未找到手册")
+        if current.body != cmd.body and current.version != cmd.version:
+            raise HTTPException(409, "手册已更新，请先核对最新版")
+        return current
+
+    def edit(self, slug, cmd: ManualEdit, actor, request_id):
+        current = self.check_edit(slug, cmd)
         if current.body == cmd.body:
             return self.inspect(slug)
-        if current.version != cmd.version:
-            raise HTTPException(409, "手册已更新，请先核对最新版")
+        if actor == SERVER_EDITOR_ID:
+            editor = UserRepository(self.db).ensure_audit_actor(SERVER_EDITOR_ID, SERVER_EDITOR_NAME)
+            if editor is None:
+                raise HTTPException(409, "请先初始化管理员")
+            if (editor.enabled or editor.is_super_account or editor.login_name is not None
+                    or editor.password_hash is not None or editor.display_name != SERVER_EDITOR_NAME):
+                raise HTTPException(409, "手册维护身份已变更，请核对")
         version = current.version + 1
         self.repo.append(slug, current.title, current.audience, cmd.body, version=version, editor=actor)
         self.db.add(AuditLog(request_id=request_id[:128], actor_user_id=actor,
