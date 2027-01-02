@@ -386,7 +386,10 @@ def test_coupon_routes_are_bound_to_the_id_and_send_only_new_goods():
                         ('coupon_detail', {'coupon_meta_id': key}), ('coupon_append', data)]:
         asyncio.run(exchange(fixture_session(), Signer(), op, payload, transport=transport))
     assert [r.method for r in requests] == ['GET', 'GET', 'POST']
-    assert requests[0].url.params['size'] == '5'
+    params = requests[0].url.params
+    assert params['page'] == '1' and params['size'] == '5'
+    assert params.get_list('favoured_type') == ['0'] and 'status' not in params
+    assert 'favoured_type' not in requests[1].url.params
     assert requests[1].url.path == requests[2].url.path == '/marketing/coupons/v1/shopcoupons/' + key
     assert 'coupon_meta_id' not in json.loads(requests[2].content)
     for invalid in (dict(data, action=2), dict(data, ignore=True), dict(data, support_type=5)):

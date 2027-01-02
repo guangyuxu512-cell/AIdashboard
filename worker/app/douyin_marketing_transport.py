@@ -88,7 +88,8 @@ def _pairs(operation: str, data: dict[str, Any]) -> list[tuple[str, str]]:
         page, size = data['page'], data['page_size']
         if type(page) is int and type(size) is int and 1 <= page <= 100 and 1 <= size <= 100:
             if operation == 'coupon_list':
-                return [('page', str(page)), ('size', str(size))]
+                # The platform requires an explicit all-types selector even for an unfiltered list.
+                return [('page', str(page)), ('size', str(size)), ('favoured_type', '0')]
             if operation == 'gift_list':
                 return [('page', str(page)), ('page_size', str(size))]
             return [('page', str(page)), ('pageSize', str(size)), ('activity_status', '0')]
